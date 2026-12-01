@@ -239,6 +239,17 @@ async function ensureDaemon(opts = {}) {
   // mode 0o700: guards the control socket the daemon binds inside this dir.
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
+  // A pidfile whose pid is "alive" but never answers hello is usually not our
+  // daemon at all: the OS reused the pid (seen on win32 — a weeks-old pidfile
+  // pointed at svchost.exe, kill(pid,0) said EPERM=alive, and every attempt
+  // classified 'wait' until retries ran out, so no daemon was ever spawned).
+  // Waiting is only right while a real daemon might still answer; after half
+  // the budget, treat it as stale. Nothing is killed either way: on win32 a
+  // genuinely wedged daemon still owns the named pipe, so the fresh spawn fails
+  // to bind and exits; on posix the wedged one is orphaned, not signalled.
+  const waitLimit = Math.max(1, Math.ceil(retries / 2));
+  let waits = 0;
+
   for (let attempt = 0; attempt < retries; attempt++) {
     const dialOk = await tryHello(p.sock);
     const pid = readPid(p.pid);
@@ -252,7 +263,8 @@ async function ensureDaemon(opts = {}) {
       pidExists: pid != null,
       pidAlive: pidAlive(pid),
     };
-    const action = classify(facts);
+    let action = classify(facts);
+    if (action === 'wait' && ++waits > waitLimit) action = 'stale';
 
     if (action === 'ok') return { sock: p.sock, spawned: false };
     if (action === 'wait') {

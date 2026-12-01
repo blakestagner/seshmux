@@ -85,6 +85,27 @@ describe('daemon recovery after an unexpected death', () => {
     expect(pidAlive(secondPid)).toBe(true);
   }, 30_000);
 
+  // Real incident (win32): a weeks-old pidfile's pid had been reused by
+  // svchost.exe. kill(pid,0) → EPERM → "alive", so every attempt classified
+  // 'wait' and ensureDaemon gave up without ever spawning a daemon.
+  it('spawns past a pidfile whose pid is alive but is not a daemon', async () => {
+    const dir = tempConfigDir();
+    // Stand-in for the unrelated process that inherited the pid. A child, not
+    // this test process, so afterEach's kill-by-pidfile can never hit vitest.
+    const imposter = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e9)'], { stdio: 'ignore' });
+    try {
+      writeFileSync(paths(dir).pid, String(imposter.pid));
+      if (process.platform !== 'win32') writeFileSync(paths(dir).sock, ''); // socket file left behind
+      const res = await ensureDaemon({ configDir: dir, retries: 8, retryDelayMs: 50 });
+      expect(res.spawned).toBe(true);
+      const pid = readPid(dir)!;
+      expect(pid).not.toBe(imposter.pid);
+      expect(pidAlive(pid)).toBe(true);
+    } finally {
+      imposter.kill();
+    }
+  }, 30_000);
+
   it('is a no-op against a healthy daemon — never spawns a duplicate', async () => {
     const dir = tempConfigDir();
 
