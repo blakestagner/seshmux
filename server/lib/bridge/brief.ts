@@ -2,7 +2,8 @@
 // fetched through the providers registry (default loader) or an injected loader for tests.
 // Output is written by the route layer to `<repo>/.seshmux/handoff-brief.md`.
 
-import { execFile } from 'node:child_process';
+import { resolveMergeBase } from '../git-stats';
+import { defaultBranch, git } from '../workspaces';
 import type { Ctx, Msg, ProviderId, SessionMeta } from '../providers/types';
 
 export interface BriefTranscript {
@@ -14,14 +15,21 @@ export interface BriefTranscript {
 export interface BriefDeps {
   // Resolve a session's transcript + meta. Default hits the providers registry.
   loadTranscript?: (projectId: string, sessionId: string) => Promise<BriefTranscript>;
-  // git diff (staged+unstaged) in the session's cwd. Default shells out. Returns null when
-  // the git command itself FAILED (not a git repo, bad cwd) so the review can say "diff
-  // unavailable" instead of lying "no changes" — an empty string means a clean tree.
-  gitDiff?: (cwd: string) => Promise<string | null>;
+  // Everything the session's cwd has that the default branch doesn't. Default shells out.
+  // Returns null when the git command itself FAILED (not a git repo, bad cwd) so the review
+  // can say "diff unavailable" instead of lying "no changes".
+  gitDiff?: (cwd: string) => Promise<ReviewDiff | null>;
+}
+
+export interface ReviewDiff {
+  base: string; // commit the diff is measured from
+  diff: string; // base → working tree, tracked files only
+  untracked: string[];
 }
 
 const RECENT_MSG_COUNT = 15;
 const MAX_BYTES = 4096;
+const MAX_UNTRACKED_LISTED = 30; // keeps the list from crowding the diff out of the prompt
 
 // Default loader: find the owning provider by scanning each provider's listSessions for the
 // session id (same resolution the transcript route uses), then parse via that provider.
@@ -42,17 +50,21 @@ async function defaultLoadTranscript(
   throw new Error(`session not found: ${projectId}/${sessionId}`);
 }
 
-function defaultGitDiff(cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    // HEAD diff captures staged+unstaged tracked changes. null on command failure
-    // (bad cwd / not a repo) so the review distinguishes it from a clean tree ('').
-    execFile(
-      'git',
-      ['-C', cwd, 'diff', 'HEAD'],
-      { timeout: 5000, maxBuffer: 8 * 1024 * 1024 },
-      (err, stdout) => resolve(err ? null : stdout),
-    );
-  });
+// Same base as the changes panel: committed branch work + dirty edits + untracked files.
+// null on command failure (bad cwd / not a repo) so the review distinguishes it from no changes.
+async function defaultGitDiff(cwd: string): Promise<ReviewDiff | null> {
+  try {
+    const base = await resolveMergeBase(cwd, await defaultBranch(cwd));
+    const [diff, others] = await Promise.all([
+      git(cwd, ['diff', base]),
+      git(cwd, ['ls-files', '-o', '--exclude-standard', '-z']),
+    ]);
+    // .seshmux/ holds our own briefs and scratchpad, not the author's work.
+    const untracked = others.split('\0').filter((f) => f && !f.startsWith('.seshmux/'));
+    return { base, diff, untracked };
+  } catch {
+    return null;
+  }
 }
 
 // One-line summary of a tool call: `Read nav.css` / `Edit assets/nav.css` / `Bash …`.
@@ -167,7 +179,7 @@ export async function composeDiffReview(
   // the dash-decode fallback mangles any hyphenated repo path (wp-foo-org), which used to
   // point git at a nonexistent dir → empty diff → a review of "no changes" (R2-1).
   const cwd = repo ?? projectId.replace(/-/g, '/');
-  const diff = await gitDiff(cwd);
+  const changes = await gitDiff(cwd);
 
   const lines: string[] = [];
   lines.push(`# Cross-review request`);
@@ -183,15 +195,33 @@ export async function composeDiffReview(
       `Write your verdict to \`${scratchpadRef}\`.`,
   );
   lines.push('');
+  if (changes?.untracked.length) {
+    const { untracked } = changes;
+    lines.push(`## New untracked files (not in the diff — read them directly)`);
+    for (const f of untracked.slice(0, MAX_UNTRACKED_LISTED)) lines.push(`- \`${f}\``);
+    if (untracked.length > MAX_UNTRACKED_LISTED) {
+      lines.push(
+        `- …and ${untracked.length - MAX_UNTRACKED_LISTED} more: \`git ls-files -o --exclude-standard\``,
+      );
+    }
+    lines.push('');
+  }
   lines.push(`## Diff`);
-  if (diff === null) {
+  if (changes === null) {
     lines.push('_Diff unavailable — `git diff` failed in this repo (not a git repo, or the working tree is missing). Review the recent activity above instead._');
-  } else if (diff.trim()) {
+  } else if (changes.diff.trim()) {
+    lines.push(
+      `Covers committed and uncommitted work. It may be truncated here: run \`git diff ${changes.base}\` for all of it.`,
+    );
     lines.push('```diff');
-    lines.push(diff);
+    lines.push(changes.diff);
     lines.push('```');
   } else {
-    lines.push('_No uncommitted changes found in the working tree._');
+    lines.push(
+      changes.untracked.length
+        ? '_No changes to tracked files._'
+        : '_No changes found, committed or uncommitted._',
+    );
   }
 
   return clampBytes(lines.join('\n'), MAX_BYTES * 2); // reviews may embed a larger diff

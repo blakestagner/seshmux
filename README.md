@@ -201,7 +201,7 @@ Both respect the **macNotifications** master toggle. Delivered via `osascript` w
 The bridge is what makes two agents a team instead of two tabs.
 
 - **Handoff** — send a session from one agent to the other with an auto-composed brief of what's been done and what's left.
-- **Cross-review** — have the *other* agent adversarially review your current diff.
+- **Cross-review** — have the *other* agent adversarially review your whole branch: commits, uncommitted edits, and new files.
 - **Plan-off** — both agents plan the same task read-only, side by side; you pick the winner.
 - **Shared scratchpad** — a per-repo `.seshmux/handoff.md` both agents can read/write, live-refreshed in the UI.
 - **MCP bridge** — registers an MCP server with both CLIs so a running agent can call, mid-session:
