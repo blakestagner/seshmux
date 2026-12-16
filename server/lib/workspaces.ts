@@ -10,10 +10,11 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, readFile, readdir, writeFile, rename, realpath, stat } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rename, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { createJsonStore } from './json-store';
 import { configDir } from '../daemon-client';
 import { ensureSeshmuxIgnored } from './git-stats';
 
@@ -100,16 +101,11 @@ async function readAll(): Promise<WorkspaceRecord[]> {
   }
 }
 
+// json-store's write: a unique temp name per write (a shared one made concurrent writers fail
+// ENOENT after `git worktree add` had run, orphaning the worktree, D5-2), and a retry when
+// Windows briefly locks the file, which orphaned it the same way.
 async function writeAll(records: WorkspaceRecord[]): Promise<void> {
-  const file = workspacesFile();
-  await mkdir(path.dirname(file), { recursive: true });
-  // Unique tmp name per write. A name constant within the process (`.${pid}.tmp`) made two
-  // concurrent writers share one tmp file: the first rename() moved it away and the second
-  // rename() failed ENOENT — *after* its `git worktree add` had already run, orphaning the
-  // worktree. Same pattern as bridge/registry.ts and routes/scratchpad.ts (D5-2).
-  const tmp = path.join(path.dirname(file), `.${randomBytes(6).toString('hex')}.tmp`);
-  await writeFile(tmp, JSON.stringify(records, null, 2));
-  await rename(tmp, file);
+  await createJsonStore<WorkspaceRecord[]>(workspacesFile(), () => []).write(records);
 }
 
 // Serialized read-modify-write. The unique tmp name above stops the ENOENT crash but NOT the
