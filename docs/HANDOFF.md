@@ -51,7 +51,7 @@ Rules for both: an idle agent means Review, never Done. Only the user marks a ta
 
 - Every test file gets its own config dir (`test/isolate-config-dir.ts`). Before #76, tests wrote to the real `~/.config/seshmux`.
 - Running tests from a terminal inside seshmux fails 3 cases in `bridge-registry.test.ts`, because `SESHMUX_BIN` is set there. Use `env -u SESHMUX_BIN npx vitest run …`.
-- Known flakes: `restore-reboot.test.ts` "re-adopted, not duplicated" on macOS, and `routes-env.test.ts` timing out under full load.
+- Known flake: `routes-env.test.ts` can time out under full load. macOS CI jobs also get cancelled when GitHub has no runner; rerun those.
 
 ---
 

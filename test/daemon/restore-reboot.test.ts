@@ -287,6 +287,9 @@ posixDescribe('auto-restore reboot (integration)', () => {
     expect(alive).toHaveLength(1);
     const newPtyId = alive[0].ptyId as string;
     expect(newPtyId).not.toBe(oldPtyId);
+    // Cleanup finds holders by their .json, written after spawn returns. Without this wait a
+    // late one escapes it and the next test adopts it as a second PTY.
+    expect(await until(() => holderMeta(newPtyId) !== null, 5000)).toBe(true);
 
     const entries = await readEntries();
     expect(entries).toHaveLength(1);
