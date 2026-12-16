@@ -37,6 +37,10 @@ export interface ProviderCommands {
   // positional/flag for an initial prompt; callers must fall back to the delayed-write
   // path when a provider omits this.
   freshPrompt?(cwd: string, prompt: string): string[];
+  // Make a NEW session (fresh/freshPrompt/plan argv) use the UUID we chose, so seshmux knows
+  // which session each PTY runs without guessing from its folder. Optional: omit it where the
+  // CLI can't; those sessions are matched when their file first appears (ledger-binding.ts).
+  withSessionId?(argv: string[], sessionId: string): string[];
   // Headless (non-interactive) argv for the agent bridge. Binary names + sandbox flags live
   // here (hard rule 3) — the bridge caller only does execFile/output-capture, no CLI knowledge.
   // Both put the untrusted text AFTER a `--` end-of-options separator so it can't smuggle a flag.

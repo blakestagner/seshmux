@@ -19,6 +19,7 @@ process.env.SESHMUX_TEST_TMUX_TMPDIR = tmuxDir;
 export default defineConfig({
   test: {
     globalSetup: './test/global-tmux-isolation.ts',
+    setupFiles: './test/isolate-config-dir.ts',
     env: { TMUX_TMPDIR: tmuxDir },
     // This suite is integration-heavy: real `git worktree add`, real tmux sessions, real
     // PTYs, real chokidar watchers. vitest's defaults (5s test / 10s hook) are a fine budget

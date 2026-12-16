@@ -233,6 +233,25 @@ describe('startSession ledger add', () => {
     expect(typeof entries[0].startedAt).toBe('number');
   });
 
+  it('a new session is spawned with, and recorded under, an id we chose — continue is not', async () => {
+    const provider = makeProvider(false);
+    const commands = { ...provider.commands, withSessionId: (argv: string[], id: string) => [...argv, `--id=${id}`] };
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([{ ...provider, commands }]);
+    const { startSession } = await import('../../server/session-start');
+    const { readEntries } = await import('../../server/lib/live-ledger');
+
+    spawnCalls.length = 0;
+    await startSession({ projectPath: '/tmp/repo', provider: 'claude', mode: 'new' });
+    await startSession({ projectPath: '/tmp/repo', provider: 'claude', mode: 'continue' });
+
+    const [fresh, continued] = await readEntries();
+    expect(fresh.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(spawnCalls[0].args).toContain(`--id=${fresh.sessionId}`);
+    expect(continued.sessionId).toBeUndefined();
+    expect(spawnCalls[1].args.some((a) => a.startsWith('--id='))).toBe(false);
+  });
+
   it('a resume start is born bound (sessionId = resumeId)', async () => {
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(false)]);

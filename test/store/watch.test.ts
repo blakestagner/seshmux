@@ -224,7 +224,7 @@ describe('startWatching', () => {
 
 // Worktree fold: a session living in a folded worktree DIRENT is listed under the
 // PARENT projectId (scan.ts), so watch events must carry the parent id too or tab
-// binding (findTabToBindSession) and rail refresh key on an id nothing else uses.
+// binding (bindSessionFromWatch) and rail refresh key on an id nothing else uses.
 describe('watch-event projectId canonicalization (.claude/worktrees dirents)', () => {
   const parentId = encodeProjectId('/Users/demo/GitHub/seshmux');
   const wtDirent = encodeProjectId('/Users/demo/GitHub/seshmux/.claude/worktrees/agent-a8f');

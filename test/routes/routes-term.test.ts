@@ -280,3 +280,44 @@ describe('defaultResolveSessionForCwd (worktree fold)', () => {
     });
   });
 });
+
+// Two agents in one folder: each must get its own session or none, never the other's.
+describe('defaultResolveSessionForCwd (ledger hint)', () => {
+  const cwd = '/repo/a';
+  const providersFn = (async () => [
+    {
+      id: 'claude',
+      scanProjects: async () => [{ id: 'p', path: cwd }],
+      listSessions: async () => [
+        { id: 'mine', mtime: 50, cwd, branch: 'main' },
+        { id: 'newer', mtime: 100, cwd, branch: 'main' },
+      ],
+    },
+    { id: 'codex', scanProjects: async () => [{ id: 'p', path: cwd }], listSessions: async () => [] },
+  ]) as never;
+  const resolve = async (sessionId: string | undefined, shared: boolean, over = {}) =>
+    (await defaultResolveSessionForCwd(cwd, providersFn, {
+      shared,
+      entry: { ptyId: 'pty-1', tmuxName: null, provider: 'claude', cwd, startedAt: 10, sessionId, ...over },
+    })).sessionId;
+
+  it('uses the recorded id when the folder is shared', async () => {
+    expect(await resolve('mine', true)).toBe('mine');
+  });
+  it('omits the id rather than borrowing another agent’s', async () => {
+    expect(await resolve('not-written-yet', true)).toBeUndefined();
+    expect(await resolve('not-written-yet', false)).toBeUndefined();
+    expect(await resolve(undefined, true)).toBeUndefined();
+    expect(await resolve(undefined, false, { startedAt: 500 })).toBeUndefined(); // only older sessions exist
+  });
+  it('follows a lone agent to its newest session (/clear starts a new id)', async () => {
+    expect(await resolve('mine', false)).toBe('newer');
+  });
+  it('never gives a codex PTY a claude session, but still places it in the project', async () => {
+    const r = await defaultResolveSessionForCwd(cwd, providersFn, {
+      shared: false,
+      entry: { ptyId: 'pty-1', tmuxName: null, provider: 'codex', cwd, startedAt: 10 },
+    });
+    expect(r).toEqual({ projectId: 'p' });
+  });
+});

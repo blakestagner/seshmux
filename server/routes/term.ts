@@ -17,6 +17,7 @@ import { DaemonConnection, dial, withTimeout } from '../daemon-client';
 import { getProviders, type ProviderId } from '../lib/providers/types';
 import { derivedWorkspaceParent } from '../lib/store/scan';
 import { startSession } from '../session-start';
+import { readEntries, type LedgerEntry } from '../lib/live-ledger';
 import { readScratchMap } from '../lib/scratch-store';
 import type { StatusExplain } from '../events-hub';
 
@@ -31,7 +32,14 @@ export interface TermRouteDeps {
   // immediately instead of waiting on a session-new/touch event. Injectable for
   // hermetic tests (mirrors bridge.ts's defaultResolveLatest injection pattern);
   // defaults to the real provider scan.
-  resolveSessionForCwd?: (cwd: string) => Promise<{ projectId?: string; sessionId?: string }>;
+  resolveSessionForCwd?: (cwd: string, spawn?: SpawnHint) => Promise<{ projectId?: string; sessionId?: string; branch?: string | null }>;
+}
+
+// What the ledger knows about one PTY. `shared` = another live agent of the same
+// provider runs in the same folder, so the folder can't identify the session.
+export interface SpawnHint {
+  entry: LedgerEntry;
+  shared: boolean;
 }
 
 // cwd -> projectId (match against scanned providers' project.path, same join key
@@ -41,17 +49,24 @@ export interface TermRouteDeps {
 // and prefer the session that actually ran in THIS cwd over the project's newest
 // (the parent repo may have a newer, unrelated session). Never throws — callers
 // treat "no match" as "omit ids", not a route failure.
+//
+// With a SpawnHint the answer is never another agent's session: we'd rather omit the
+// id (it arrives later as session-bound) than borrow one.
 export async function defaultResolveSessionForCwd(
   cwd: string,
   providersFn: typeof getProviders = getProviders, // injectable for hermetic tests only
+  spawn?: SpawnHint,
 ): Promise<{ projectId?: string; sessionId?: string; branch?: string | null }> {
   try {
     const canonical = derivedWorkspaceParent(cwd) ?? cwd;
     const providers = await providersFn();
+    let projectId: string | undefined;
     for (const p of providers) {
       const projects = await p.scanProjects().catch(() => []);
       const proj = projects.find((pr) => pr.path === canonical);
       if (!proj) continue;
+      projectId ??= proj.id;
+      if (spawn && p.id !== spawn.entry.provider) continue;
       const sessions = await p.listSessions(proj.id).catch(() => []);
       // Carry the picked session's branch too — the sessions are already loaded
       // here, so the rail/terminal branch label costs no extra work.
@@ -61,10 +76,19 @@ export async function defaultResolveSessionForCwd(
         if (!best || s.mtime > best.mtime) best = { id: s.id, mtime: s.mtime, branch: s.branch };
         if (s.cwd === cwd && (!bestOwn || s.mtime > bestOwn.mtime)) bestOwn = { id: s.id, mtime: s.mtime, branch: s.branch };
       }
-      const pick = bestOwn ?? best;
+      let pick = bestOwn ?? best;
+      if (spawn) {
+        const { sessionId, startedAt } = spawn.entry;
+        const bound = sessions.find((s) => s.id === sessionId);
+        // Alone in its folder, the newest session there is this agent's even when the id
+        // moved on (/clear starts a new one).
+        if (bound) pick = (!spawn.shared && bestOwn) || { id: bound.id, mtime: bound.mtime, branch: bound.branch };
+        else pick = !sessionId && !spawn.shared && bestOwn && bestOwn.mtime >= startedAt ? bestOwn : null;
+      }
       if (pick) return { projectId: proj.id, sessionId: pick.id, branch: pick.branch ?? null };
       return { projectId: proj.id };
     }
+    if (projectId) return { projectId };
   } catch {
     /* omit ids — never fail the live route over enrichment */
   }
@@ -143,7 +167,8 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
 
   // GET /api/sessions/live -> live PTYs mapped by cwd (feeds rail live dots).
   f.get('/api/sessions/live', async (_req, reply) => {
-    const resolveSessionForCwd = deps.resolveSessionForCwd ?? defaultResolveSessionForCwd;
+    const resolveSessionForCwd =
+      deps.resolveSessionForCwd ?? ((cwd: string, spawn?: SpawnHint) => defaultResolveSessionForCwd(cwd, undefined, spawn));
     let conn: DaemonConnection | null = null;
     try {
       conn = await (deps.dialFn ?? dial)();
@@ -153,8 +178,13 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
       // never bind to a real session (that would arm the chips, fire getTeamMembers,
       // and tile it into GridView). One map read per request; keys are scratch pty ids.
       const scratch = await readScratchMap();
-      // N PTYs in the same repo share one resolve — the scan behind it is
-      // provider-wide, so per-PTY calls with the same cwd were pure duplication.
+      const entries = await readEntries();
+      // cwd too: ptyIds restart from pty-1 with a new daemon, so a stale row can share one.
+      const entryFor = (p: { ptyId: string; cwd: string }) =>
+        entries.find((e) => e.ptyId === p.ptyId && e.cwd === p.cwd);
+      const liveEntries = alive.filter((p) => !scratch[p.ptyId]).map(entryFor);
+      // PTYs the ledger doesn't know share one resolve per cwd. Known ones each need their
+      // own answer; the provider scans behind it are memoized.
       const byCwd = new Map<string, Promise<{ projectId?: string; sessionId?: string; branch?: string | null }>>();
       const live = await Promise.all(
         alive.map(async (p) => {
@@ -171,13 +201,19 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
               ownerTmuxName: rec.ownerTmuxName,
             };
           }
-          let r = byCwd.get(p.cwd);
+          const entry = entryFor(p);
+          let r = entry
+            ? resolveSessionForCwd(p.cwd, {
+                entry,
+                shared: liveEntries.filter((e) => e?.cwd === entry.cwd && e.provider === entry.provider).length > 1,
+              })
+            : byCwd.get(p.cwd);
           if (!r) {
             r = resolveSessionForCwd(p.cwd);
             byCwd.set(p.cwd, r);
           }
           const { projectId, sessionId, branch } = await r;
-          return { ptyId: p.ptyId, cwd: p.cwd, tmuxName: p.tmuxName, projectId, sessionId, branch, kind: 'agent' as const };
+          return { ptyId: p.ptyId, cwd: p.cwd, tmuxName: p.tmuxName, provider: entry?.provider, projectId, sessionId, branch, kind: 'agent' as const };
         }),
       );
       // `authoritative` = this list is the daemon's real answer. The rail only

@@ -7,6 +7,7 @@
 // argv comes ONLY from provider.commands (hard rule 3). No agent binary names here.
 
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { dial } from './daemon-client';
 import { addEntry } from './lib/live-ledger';
 import { whichBin } from './lib/which';
@@ -134,9 +135,14 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
   const seedViaArgv =
     !!(firstPrompt && mode === 'new' && !resumeId && provider.commands.freshPrompt) &&
     process.platform !== 'win32';
-  const args = seedViaArgv
+  let args = seedViaArgv
     ? provider.commands.freshPrompt!(projectPath, firstPrompt!)
     : argvFor(provider, mode, projectPath, resumeId);
+  // Not for resume/continue: those already have an id.
+  const newSessionId =
+    !resumeId && mode !== 'continue' && provider.commands.withSessionId ? randomUUID() : undefined;
+  if (newSessionId) args = provider.commands.withSessionId!(args, newSessionId);
+  const sessionId = resumeId ?? newSessionId;
   const resolved = await resolveBin(args[0]);
   if (resolved) args[0] = resolved;
 
@@ -162,8 +168,8 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
     // Record the live session in the ledger for startup auto-restore. Store the
     // DAEMON-side tmux name (with the `seshmux-` prefix the daemon adds — exactly
     // what list() reports) so tmux-tier reconcile can match it; the bare name we
-    // pass to spawn() never appears in list(). A resumeId means this session is
-    // born bound. A ledger-write failure must NEVER fail the spawn (catch + log).
+    // pass to spawn() never appears in list(). A known sessionId means this session
+    // is born bound. A ledger-write failure must NEVER fail the spawn (catch + log).
     await addEntry({
       ptyId,
       tmuxName: tmuxName ? `seshmux-${tmuxName}` : null,
@@ -171,7 +177,7 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
       cwd: projectPath,
       label: path.basename(projectPath),
       startedAt: Date.now(),
-      ...(resumeId ? { sessionId: resumeId } : {}),
+      ...(sessionId ? { sessionId } : {}),
     }).catch((e) => console.error('[seshmux] ledger add failed:', e));
 
     if (firstPrompt && !seedViaArgv) {

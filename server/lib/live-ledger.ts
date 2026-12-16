@@ -78,27 +78,28 @@ export function pickBindTarget(
 
 /** §1a effectful bind: writes sessionId into the picked entry. Skips (no-op)
  *  when nothing matches or the id is already bound to some entry (idempotent
- *  across session-touch storms). Returns whether a bind happened. */
+ *  across session-touch storms). Returns the ptyId that runs this session, or null. */
 export async function bindSessionId(
   provider: ProviderId,
   canonicalCwd: string,
   sessionId: string,
   canon: (cwd: string) => string,
-): Promise<boolean> {
-  let bound = false;
+): Promise<string | null> {
+  let ptyId: string | null = null;
   await getStore().update((cur) => {
-    bound = false;
     // Already bound to this id (a session-touch after session-new): no-op.
-    if (cur.entries.some((e) => e.sessionId === sessionId)) return cur;
+    const owner = cur.entries.find((e) => e.sessionId === sessionId);
+    ptyId = owner?.ptyId ?? null;
+    if (owner) return cur;
     const target = pickBindTarget(cur.entries, provider, canonicalCwd, canon);
     if (!target) return cur;
-    bound = true;
+    ptyId = target.ptyId;
     return {
       ...cur,
       entries: cur.entries.map((e) => (e === target ? { ...e, sessionId } : e)),
     };
   });
-  return bound;
+  return ptyId;
 }
 
 // Test hook: drop the memoized store so a test can repoint SESHMUX_CONFIG_DIR
