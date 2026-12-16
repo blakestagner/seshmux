@@ -14,6 +14,7 @@ export type AgentBucket = 'working' | 'waiting' | 'done' | 'idle';
 
 export interface AgentCardData {
   tabId: string;
+  ptyId: string;
   projectId?: string;
   sessionId?: string;
   title: string;
@@ -51,6 +52,7 @@ export function rollup(tabs: Tab[], sessionsById?: Map<string, SessionMeta>): Ro
     const meta = tab.sessionId ? sessionsById?.get(tab.sessionId) : undefined;
     cards.push({
       tabId: tab.id,
+      ptyId: tab.ptyId,
       projectId: tab.projectId,
       sessionId: tab.sessionId,
       title: meta?.title || tab.label,
@@ -66,15 +68,18 @@ export function rollup(tabs: Tab[], sessionsById?: Map<string, SessionMeta>): Ro
   return { counts, cards };
 }
 
-export interface ProjectBoard {
+export interface ProjectBoard<T> {
   id: string;
   name: string;
-  cards: AgentCardData[];
+  cards: T[];
 }
 
 /** One board per project, by name — a stable order, so boards never jump as statuses change. */
-export function boardsByProject(cards: AgentCardData[], projects: { id: string; name: string }[]): ProjectBoard[] {
-  const boards = new Map<string, ProjectBoard>();
+export function boardsByProject<T extends { projectId?: string }>(
+  cards: T[],
+  projects: { id: string; name: string }[],
+): ProjectBoard<T>[] {
+  const boards = new Map<string, ProjectBoard<T>>();
   for (const card of cards) {
     const id = card.projectId ?? '';
     let board = boards.get(id);

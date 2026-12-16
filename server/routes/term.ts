@@ -15,7 +15,7 @@ import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import { DaemonConnection, dial, withTimeout } from '../daemon-client';
 import { getProviders, type ProviderId } from '../lib/providers/types';
-import { derivedWorkspaceParent } from '../lib/store/scan';
+import { derivedWorkspaceParent, worktreeParent } from '../lib/store/scan';
 import { startSession } from '../session-start';
 import { readEntries, type LedgerEntry } from '../lib/live-ledger';
 import { readScratchMap } from '../lib/scratch-store';
@@ -58,7 +58,8 @@ export async function defaultResolveSessionForCwd(
   spawn?: SpawnHint,
 ): Promise<{ projectId?: string; sessionId?: string; branch?: string | null }> {
   try {
-    const canonical = derivedWorkspaceParent(cwd) ?? cwd;
+    // Asks git when the sync lookup's cache is cold, as it is on the first load after a restart.
+    const canonical = derivedWorkspaceParent(cwd) ?? (await worktreeParent(cwd)) ?? cwd;
     const providers = await providersFn();
     let projectId: string | undefined;
     for (const p of providers) {

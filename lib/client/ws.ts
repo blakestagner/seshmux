@@ -33,6 +33,8 @@ export type EventMessage =
   // through the `remember` MCP tool from a DIFFERENT process. Ping-only: the client
   // refetches GET /api/memory. projectId is absent for a store-wide change (compaction).
   | { event: 'memory'; projectId?: string }
+  // A saved task was added, changed, started or removed → refetch GET /api/tasks.
+  | { event: 'tasks' }
   // a session's subagent tree changed (new agent file, or an agent progressed).
   // Ping-only — the client refetches GET /api/subagents. Lazily watched once a
   // viewer opens the session (spec: docs/todo/2026-07-10-subagent-viewer.md).

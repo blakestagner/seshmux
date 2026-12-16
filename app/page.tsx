@@ -162,6 +162,7 @@ function AppShell() {
   // (Task 4's session-touch, not a bespoke poller).
   const [teamPings, setTeamPings] = useState<Record<string, number>>({});
   const [touchPings, setTouchPings] = useState<Record<string, number>>({});
+  const [taskPing, setTaskPing] = useState(0); // a saved task changed
   const [scratchpadPings, setScratchpadPings] = useState<Record<string, number>>({});
   // Bumped by {event:'memory'} — harvested, distilled, edited here, or written by an agent
   // through the `remember` MCP tool in a different process. A single counter, not a map:
@@ -524,6 +525,9 @@ function AppShell() {
             sessionId: s.sessionId,
             branch: s.branch ?? null,
           });
+          // The socket replays every status on connect, often before this tab existed to take it.
+          const ni = prevNIRef.current[s.ptyId];
+          if (ni) dispatch({ type: 'setTermStatus', ptyId: s.ptyId, status: WS_STATUS[ni], ni });
           // Teams v1 (Task 6) reload case: a rehydrated live tab carries no
           // isTeamLead marker (getLive()'s LiveSession has no team field) — one-shot
           // check per rehydrated session so a reloaded team-lead tab re-arms its
@@ -713,6 +717,9 @@ function AppShell() {
           break;
         case 'memory':
           setMemoryPings((n) => n + 1);
+          break;
+        case 'tasks':
+          setTaskPing((n) => n + 1);
           break;
         // A session was renamed (or its name cleared) — possibly in another browser tab.
         case 'session-name':
@@ -1123,7 +1130,7 @@ function AppShell() {
             </div>
           ) : view === 'agents' ? (
             <div className={styles.pane}>
-              <AgentsView touchPings={touchPings} />
+              <AgentsView touchPings={touchPings} taskPing={taskPing} />
             </div>
           ) : pair ? (
             // Linked-pair split: source LEFT, linked RIGHT, 50/50. Both panes

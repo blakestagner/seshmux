@@ -1,0 +1,11 @@
+[
+  "\u001b[?9001h\u001b[?1004h",
+  "\u001b[?25l\u001b[2J\u001b[m\u001b[H\u001b]0;claude\u0007\u001b[?25h",
+  "\u001b[?25l",
+  "\u001b[?2004h\u001b[?2031h\u001b[?1004h",
+  "\u001b[38;2;255;193;7m\r\n────────────────────────────────────────────────────────────────────────────────\u001b[1m\u001b[3;2HAccessing\u001b[1Cworkspace:\u001b[m\u001b[1m\u001b[4;2HC:\\Users\\user\\AppData\\Local\\Temp\\claude\\s\\0\\scratchpad\\cfg4\\worktr\u001b[5;2Hees\\seshmux-taskdemo\\bold-heron-1\u001b[22m\u001b[6;2HQuick\u001b[1Csafety\u001b[1Ccheck:\u001b[1CIs\u001b[1Cthis\u001b[1Ca\u001b[1Cproject\u001b[1Cyou\u001b[1Ccreated\u001b[1Cor\u001b[1Cone\u001b[1Cyou\u001b[1Ctrust?\u001b[1C(Like\u001b[1Cyour\u001b[7;2Hown\u001b[1Ccode,\u001b[1Ca\u001b[1Cwell-known\u001b[1Copen\u001b[1Csource\u001b[1Cproject,\u001b[1Cor\u001b[1Cwork\u001b[1Cfrom\u001b[1Cyour\u001b[1Cteam).\u001b[1CIf\u001b[1Cnot,\u001b[8;2Htake\u001b[1Ca\u001b[1Cmoment\u001b[1Cto\u001b[1Creview\u001b[1Cwhat's\u001b[1Cin\u001b[1Cthis\u001b[1Cfolder\u001b[1Cfirst.\u001b[9;2HClaude\u001b[1CCode'll\u001b[1Cbe\u001b[1Cable\u001b[1Cto\u001b[1Cread,\u001b[1Cedit,\u001b[1Cand\u001b[1Cexecute\u001b[1Cfiles\u001b[1Chere.\u001b[10;2HFiles\u001b[1Chere\u001b[1Ccan\u001b[1Crun\u001b[1Ccode\u001b[1Cand\u001b[1Cchange\u001b[1Csettings\u001b[1Cwithout\u001b[1Casking.\u001b[38;2;168;168;168m\u001b]8;id=u-zaxmda%5166649326141359084;https://code.claude.com/docs/en/security\u001b\\\u001b[1CSecurity guide\u001b[m\u001b]8;;\u001b\\\u001b[11;2HThis\u001b[1Cfolder\u001b[1Cis\u001b[1Cpart\u001b[1Cof\u001b[1Cthe\u001b[1Crepository\u001b[1Cat:\u001b[1m\u001b[12;2HC:/Users/user/Documents/dev/seshmux-taskdemo\u001b[22m\u001b[13;2HSaying\u001b[1Cyes\u001b[1Ctrusts\u001b[1Cthat\u001b[1Cwhole\u001b[1Crepository,\u001b[1Cincluding\u001b[1Canything\u001b[1Cadded\u001b[1Cthere\u001b[1Clater,\u001b[14;2Hand\u001b[1Cits\u001b[1Csettings\u001b[1Ccan\u001b[1Crun\u001b[1Ccommands.\u001b[38;2;177;185;249m\u001b[16;2H❯\u001b[1CNo,\u001b[1Cexit\u001b[m\u001b[17;4HYes,\u001b[1CI\u001b[1Ctrust\u001b[1Cthis\u001b[1Cfolder\u001b[1Cand\u001b[1Cits\u001b[1Crepository\u001b[38;2;168;168;168m\u001b[19;2Henter\u001b[1Cto\u001b[1Cconfirm\u001b[1C·\u001b[1Cesc\u001b[1Cto\u001b[1Ccancel",
+  "\u001b[>0q",
+  "\u001b[?u",
+  "\u001b]7501;?\u0007",
+  "\u001b[m"
+]

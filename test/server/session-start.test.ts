@@ -39,6 +39,15 @@ vi.mock('../../server/daemon-client', () => {
   };
 });
 
+// `claude` resolves to what npm installs on this platform, whatever this machine has.
+const claudeBin = vi.hoisted(() => ({
+  path: process.platform === 'win32' ? 'C:\\bin\\claude.cmd' : '/usr/local/bin/claude',
+}));
+vi.mock('../../server/lib/which', async (orig) => {
+  const real = await orig<typeof import('../../server/lib/which')>();
+  return { ...real, whichBin: async (bin: string) => (bin === 'claude' ? claudeBin.path : real.whichBin(bin)) };
+});
+
 vi.mock('../../server/lib/detect', () => ({
   detectEnv: vi.fn(async () => ({
     claude: { found: true },
@@ -75,8 +84,8 @@ describe('startSession firstPrompt seeding', () => {
     writeCalls.length = 0;
   });
 
-  // win32 deliberately disables argv-seeding of firstPrompt for EVERY provider, even one
-  // that implements freshPrompt: the agent CLI resolves through a .cmd shim there, so argv
+  // win32 deliberately disables argv-seeding of firstPrompt when the agent CLI resolves
+  // through a .cmd shim, even for a provider that implements freshPrompt: argv then
   // flows through cmd.exe, whose %VAR% expansion can't be safely escaped against arbitrary
   // user text (see server/session-start.ts's seedViaArgv). It falls through to the same
   // delayed-write path providers without freshPrompt use. This is intended product
@@ -107,6 +116,34 @@ describe('startSession firstPrompt seeding', () => {
       await vi.advanceTimersByTimeAsync(5000);
       expect(writeCalls).toHaveLength(0); // never falls back — the prompt already landed in argv
     }
+  });
+
+  it('passes the prompt at launch when the CLI is a real .exe, on any platform', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);
+    const { startSession } = await import('../../server/session-start');
+    const before = claudeBin.path;
+    claudeBin.path = 'C:\\bin\\claude.exe';
+    try {
+      const firstPrompt = 'a "b" %PATH%\nc';
+      const r = await startSession({ projectPath: '/tmp/repo', provider: 'claude', mode: 'new', firstPrompt });
+      expect(spawnCalls[0].args.slice(1)).toEqual(['--', firstPrompt]);
+      expect(r.promptSent).toBe(true);
+    } finally {
+      claudeBin.path = before;
+    }
+  });
+
+  it('typeFirstPrompt: false never types blindly, and reports the prompt as not sent', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(false)]);
+    const { startSession } = await import('../../server/session-start');
+    const r = await startSession({
+      projectPath: '/tmp/repo', provider: 'claude', mode: 'new', firstPrompt: 'hi', typeFirstPrompt: false,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(writeCalls).toHaveLength(0);
+    expect(r.promptSent).toBe(false);
   });
 
   it('multi-line prompt survives intact and unmangled (never shell-interpolated) — via argv on posix, via delayed write on win32', async () => {

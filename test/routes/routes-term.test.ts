@@ -321,3 +321,24 @@ describe('defaultResolveSessionForCwd (ledger hint)', () => {
     expect(r).toEqual({ projectId: 'p' });
   });
 });
+
+it('places a worktree agent in its parent project on the very first lookup', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, realpathSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'smx-wt-')));
+  const repo = join(root, 'repo');
+  const tree = join(root, 'tree');
+  try {
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']);
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', tree]);
+    const providersFn = (async () => [
+      { id: 'claude', scanProjects: async () => [{ id: 'p', path: repo }], listSessions: async () => [] },
+    ]) as never;
+    expect(await defaultResolveSessionForCwd(tree, providersFn)).toEqual({ projectId: 'p' });
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});

@@ -54,13 +54,13 @@ export function stripAnsi(raw: string): string {
     // per repaint), which measured net-slower than the whole-frame matching it replaced (R6-4).
     // Cursor-down (B), next/prev-line (E/F), absolute position (H/f) and vertical-position (d)
     // land the cursor on a different row — a row break. Every other CSI is chrome.
-    .replace(/\x1b\[[0-9;?]*[ -/]*[BEFHfd]/g, '\n')
+    .replace(/\x1b\[[0-?]*[ -/]*[BEFHfd]/g, '\n')
     // Cursor-forward (C) is how Claude's renderer draws the SPACES between words
     // ("Esc<ESC>[Cto<ESC>[Ccancel") — deleting it glues words together and no
     // space-bearing waiting pattern ("Esc to cancel") can ever match (real
     // fixture: claude-resume-prompt.raw). Translate to one space, not nothing.
-    .replace(/\x1b\[[0-9;?]*[ -/]*C/g, ' ')
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*C/g, ' ')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '') // OSC
     .replace(/\x1b[()][0-9A-B]/g, '') // charset select
     .replace(/[\r\x0b\x0c]/g, '\n') // CR / VT / FF also start a new row
@@ -139,6 +139,18 @@ export function classifyExplain(
     // already elapsed when this chunk arrived" apart from "this chunk is what kept us busy".
     const wasIdle = msSinceLastOutput > SILENCE_MS;
     const frame = stripAnsi(chunk).slice(-FRAME_TAIL);
+
+    // Nothing visible was drawn, so the prompt is still on screen. Claude follows its
+    // folder-trust prompt with terminal queries that print nothing.
+    if (prevLastFrameWaiting && !frame.trim()) {
+      return {
+        status: 'waiting',
+        branch: 'sticky-waiting',
+        matchedPattern: null,
+        msSinceLastOutput,
+        lastFrameWaiting: prevLastFrameWaiting,
+      };
+    }
 
     // Whichever signal appears LAST in the frame reflects the current screen. A waiting
     // prompt drawn after the spinner stopped wins over the (now stale) working text above it.

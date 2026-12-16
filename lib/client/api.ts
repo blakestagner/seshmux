@@ -479,6 +479,45 @@ export function createWorkspace(
   return req('/api/workspaces', { method: 'POST', body: JSON.stringify({ projectId, provider, mode }) });
 }
 
+// ── Saved tasks ──────────────────────────────────────────────────────────────
+export type Task = {
+  id: string;
+  projectId: string;
+  goal: string;
+  checks: { text: string; done: boolean }[];
+  provider: ProviderId;
+  state: 'todo' | 'started' | 'done';
+  createdAt: number;
+  branch?: string;
+  promptSent?: boolean; // false = its agent is open but still needs the goal
+  ptyId?: string; // its live agent
+};
+type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider'>;
+
+export function getTasks(): Promise<{ tasks: Task[] }> {
+  return req('/api/tasks');
+}
+
+export function createTask(task: TaskFields & { projectId: string }): Promise<Task> {
+  return req('/api/tasks', { method: 'POST', body: JSON.stringify(task) });
+}
+
+export function updateTask(id: string, patch: Partial<TaskFields> & { state?: 'done' | 'open' }): Promise<Task> {
+  return req(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export function deleteTask(id: string): Promise<{ ok: boolean }> {
+  return req(`/api/tasks/${id}`, { method: 'DELETE' });
+}
+
+export function startTask(id: string): Promise<{ ptyId: string; tabMeta: TabMeta; branch: string; promptSent?: boolean }> {
+  return req(`/api/tasks/${id}/start`, { method: 'POST' });
+}
+
+export function sendTaskGoal(id: string): Promise<{ ok: boolean }> {
+  return req(`/api/tasks/${id}/send`, { method: 'POST' });
+}
+
 // Always hits the server. Callers gating a DESTRUCTIVE action must use this
 // one: the finish prompt's typed-confirm keys off filesChanged, and a stale
 // (too-low) count would let a dirty discard through unconfirmed.

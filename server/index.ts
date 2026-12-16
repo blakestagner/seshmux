@@ -317,6 +317,8 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     onChanged: (change: import('./routes/session-names').SessionNameChange) =>
       hub.emit({ event: 'session-name', ...change }),
   });
+  // Saved tasks on the project boards.
+  await f.register((await import('./routes/tasks')).default, { onChanged: () => hub.emit({ event: 'tasks' }) });
   // Read-only subagent-transcript viewer. onOpen starts the lazy per-session chokidar
   // watch → {event:'subagents'} pings drive live-refetch.
   await f.register((await import('./routes/subagents')).default, {

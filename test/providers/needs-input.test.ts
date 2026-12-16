@@ -411,3 +411,24 @@ describe('needs-input — real TUI row structure (R5-3)', () => {
     expect(classify(frame, st, [/\b1\.\s*Yes\b/i])).toBe('working');
   });
 });
+
+describe('claude folder-trust prompt (real capture, chunk by chunk)', () => {
+  const chunks: string[] = JSON.parse(fx('claude-trust-chunks.json'));
+  const patterns = new ClaudeProvider().needsInputPatterns;
+  const replay = () => {
+    let t = 1000;
+    const st = { ...initState(t), now: () => t };
+    const feed = (c: string, ms = 50) => ((t += ms), classify(c, st, patterns));
+    return { feed, statuses: chunks.map((c) => feed(c)) };
+  };
+
+  it('keeps waiting through the invisible control codes that follow the prompt', () => {
+    const { feed, statuses } = replay();
+    expect(statuses.at(-1)).toBe('waiting');
+    expect(feed('', 60_000)).toBe('waiting'); // and never decays to idle
+  });
+
+  it('stops waiting once something visible replaces the prompt', () => {
+    expect(replay().feed('\x1b[2J\x1b[HWelcome back')).toBe('working');
+  });
+});
