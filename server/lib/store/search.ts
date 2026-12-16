@@ -132,10 +132,8 @@ async function jsSearch(
     for (const file of files) {
       const sessionId = file.replace(/\.jsonl$/, '');
       let matched = false;
-      const rl = createInterface({
-        input: createReadStream(join(dirPath, file), { encoding: 'utf8' }),
-        crlfDelay: Infinity,
-      });
+      const input = createReadStream(join(dirPath, file), { encoding: 'utf8' });
+      const rl = createInterface({ input, crlfDelay: Infinity });
       try {
         for await (const line of rl) {
           if (line.toLowerCase().includes(needle)) {
@@ -146,6 +144,7 @@ async function jsSearch(
         }
       } finally {
         rl.close();
+        input.destroy(); // closing rl alone leaks the open file when we stop early
       }
       if (matched && out.length >= limit) return out;
     }

@@ -177,10 +177,8 @@ async function readSummary(filePath: string, mtime: number): Promise<RolloutSumm
     startedAt: null,
   };
 
-  const rl = createInterface({
-    input: createReadStream(filePath, { encoding: 'utf8' }),
-    crlfDelay: Infinity,
-  });
+  const input = createReadStream(filePath, { encoding: 'utf8' });
+  const rl = createInterface({ input, crlfDelay: Infinity });
   let lineCount = 0;
   try {
     for await (const line of rl) {
@@ -215,6 +213,7 @@ async function readSummary(filePath: string, mtime: number): Promise<RolloutSumm
     }
   } finally {
     rl.close();
+    input.destroy(); // closing rl alone leaks the open file when we stop early
   }
 
   summaryCache.set(cacheKey, summary);

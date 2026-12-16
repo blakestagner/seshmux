@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import type { ReadStream } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { searchStore } from '../../server/lib/store/search';
 
@@ -6,7 +7,25 @@ import { searchStore } from '../../server/lib/store/search';
 // doubles the drive letter on Windows.
 const root = fileURLToPath(new URL('../fixtures', import.meta.url));
 
+const opened = vi.hoisted(() => [] as ReadStream[]);
+vi.mock('node:fs', async (orig) => {
+  const fs = await orig<typeof import('node:fs')>();
+  const createReadStream: typeof fs.createReadStream = (...args) => {
+    const stream = fs.createReadStream(...args);
+    opened.push(stream);
+    return stream;
+  };
+  return { ...fs, createReadStream };
+});
+
 describe('searchStore (JS fallback, rg forced off)', () => {
+  it('closes every file, including those it stops reading at the first hit', async () => {
+    opened.length = 0;
+    expect((await searchStore(root, 'claude', 'z-index', { useRg: false })).length).toBeGreaterThan(0);
+    expect(opened.length).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(opened.every((s) => s.closed)).toBe(true));
+  });
+
   it('finds a hit inside a claude session and tags it with project/title/provider', async () => {
     const hits = await searchStore(root, 'claude', 'z-index', { useRg: false });
     const hit = hits.find((h) => h.sessionId === 'aaaa-1111');
