@@ -210,6 +210,12 @@ export class ClaudeProvider implements AgentProvider {
     // untrusted text can never be parsed as a flag even if it starts with `-`.
     freshPrompt: (_cwd, prompt) => [CLAUDE_BIN, '--', prompt],
     withSessionId: ([bin, ...rest], id) => [bin, `--session-id=${id}`, ...rest],
+    withMcpConfig: ([bin, ...rest], file, name) => [
+      bin,
+      `--mcp-config=${file}`,
+      `--allowedTools=mcp__${name}`,
+      ...rest,
+    ],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.
@@ -219,7 +225,8 @@ export class ClaudeProvider implements AgentProvider {
     plan: () => [CLAUDE_BIN, '--permission-mode', 'plan'],
     // Headless read-only planning (plan-off): `-p --permission-mode plan` is provably
     // non-writing (verified via discovery — it plans, never writes). `--` shields the task.
-    headlessPlan: (_cwd, task) => [CLAUDE_BIN, '-p', '--permission-mode', 'plan', '--', task],
+    // Not saved: it would show up as a session of whichever agent works in that folder.
+    headlessPlan: (_cwd, task) => [CLAUDE_BIN, '-p', '--no-session-persistence', '--permission-mode', 'plan', '--', task],
     // Headless ask (MCP ask_claude): plain `-p` — same behavior as before this seam existed.
     headlessAsk: (_cwd, prompt) => [CLAUDE_BIN, '-p', '--', prompt],
   };

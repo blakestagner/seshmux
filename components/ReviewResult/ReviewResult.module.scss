@@ -1,0 +1,39 @@
+@use '../../styles/typography' as *;
+
+.review {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.head {
+  @include t-row;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.line {
+  @include t-row;
+  overflow-wrap: anywhere;
+}
+
+.meta,
+.evidence {
+  @include t-meta;
+  overflow-wrap: anywhere;
+}
+
+.pass {
+  color: var(--live);
+}
+
+.defects {
+  color: var(--hot);
+}
+
+.stale {
+  color: var(--text-faint);
+}

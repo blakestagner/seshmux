@@ -317,8 +317,47 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     onChanged: (change: import('./routes/session-names').SessionNameChange) =>
       hub.emit({ event: 'session-name', ...change }),
   });
-  // Saved tasks on the project boards.
-  await f.register((await import('./routes/tasks')).default, { onChanged: () => hub.emit({ event: 'tasks' }) });
+  // Saved tasks on the project boards, their review loop, and the lead agent's tools.
+  const { default: taskRoutes, parseTask } = await import('./routes/tasks');
+  const { defaultListLivePtys, defaultResolveRepo } = await import('./routes/bridge');
+  const { createStarter } = await import('./lib/task-start');
+  const { defaultWrite } = await import('./lib/task-agents');
+  const { createReviewer } = await import('./lib/review');
+  const agentDeps = {
+    listLivePtys: defaultListLivePtys,
+    write: defaultWrite,
+    statusOf: (ptyId: string) => hub.getStatusExplain(ptyId)?.status,
+    onChanged: () => hub.emit({ event: 'tasks' }),
+  };
+  const starter = createStarter({ ...agentDeps, resolveRepo: defaultResolveRepo });
+  const reviewer = createReviewer({ ...agentDeps, onMerged: () => void starter.advance() });
+  await f.register(taskRoutes, { onChanged: agentDeps.onChanged, reviewer, starter });
+  void starter.advance(); // a task may have come free just as the last server stopped
+  try {
+    const { startLeadListener } = await import('./lib/bridge/lead-socket');
+    const { createLeadTools } = await import('./lib/lead-tools');
+    const { join } = await import('node:path');
+    const { configDir } = await import('./daemon-client');
+    await startLeadListener({
+      socketPath: join(configDir(), 'lead.sock'),
+      onRequest: createLeadTools({
+        ...agentDeps,
+        parseTask,
+        resolveRepo: defaultResolveRepo,
+        review: (task) => reviewer.start(task),
+        reviewing: (id) => reviewer.phaseOf(id),
+        lastMessage: async (task, ptyId) => {
+          const sessionId = (await readEntries()).find((e) => e.ptyId === ptyId)?.sessionId;
+          const provider = (await getProviders()).find((p) => p.id === task.provider);
+          if (!sessionId || !provider) return undefined;
+          const items = await provider.activity(task.projectId, sessionId);
+          return items.filter((i) => i.kind === 'message').pop()?.text;
+        },
+      }),
+    });
+  } catch (e) {
+    console.error('[seshmux] lead agent tools unavailable:', (e as Error).message);
+  }
   // Read-only subagent-transcript viewer. onOpen starts the lazy per-session chokidar
   // watch → {event:'subagents'} pings drive live-refetch.
   await f.register((await import('./routes/subagents')).default, {

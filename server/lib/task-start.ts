@@ -1,0 +1,105 @@
+// Starts the agent for a saved task, and the queue behind it: a task that waits for others is
+// approved when the user presses Start, then starts by itself once they are all done.
+
+import { startSession } from '../session-start';
+import { getPlan } from './plans';
+import { agentPtys, type ListLivePtys } from './task-agents';
+import * as store from './tasks';
+import * as workspaces from './workspaces';
+
+export interface StarterDeps {
+  resolveRepo: (projectId: string) => Promise<string | null>;
+  listLivePtys: ListLivePtys;
+  onChanged: () => void;
+  // Injectable for tests.
+  workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
+  startSession?: typeof startSession;
+}
+
+export class StartError extends Error {
+  constructor(
+    readonly code: 404 | 409,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function createStarter(deps: StarterDeps) {
+  const ws = deps.workspaces ?? workspaces;
+  const doStart = deps.startSession ?? startSession;
+  const starting = new Set<string>(); // a double click must not make two agents
+
+  async function launch(id: string) {
+    const tasks = await store.listTasks();
+    const task = tasks.find((t) => t.id === id);
+    if (!task) throw new StartError(404, 'task not found');
+    if (task.dir && (await agentPtys(deps.listLivePtys)).has(task.dir)) {
+      throw new StartError(409, 'An agent is already working on this task');
+    }
+    const plan = await getPlan(task.projectId);
+    if (task.state === 'todo') {
+      if (task.fromLead && plan && !plan.approved) {
+        throw new StartError(409, 'Read and approve the plan for this project first');
+      }
+      if (store.unmet(task, tasks).length) {
+        await store.updateTask(id, { queued: true, reviewNote: undefined });
+        return { queued: true as const };
+      }
+    }
+    const repo = await deps.resolveRepo(task.projectId);
+    if (!repo) throw new StartError(404, 'project not found');
+
+    const kept = task.dir ? (await ws.list(repo)).find((r) => r.dir === task.dir) : undefined;
+    const base = kept ? task.base : plan?.dir ? plan.branch : undefined;
+    const { dir, branch } = kept ?? (await ws.create(repo, { base }));
+    // Saved before the spawn, so a failed launch can be retried in the same worktree.
+    await store.updateTask(id, { dir, branch, base });
+    const result = await doStart({
+      projectPath: dir,
+      provider: task.provider,
+      mode: 'new',
+      firstPrompt: store.taskPrompt({ ...task, branch, base }, plan?.approved ? plan.contract : ''),
+      // A new worktree can open on a "do you trust this folder?" question, which a
+      // blindly typed prompt would answer.
+      typeFirstPrompt: false,
+    });
+    await store.updateTask(id, {
+      state: 'started',
+      promptSent: result.promptSent === true,
+      queued: undefined,
+      ...(task.state === 'todo' ? { reviewNote: undefined } : {}),
+    });
+    return { ...result, branch };
+  }
+
+  async function start(id: string) {
+    if (starting.has(id)) throw new StartError(409, 'This task is already starting');
+    starting.add(id);
+    try {
+      return await launch(id);
+    } finally {
+      starting.delete(id);
+      deps.onChanged();
+    }
+  }
+
+  /** Starts every queued task that no longer waits for anything. Never throws. */
+  async function advance(): Promise<void> {
+    try {
+      const tasks = await store.listTasks();
+      for (const task of tasks) {
+        if (!task.queued || task.state !== 'todo' || store.unmet(task, tasks).length) continue;
+        await start(task.id).catch(async (e) => {
+          if (e instanceof StartError) return; // starting already, or the plan needs approval again
+          await store.updateTask(task.id, { queued: undefined, reviewNote: `Could not start: ${(e as Error).message}` });
+          deps.onChanged();
+        });
+      }
+    } catch (e) {
+      console.error('[seshmux] could not start queued tasks:', e);
+    }
+  }
+
+  return { start, advance };
+}

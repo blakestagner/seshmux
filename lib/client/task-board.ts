@@ -1,10 +1,11 @@
 // Where each piece of work sits on a project's board. Pure: no store or react imports.
 
-import type { Task } from './api';
+import type { Lead, Task } from './api';
 import type { AgentCardData } from './status-rollup';
 
-// 'done' has no column of its own; the board lists those tasks underneath.
-export type BoardColumn = 'todo' | 'idle' | 'working' | 'waiting' | 'review' | 'done';
+// 'lead' and 'done' have no column of their own: the board shows the project's lead agent above
+// the columns and finished tasks underneath.
+export type BoardColumn = 'lead' | 'todo' | 'idle' | 'working' | 'waiting' | 'review' | 'done';
 
 /** One card: a task, an agent, or a task with the agent working on it. */
 export interface BoardItem {
@@ -27,19 +28,45 @@ function columnOf(task: Task | undefined, agent: AgentCardData | undefined): Boa
 }
 
 /** Every task and every live agent, each exactly once. */
-export function boardItems(agents: AgentCardData[], tasks: Task[]): BoardItem[] {
+export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[] = []): BoardItem[] {
   const byPty = new Map(agents.map((a) => [a.ptyId, a]));
   const taken = new Set<string>();
   const items = tasks.map((task): BoardItem => {
     const { id, projectId } = task;
-    if (task.state === 'done') return { id, projectId, task, column: 'done' }; // its agent, if any, is free again
     const agent = task.ptyId ? byPty.get(task.ptyId) : undefined;
+    if (task.state === 'done') {
+      // Its agent, if any, is free again. One that seshmux finished by merging has nothing left
+      // to show while it is quiet, so it doesn't come back as a card of its own.
+      if (agent && task.merged && (agent.bucket === 'idle' || agent.bucket === 'done')) taken.add(agent.tabId);
+      return { id, projectId, task, column: 'done' };
+    }
     if (agent) taken.add(agent.tabId);
     return { id, projectId, task, agent, column: columnOf(task, agent) };
   });
   for (const agent of agents) {
     if (taken.has(agent.tabId)) continue;
-    items.push({ id: agent.tabId, projectId: agent.projectId, agent, column: columnOf(undefined, agent) });
+    const lead = leads.find((l) => l.ptyId === agent.ptyId);
+    items.push({
+      id: agent.tabId,
+      projectId: lead?.projectId ?? agent.projectId,
+      agent,
+      column: lead ? 'lead' : columnOf(undefined, agent),
+    });
   }
   return items;
+}
+
+/** A colour slot per card. It comes from the id, so an agent keeps its colour across reloads,
+ *  and moves to the next free slot when an earlier card has it. */
+export function botColors(ids: string[], count: number): Map<string, number> {
+  const colors = new Map<string, number>();
+  const used = new Set<number>();
+  for (const id of ids) {
+    if (used.size === count) used.clear(); // more agents than colours
+    let slot = [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % count;
+    while (used.has(slot)) slot = (slot + 1) % count;
+    used.add(slot);
+    colors.set(id, slot);
+  }
+  return colors;
 }

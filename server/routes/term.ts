@@ -72,18 +72,21 @@ export async function defaultResolveSessionForCwd(
       // Carry the picked session's branch too — the sessions are already loaded
       // here, so the rail/terminal branch label costs no extra work.
       let best: { id: string; mtime: number; branch?: string | null } | null = null;
-      let bestOwn: { id: string; mtime: number; branch?: string | null } | null = null;
+      let bestOwn: { id: string; mtime: number; startedAt: number | null; branch?: string | null } | null = null;
       for (const s of sessions) {
         if (!best || s.mtime > best.mtime) best = { id: s.id, mtime: s.mtime, branch: s.branch };
-        if (s.cwd === cwd && (!bestOwn || s.mtime > bestOwn.mtime)) bestOwn = { id: s.id, mtime: s.mtime, branch: s.branch };
+        if (s.cwd === cwd && (!bestOwn || s.mtime > bestOwn.mtime)) bestOwn = { id: s.id, mtime: s.mtime, startedAt: s.startedAt, branch: s.branch };
       }
       let pick = bestOwn ?? best;
       if (spawn) {
         const { sessionId, startedAt } = spawn.entry;
         const bound = sessions.find((s) => s.id === sessionId);
-        // Alone in its folder, the newest session there is this agent's even when the id
-        // moved on (/clear starts a new one).
-        if (bound) pick = (!spawn.shared && bestOwn) || { id: bound.id, mtime: bound.mtime, branch: bound.branch };
+        // The id can move on: /clear starts a new session once the old one has gone quiet.
+        // One that was already running beside it belongs to someone else, such as a plain
+        // terminal in the same folder.
+        const movedOn = bound && !spawn.shared && (bestOwn?.startedAt ?? 0) >= bound.mtime;
+        if (movedOn) pick = bestOwn;
+        else if (bound) pick = { id: bound.id, mtime: bound.mtime, branch: bound.branch };
         else pick = !sessionId && !spawn.shared && bestOwn && bestOwn.mtime >= startedAt ? bestOwn : null;
       }
       if (pick) return { projectId: proj.id, sessionId: pick.id, branch: pick.branch ?? null };

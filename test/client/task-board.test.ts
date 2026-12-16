@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { boardItems } from '../../lib/client/task-board';
+import { boardItems, botColors } from '../../lib/client/task-board';
 import type { Task } from '../../lib/client/api';
 import { rollup, type AgentCardData } from '../../lib/client/status-rollup';
 
@@ -23,6 +23,11 @@ describe('boardItems', () => {
   it('an agent still missing the goal waits on you', () => {
     expect(columns([agent('a', 'idle')], [task('t', { ptyId: 'a', promptSent: false })])).toEqual({ t: 'waiting' });
   });
+  it('the lead agent sits above the columns, on the board it leads', () => {
+    expect(boardItems([agent('a', 'idle')], [], [{ projectId: 'q', ptyId: 'a' }])).toMatchObject([
+      { projectId: 'q', column: 'lead' },
+    ]);
+  });
   it('agents without a task stay as they were; a done task frees its agent', () => {
     expect(
       columns(
@@ -30,5 +35,21 @@ describe('boardItems', () => {
         [task('new', { state: 'todo' }), task('old', { state: 'done', ptyId: 'c' })],
       ),
     ).toEqual({ new: 'todo', old: 'done', 'term-a': 'idle', 'term-b': 'review', 'term-c': 'idle' });
+  });
+});
+
+it('an agent whose work was merged leaves the board until it does something', () => {
+  const merged = task('t', { state: 'done', merged: true, ptyId: 'a' });
+  expect(columns([agent('a', 'idle', true)], [merged])).toEqual({ t: 'done' });
+  expect(columns([agent('a', 'waiting')], [merged])).toEqual({ t: 'done', 'term-a': 'waiting' });
+});
+
+describe('botColors', () => {
+  it('gives every agent its own colour until they run out, and keeps it as others join', () => {
+    const ids = ['term-pty-1', 'term-pty-2', 'term-pty-9', 'a', 'b', 'c', 'd', 'e'];
+    const all = botColors(ids, 8);
+    expect(new Set(all.values()).size).toBe(8);
+    expect([...botColors(ids.slice(0, 3), 8)]).toEqual([...all].slice(0, 3));
+    expect(botColors([...ids, 'f'], 8).get('f')).toBeLessThan(8);
   });
 });

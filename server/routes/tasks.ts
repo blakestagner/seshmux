@@ -1,8 +1,14 @@
-// GET    /api/tasks            -> { tasks: (Task & { ptyId? })[] }, ptyId = its live agent
+// GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans }
+//                              ptyId = its live agent; leads = the running ones
 // POST   /api/tasks            { projectId, goal, checks, provider }
-// PATCH  /api/tasks/:id        { goal?, checks?, provider?, state?: 'done' | 'open' }
+// PATCH  /api/tasks/:id        { goal?, checks?, provider?, owns?, after?, queued?: false, state?: 'done' | 'open' }
+// POST   /api/tasks/:id/review a reviewer reads the committed work; defects go back to the agent
+// POST   /api/tasks/:id/merge  a passed review's work into the project's shared branch
+// PUT    /api/plans            { projectId, contract, branch? } save and approve the project's plan (plans.ts)
+// POST   /api/leads            { projectId } start the project's lead agent (leads.ts)
 // DELETE /api/tasks/:id        forgets the task; its worktree, branch and agent are untouched
-// POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal
+// POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal,
+//                              or { queued: true } while it waits for other tasks
 // POST   /api/tasks/:id/send   type the goal into an agent that could not take it at launch
 //
 // Spawning reuses the shared startSession() (hard rule: one spawn path).
@@ -12,11 +18,14 @@ import { getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
-import * as workspaces from '../lib/workspaces';
-import { readScratchMap } from '../lib/scratch-store';
+import type * as workspaces from '../lib/workspaces';
+import { approvePlan, approvedContract, listPlans } from '../lib/plans';
+import { createStarter, StartError } from '../lib/task-start';
 import { startSession } from '../session-start';
-import { dial } from '../daemon-client';
-import { memoryPaste } from '../../lib/client/memory-paste';
+import { agentPtys as findAgentPtys, clean, defaultWrite, tell } from '../lib/task-agents';
+import { createReviewer, readHead } from '../lib/review';
+import { listLeads, newLeadToken, saveLead } from '../lib/leads';
+import { readEntries } from '../lib/live-ledger';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 
 export interface TaskRouteDeps {
@@ -28,86 +37,121 @@ export interface TaskRouteDeps {
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
   startSession?: typeof startSession;
   write?: (ptyId: string, data: string) => Promise<void>;
+  reviewer?: ReturnType<typeof createReviewer>;
+  starter?: ReturnType<typeof createStarter>;
+  readHead?: typeof readHead;
 }
 
-type Body = { projectId?: unknown; goal?: unknown; checks?: unknown; provider?: unknown; state?: unknown };
-type Fields = Pick<Task, 'goal' | 'checks' | 'provider'>;
+type Body = { projectId?: unknown; goal?: unknown; checks?: unknown; provider?: unknown; owns?: unknown; after?: unknown; queued?: unknown; state?: unknown };
+type Fields = Pick<Task, 'goal' | 'checks' | 'provider' | 'owns' | 'after'>;
 
-async function defaultWrite(ptyId: string, data: string): Promise<void> {
-  const conn = await dial();
-  try {
-    await conn.write(ptyId, data);
-  } finally {
-    conn.close();
+const defaultIsProvider = async (id: string) => (await getProviders()).some((p) => p.id === id);
+
+/** The fields present in `body`, validated. Throws a message meant for the user. */
+export async function parseTask(
+  body: Body,
+  isProvider: (id: string) => Promise<boolean> = defaultIsProvider,
+): Promise<Partial<Fields>> {
+  const out: Partial<Fields> = {};
+  if (body.goal !== undefined) {
+    const goal = typeof body.goal === 'string' ? clean(body.goal) : '';
+    if (!goal) throw new Error('A task needs a goal');
+    if (goal.length > store.GOAL_MAX) throw new Error(`The goal is over ${store.GOAL_MAX} characters`);
+    out.goal = goal;
   }
+  if (body.checks !== undefined) {
+    if (!Array.isArray(body.checks)) throw new Error('checks must be a list');
+    const checks = body.checks
+      .map((c: Partial<TaskCheck> | null) => ({
+        text: typeof c?.text === 'string' ? clean(c.text).replace(/\s+/g, ' ') : '',
+        done: c?.done === true,
+      }))
+      .filter((c) => c.text);
+    if (checks.length > store.CHECKS_MAX) throw new Error(`A task can have at most ${store.CHECKS_MAX} checks`);
+    if (checks.some((c) => c.text.length > store.CHECK_MAX)) {
+      throw new Error(`A check is over ${store.CHECK_MAX} characters`);
+    }
+    out.checks = checks;
+  }
+  if (body.owns !== undefined) {
+    if (!Array.isArray(body.owns)) throw new Error('owns must be a list');
+    const owns = body.owns
+      .map((p) => (typeof p === 'string' ? clean(p).replace(/\\/g, '/').replace(/^(\.\/)+|\/+$/g, '') : ''))
+      .filter(Boolean);
+    if (owns.length > store.OWNS_MAX) throw new Error(`A task can own at most ${store.OWNS_MAX} paths`);
+    const bad = owns.find((p) => p === '.' || /^\/|^[a-z]:|[*?\n]|(^|\/)\.\.(\/|$)/i.test(p) || p.length > 300);
+    if (bad) throw new Error(`Use files or folders inside the project, without wildcards: ${bad.slice(0, 80)}`);
+    out.owns = owns;
+  }
+  if (body.after !== undefined) {
+    if (!Array.isArray(body.after) || body.after.some((id) => typeof id !== 'string')) {
+      throw new Error('after must be a list of task ids');
+    }
+    if (body.after.length > store.AFTER_MAX) throw new Error(`A task can wait for at most ${store.AFTER_MAX} others`);
+    out.after = [...new Set(body.after as string[])];
+  }
+  if (body.provider !== undefined) {
+    if (typeof body.provider !== 'string' || !(await isProvider(body.provider))) throw new Error('unknown provider');
+    out.provider = body.provider as ProviderId;
+  }
+  return out;
 }
-
-// Control characters would be live keystrokes when the goal is typed into a terminal.
-const clean = (s: string) =>
-  s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim();
 
 export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps = {}) {
   const resolveRepo = deps.resolveRepo ?? defaultResolveRepo;
-  const isProvider = deps.isProvider ?? (async (id: string) => (await getProviders()).some((p) => p.id === id));
+  const isProvider = deps.isProvider ?? defaultIsProvider;
   const listLivePtys = deps.listLivePtys ?? defaultListLivePtys;
-  const ws = deps.workspaces ?? workspaces;
   const doStart = deps.startSession ?? startSession;
   const write = deps.write ?? defaultWrite;
   const changed = () => deps.onChanged?.();
+  const starter = deps.starter ?? createStarter({ ...deps, resolveRepo, listLivePtys, onChanged: changed });
 
-  /** The fields present in `body`, validated. Throws a message meant for the user. */
-  async function parse(body: Body): Promise<Partial<Fields>> {
-    const out: Partial<Fields> = {};
-    if (body.goal !== undefined) {
-      const goal = typeof body.goal === 'string' ? clean(body.goal) : '';
-      if (!goal) throw new Error('A task needs a goal');
-      if (goal.length > store.GOAL_MAX) throw new Error(`The goal is over ${store.GOAL_MAX} characters`);
-      out.goal = goal;
-    }
-    if (body.checks !== undefined) {
-      if (!Array.isArray(body.checks)) throw new Error('checks must be a list');
-      const checks = body.checks
-        .map((c: Partial<TaskCheck> | null) => ({
-          text: typeof c?.text === 'string' ? clean(c.text).replace(/\s+/g, ' ') : '',
-          done: c?.done === true,
-        }))
-        .filter((c) => c.text);
-      if (checks.length > store.CHECKS_MAX) throw new Error(`A task can have at most ${store.CHECKS_MAX} checks`);
-      if (checks.some((c) => c.text.length > store.CHECK_MAX)) {
-        throw new Error(`A check is over ${store.CHECK_MAX} characters`);
-      }
-      out.checks = checks;
-    }
-    if (body.provider !== undefined) {
-      if (typeof body.provider !== 'string' || !(await isProvider(body.provider))) throw new Error('unknown provider');
-      out.provider = body.provider as ProviderId;
-    }
-    return out;
-  }
-
-  /** folder -> the agent running there. A scratch shell beside it shares the folder but is not it. */
-  async function agentPtys(): Promise<Map<string, string>> {
-    const [live, scratch] = await Promise.all([listLivePtys(), readScratchMap()]);
-    const byDir = new Map<string, string>();
-    for (const p of live) if (!scratch[p.ptyId] && !byDir.has(p.cwd)) byDir.set(p.cwd, p.ptyId);
-    return byDir;
+  const parse = (body: Body) => parseTask(body, isProvider);
+  const agentPtys = () => findAgentPtys(listLivePtys);
+  /** True when the reviewed commit is no longer what a merge would take. */
+  const isStale = async (t: Task) => {
+    const now = await (deps.readHead ?? readHead)(t.dir!).catch(() => null);
+    return !now || now.dirty || now.commit !== t.review!.commit;
+  };
+  /** The projects whose lead agent is running now. */
+  async function liveLeads(): Promise<{ projectId: string; ptyId: string }[]> {
+    const leads = await listLeads();
+    if (!leads.length) return [];
+    const [entries, live] = await Promise.all([readEntries(), listLivePtys()]);
+    return leads.flatMap(({ projectId, sessionId }) => {
+      const ptyId = entries.find((e) => e.sessionId === sessionId && live.some((p) => p.ptyId === e.ptyId))?.ptyId;
+      return ptyId ? [{ projectId, ptyId }] : [];
+    });
   }
   const find = async (id: string) => (await store.listTasks()).find((t) => t.id === id);
 
   f.get('/api/tasks', async () => {
     const tasks = await store.listTasks();
     const ptys = tasks.some((t) => t.dir) ? await agentPtys() : new Map<string, string>();
-    return { tasks: tasks.map((t) => ({ ...t, ptyId: t.dir ? ptys.get(t.dir) : undefined })) };
+    const [leads, plans, shown] = await Promise.all([
+      liveLeads(),
+      listPlans(),
+      Promise.all(
+        tasks.map(async (t) => ({
+          ...t,
+          ptyId: t.dir ? ptys.get(t.dir) : undefined,
+          reviewing: deps.reviewer?.phaseOf(t.id),
+          reviewStale: t.review && t.state !== 'done' ? await isStale(t) : undefined,
+        })),
+      ),
+    ]);
+    return { tasks: shown, leads, plans };
   });
 
   f.post<{ Body: Body }>('/api/tasks', async (req, reply) => {
-    const { projectId, goal = '', checks = [], provider = '' } = req.body ?? {};
+    const { projectId, goal = '', checks = [], provider = '', owns = [], after = [] } = req.body ?? {};
     if (typeof projectId !== 'string' || !projectId || !(await resolveRepo(projectId))) {
       return reply.code(404).send({ error: 'project not found' });
     }
     let fields: Fields;
     try {
-      fields = (await parse({ goal, checks, provider })) as Fields; // all three given, so all three returned
+      fields = (await parse({ goal, checks, provider, owns, after })) as Fields; // all given, so all returned
+      store.checkAfter(fields.after!, projectId, await store.listTasks());
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }
@@ -123,8 +167,10 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     let patch: Partial<Task>;
     try {
       patch = await parse(body);
+      if (patch.after) store.checkAfter(patch.after, task.projectId, await store.listTasks(), task.id);
+      if (body.queued === false) patch.queued = undefined;
       if (body.state === 'done') patch.state = 'done';
-      else if (body.state === 'open') patch.state = task.dir ? 'started' : 'todo';
+      else if (body.state === 'open') Object.assign(patch, { state: task.dir ? 'started' : 'todo', merged: undefined });
       else if (body.state !== undefined) throw new Error('state must be done or open');
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
@@ -132,6 +178,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const saved = await store.updateTask(task.id, patch);
     if (!saved) return reply.code(404).send({ error: 'task not found' });
     changed();
+    void starter.advance();
     return saved;
   });
 
@@ -141,40 +188,11 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return { ok: true };
   });
 
-  const starting = new Set<string>(); // a double click must not make two agents
   f.post<{ Params: { id: string } }>('/api/tasks/:id/start', async (req, reply) => {
-    const { id } = req.params;
-    if (starting.has(id)) return reply.code(409).send({ error: 'This task is already starting' });
-    starting.add(id);
     try {
-      const task = await find(id);
-      if (!task) return reply.code(404).send({ error: 'task not found' });
-      if (task.dir && (await agentPtys()).has(task.dir)) {
-        return reply.code(409).send({ error: 'An agent is already working on this task' });
-      }
-      const repo = await resolveRepo(task.projectId);
-      if (!repo) return reply.code(404).send({ error: 'project not found' });
-
-      const kept = task.dir ? (await ws.list(repo)).find((r) => r.dir === task.dir) : undefined;
-      const { dir, branch } = kept ?? (await ws.create(repo));
-      // Saved before the spawn, so a failed launch can be retried in the same worktree.
-      await store.updateTask(id, { dir, branch });
-      const result = await doStart({
-        projectPath: dir,
-        provider: task.provider,
-        mode: 'new',
-        firstPrompt: store.taskPrompt({ ...task, branch }),
-        // A new worktree can open on a "do you trust this folder?" question, which a
-        // blindly typed prompt would answer.
-        typeFirstPrompt: false,
-      });
-      await store.updateTask(id, { state: 'started', promptSent: result.promptSent === true });
-      return { ...result, branch };
+      return await starter.start(req.params.id);
     } catch (e) {
-      return reply.code(500).send({ error: (e as Error).message });
-    } finally {
-      starting.delete(id);
-      changed();
+      return reply.code(e instanceof StartError ? e.code : 500).send({ error: (e as Error).message });
     }
   });
 
@@ -182,12 +200,79 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const task = await find(req.params.id);
     const ptyId = task?.dir ? (await agentPtys()).get(task.dir) : undefined;
     if (!task || !ptyId) return reply.code(409).send({ error: 'This task has no running agent' });
-    await write(ptyId, memoryPaste(store.taskPrompt(task)));
-    // Enter goes separately: sent with the paste, a TUI can take it as part of the text.
-    await new Promise((r) => setTimeout(r, 300));
-    await write(ptyId, '\r');
+    await tell(write, ptyId, store.taskPrompt(task, await approvedContract(task.projectId)));
     await store.updateTask(task.id, { promptSent: true });
     changed();
     return { ok: true };
+  });
+
+  f.post<{ Params: { id: string } }>('/api/tasks/:id/review', async (req, reply) => {
+    const task = await find(req.params.id);
+    if (!task || !deps.reviewer) return reply.code(404).send({ error: 'task not found' });
+    try {
+      await deps.reviewer.start(task);
+    } catch (e) {
+      return reply.code(409).send({ error: (e as Error).message });
+    }
+    changed();
+    return { ok: true };
+  });
+
+  f.post<{ Params: { id: string } }>('/api/tasks/:id/merge', async (req, reply) => {
+    const task = await find(req.params.id);
+    if (!task || !deps.reviewer) return reply.code(404).send({ error: 'task not found' });
+    try {
+      await deps.reviewer.merge(task);
+    } catch (e) {
+      return reply.code(409).send({ error: (e as Error).message });
+    } finally {
+      changed();
+    }
+    return { ok: true };
+  });
+
+  const starting = new Set<string>(); // a double click must not make two leads or two branches
+  f.put<{ Body: { projectId?: unknown; contract?: unknown; branch?: unknown } }>('/api/plans', async (req, reply) => {
+    const { projectId, contract, branch } = req.body ?? {};
+    const repo = typeof projectId === 'string' && projectId ? await resolveRepo(projectId) : null;
+    if (typeof projectId !== 'string' || !repo) return reply.code(404).send({ error: 'project not found' });
+    const key = `plan ${projectId}`;
+    if (starting.has(key)) return reply.code(409).send({ error: 'The plan is already being saved' });
+    starting.add(key);
+    try {
+      await approvePlan(projectId, repo, { contract, branch });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    } finally {
+      starting.delete(key);
+    }
+    changed();
+    void starter.advance();
+    return { ok: true };
+  });
+
+  f.post<{ Body: { projectId?: unknown } }>('/api/leads', async (req, reply) => {
+    const { projectId } = req.body ?? {};
+    const repo = typeof projectId === 'string' && projectId ? await resolveRepo(projectId) : null;
+    if (typeof projectId !== 'string' || !repo) return reply.code(404).send({ error: 'project not found' });
+    const key = `lead ${projectId}`;
+    if (starting.has(key)) return reply.code(409).send({ error: 'The lead agent is already starting' });
+    starting.add(key);
+    try {
+      if ((await liveLeads()).some((l) => l.projectId === projectId)) {
+        return reply.code(409).send({ error: 'This project already has a lead agent' });
+      }
+      const provider = (await getProviders()).find((p) => p.commands.withMcpConfig && p.commands.withSessionId);
+      if (!provider) return reply.code(400).send({ error: 'No agent here can be a lead' });
+      const token = newLeadToken();
+      const result = await doStart({ projectPath: repo, provider: provider.id, mode: 'new', leadToken: token });
+      await saveLead({ token, projectId, sessionId: result.sessionId! });
+      return result;
+    } catch (e) {
+      return reply.code(500).send({ error: (e as Error).message });
+    } finally {
+      starting.delete(key);
+      changed();
+    }
   });
 }

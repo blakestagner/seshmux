@@ -25,7 +25,10 @@ import {
   getSubagents,
   getGitChanges,
   uploadFile,
+  getTasks,
+  updateTask,
   type BridgeStart,
+  type Task,
   type WorkspaceRecord,
   type WorkspaceFinishMode,
 } from '../../lib/client/api';
@@ -771,12 +774,28 @@ export default function TerminalPane({
   // a session-bearing terminal (page.tsx gates onOpenTerminal on activeTab.ptyId).
   const canShowTerminal = variant !== 'grid' && !!onOpenTerminal;
 
+  // The saved task this workspace belongs to, so its review is in view when you merge.
+  const [finishTask, setFinishTask] = useState<Task>();
+  const wsDir = wsRecord?.dir;
+  useEffect(() => {
+    if (!finishOpen || !wsDir) return;
+    let cancelled = false;
+    getTasks()
+      .then((r) => !cancelled && setFinishTask(r.tasks.find((t) => t.dir === wsDir)))
+      .catch(() => {}); // the prompt works without it
+    return () => {
+      cancelled = true;
+    };
+  }, [finishOpen, wsDir]);
+
   async function handleFinish(mode: WorkspaceFinishMode, force: boolean) {
     if (!wsRecord || finishBusy) return;
     setFinishBusy(true);
     setFinishError(null);
     try {
       await finishWorkspace(wsRecord.dir, mode, force);
+      // You merged it, so it is done. Its worktree is gone, so it has no other way forward.
+      if (mode === 'merge' && finishTask) await updateTask(finishTask.id, { state: 'done' }).catch(() => {});
       setFinishOpen(false);
       dispatch({ type: 'closeTab', id: 'term-' + ptyId });
     } catch (e) {
@@ -1092,6 +1111,14 @@ export default function TerminalPane({
           filesChanged={wsRecord?.filesChanged ?? 0}
           busy={finishBusy}
           error={finishError}
+          task={finishTask}
+          note={
+            !finishTask?.base
+              ? undefined
+              : finishTask.merged
+                ? `This work is already in ${finishTask.base}, so you can keep the branch or discard it. Merging here would also bring everything else it started from into the repo.`
+                : `This work belongs in ${finishTask.base}. Merge it from its card on the Agents board. Merging here would also bring everything else it started from into the repo.`
+          }
           onFinish={handleFinish}
           onClose={() => {
             setFinishOpen(false);

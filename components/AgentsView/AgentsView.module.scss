@@ -240,3 +240,49 @@ button.cardMain,
   transform-origin: center;
   color: var(--border-bright);
 }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.leadPicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lead {
+  max-width: 560px;
+  margin-bottom: 12px;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.leadTag {
+  @include t-section;
+  color: var(--accent);
+}
+
+.suggested {
+  @include t-meta;
+  color: var(--accent);
+}
+
+.owns {
+  @include t-meta;
+  overflow-wrap: anywhere;
+}
+
+.quiet {
+  color: var(--waiting);
+}
+
+.shared {
+  @include t-meta;
+  display: inline-flex;
+  min-width: 0;
+}

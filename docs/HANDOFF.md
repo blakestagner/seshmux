@@ -23,15 +23,24 @@ Goal: a board per project, and a lead agent that can start other agents and see 
 | --- | --- |
 | 1. Board per project, with each agent's latest thoughts on its card | merged, #75 |
 | 2. Each tab matched to its own session | merged, #76 |
-| 3. Saved tasks | PR #77, open |
-| 4. **Lead agent** | next, not started |
-| 5. Review loop | after that |
+| 3. Saved tasks | merged, #77 |
+| 4. Lead agent | built on `feat/lead-agent` |
+| 5. Review loop | built on `feat/lead-agent` |
+| 6. Plans, shared branch, tasks that wait | built on `feat/lead-agent` |
 
-**Step 4, agreed design.** Three tools on the existing MCP bridge (`server/lib/bridge/`): `start_agent`, `list_agents`, `message_agent`. One worktree per worker, a cap on workers, and the user approves every spawn at first. Start workers through saved tasks (`server/lib/tasks.ts`, `server/routes/tasks.ts`) so they appear on the board, and through `server/session-start.ts` like every other session.
+**Lead agent.** A normal Claude session started with its own MCP config file (`server/lib/leads.ts`), so nothing goes into the user's global config. Its tools are `propose_plan`, `start_agent`, `list_agents`, `message_agent` and `review_agent` (`server/lib/bridge/lead-mcp.ts`, `server/lib/lead-tools.ts`). `start_agent` only saves a To do card; the user pressing Start is the approval. `message_agent` reaches only agents the lead suggested, and only while idle, because typing at a question would answer it. One lead per project, at most 10 unfinished suggestions.
 
-**Step 5, agreed design.** A review verdict is tied to a commit and goes stale when the code changes. Defects go back to the worker, at most 3 attempts. Evidence is shown at merge.
+**File ownership.** `Task.owns` lists the only paths an agent may change. The lead can't suggest two unfinished agents with overlapping paths, unless one waits for the other. Review compares the branch's changed files with the list using git, so it doesn't depend on the reviewer noticing. It is checked at review, not enforced while the agent works.
 
-Rules for both: an idle agent means Review, never Done. Only the user marks a task done or merges. No dependency graph between tasks for now.
+**Review loop** (`server/lib/review.ts`). A verdict is tied to a commit and goes stale when the code changes. Defects go back to the worker, at most 3 reviews, and the loop stops early if the worker answers without a new commit. Evidence is shown at merge. Loops live in memory, so a server restart ends them.
+
+**Plans** (`server/lib/plans.ts`). The contract is `<repo>/.seshmux/contract.md`. Approval is a hash of its text in `plans.json`, so any edit, including one made straight in the file, needs approval again. The lead's agents can't start while the plan is unapproved.
+
+**Shared branch.** It has its own worktree, so merges never touch the user's checkout. `Task.base` records it, and reviews compare against it. A review merges by itself only when every check is "met"; with an unverified check the user presses Merge. The exact reviewed commit is merged. A conflict is undone and sent back to the agent. The user finishes the branch through the normal workspace finish, and the plan notices because the worktree is gone.
+
+**Tasks that wait** (`Task.after`, `server/lib/task-start.ts`). Start marks the task `queued`. It starts when everything it waits for is done: after a merge, an edit, a plan approval or a server start. A deleted dependency still blocks, because its work never arrived.
+
+Rules: an idle agent means Review, never Done. A task is done when the user says so, or when its reviewed work is merged into the shared branch. Only the user merges into their own branch.
 
 ### How it fits together
 
@@ -42,13 +51,17 @@ Rules for both: an idle agent means Review, never Done. Only the user marks a ta
 ### Known limits
 
 - Two Codex agents started in one folder can be swapped if the older one is prompted first.
-- After `/clear`, a tab stays on the old session until reload. Reload doesn't fix it if another Claude agent shares the folder.
+- After `/clear`, a tab stays on the old session until reload. Reload doesn't fix it if another Claude agent shares the folder. A newer session is only followed if it began after the tab's own went quiet, so an agent in a plain terminal in the same folder is normally not mistaken for it.
+- The reviewer sees only what is committed and is read-only, so a check such as "tests pass" usually stays unverified and needs the user's Merge.
+- A lead agent is Claude only.
+- A queued task whose goal can't go in the launch command waits for **Send goal**.
 - `createCodexLineParser` doesn't read the `item_completed` records Codex 0.174 writes.
 - On Windows, a restored tab with no known project shows its full path (`split('/')` in `app/page.tsx`).
 - **Send goal** has only been tested with a fake agent.
 
 ### Testing notes
 
+- A global install can be a separate copy, not a link to the repo. Then a repo build does not change it. Check with `ls -la "$(npm root -g)/seshmux"`. To try a branch, stop the installed app and run `npm run build && node bin/seshmux.js` from the repo.
 - Every test file gets its own config dir (`test/isolate-config-dir.ts`). Before #76, tests wrote to the real `~/.config/seshmux`.
 - Running tests from a terminal inside seshmux fails 3 cases in `bridge-registry.test.ts`, because `SESHMUX_BIN` is set there. Use `env -u SESHMUX_BIN npx vitest run …`.
 - Known flake: `routes-env.test.ts` can time out under full load. macOS CI jobs also get cancelled when GitHub has no runner; rerun those.

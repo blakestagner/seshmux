@@ -7,7 +7,8 @@ import { useState } from 'react';
 import Button from '../ui/Button/Button';
 import TextInput from '../ui/TextInput/TextInput';
 import OptionRow from '../ui/OptionRow/OptionRow';
-import type { WorkspaceFinishMode } from '../../lib/client/api';
+import ReviewResult from '../ReviewResult/ReviewResult';
+import type { Task, WorkspaceFinishMode } from '../../lib/client/api';
 import styles from './WorkspaceFinishPrompt.module.scss';
 
 export type WorkspaceFinishPromptProps = {
@@ -16,6 +17,8 @@ export type WorkspaceFinishPromptProps = {
   filesChanged: number;
   busy?: boolean;
   error?: string | null;
+  task?: Task; // the saved task this workspace belongs to
+  note?: string; // something to know before choosing
   // force is true only for a discard past the typed-confirm gate (dirty tree) —
   // the caller passes it straight through to the server's own dirty guard.
   onFinish: (mode: WorkspaceFinishMode, force: boolean) => void;
@@ -30,6 +33,8 @@ export default function WorkspaceFinishPrompt({
   filesChanged,
   busy,
   error,
+  task,
+  note,
   onFinish,
   onClose,
 }: WorkspaceFinishPromptProps) {
@@ -47,6 +52,15 @@ export default function WorkspaceFinishPrompt({
         <div className={styles.meta}>
           {branch} · {filesChanged} file{filesChanged === 1 ? '' : 's'} changed
         </div>
+
+        {task ? (
+          <div className={styles.review}>
+            {task.review ? null : <div className={styles.unreviewed}>This work has not been reviewed.</div>}
+            <ReviewResult task={task} open />
+          </div>
+        ) : null}
+
+        {note ? <div className={styles.note}>{note}</div> : null}
 
         <OptionRow
           icon="⇄"

@@ -491,10 +491,44 @@ export type Task = {
   branch?: string;
   promptSent?: boolean; // false = its agent is open but still needs the goal
   ptyId?: string; // its live agent
+  dir?: string; // its worktree
+  after?: string[]; // ids of the tasks it waits for
+  queued?: boolean; // started by you, waiting for those
+  base?: string; // the shared branch its work merges into
+  merged?: boolean; // its work is in that branch
+  owns?: string[]; // the only files and folders its agent may change
+  fromLead?: boolean; // suggested by the project's lead agent
+  review?: {
+    commit: string;
+    provider: ProviderId;
+    at: number;
+    attempt: number;
+    verdict: 'pass' | 'defects';
+    checks: { text: string; result: 'met' | 'not met' | 'unverified'; evidence: string }[];
+    defects: string[];
+  };
+  reviewNote?: string; // why the last review stopped early
+  reviewing?: 'reviewing' | 'fixing';
+  reviewStale?: boolean; // the work changed after the review
 };
-type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider'>;
+type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'owns' | 'after'>;
 
-export function getTasks(): Promise<{ tasks: Task[] }> {
+/** A project's running lead agent. */
+export type Lead = { projectId: string; ptyId: string };
+
+/** What a project's agents work to. `dir` is set once its shared branch exists. */
+export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string };
+
+/** Saves and approves this exact text. Both empty removes the plan. */
+export function savePlan(projectId: string, contract: string, branch: string): Promise<{ ok: boolean }> {
+  return req('/api/plans', { method: 'PUT', body: JSON.stringify({ projectId, contract, branch }) });
+}
+
+export function mergeTask(id: string): Promise<{ ok: boolean }> {
+  return req(`/api/tasks/${id}/merge`, { method: 'POST' });
+}
+
+export function getTasks(): Promise<{ tasks: Task[]; leads: Lead[]; plans: Plan[] }> {
   return req('/api/tasks');
 }
 
@@ -502,7 +536,7 @@ export function createTask(task: TaskFields & { projectId: string }): Promise<Ta
   return req('/api/tasks', { method: 'POST', body: JSON.stringify(task) });
 }
 
-export function updateTask(id: string, patch: Partial<TaskFields> & { state?: 'done' | 'open' }): Promise<Task> {
+export function updateTask(id: string, patch: Partial<TaskFields> & { state?: 'done' | 'open'; queued?: false }): Promise<Task> {
   return req(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
@@ -510,8 +544,17 @@ export function deleteTask(id: string): Promise<{ ok: boolean }> {
   return req(`/api/tasks/${id}`, { method: 'DELETE' });
 }
 
-export function startTask(id: string): Promise<{ ptyId: string; tabMeta: TabMeta; branch: string; promptSent?: boolean }> {
+type TaskStart = { ptyId: string; tabMeta: TabMeta; branch: string; promptSent?: boolean; queued?: undefined };
+export function startTask(id: string): Promise<TaskStart | { queued: true }> {
   return req(`/api/tasks/${id}/start`, { method: 'POST' });
+}
+
+export function startLead(projectId: string): Promise<{ ptyId: string; tabMeta: TabMeta; sessionId?: string }> {
+  return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId }) });
+}
+
+export function reviewTask(id: string): Promise<{ ok: boolean }> {
+  return req(`/api/tasks/${id}/review`, { method: 'POST' });
 }
 
 export function sendTaskGoal(id: string): Promise<{ ok: boolean }> {

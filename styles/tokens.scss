@@ -18,6 +18,16 @@
   // hue-matched + darker for contrast on near-white bg.
   --claude: #cf7a4b;
   --codex: #8a8a93;
+  // One colour per agent on the boards (ui/AgentBot). Mid tones that read on both themes.
+  // They only tell agents apart: status stays with --live / --waiting / --hot.
+  --bot-1: #d0673a;
+  --bot-2: #3b8fd6;
+  --bot-3: #a364d9;
+  --bot-4: #1f9d8a;
+  --bot-5: #d4568c;
+  --bot-6: #a8831c;
+  --bot-7: #6b74e0;
+  --bot-8: #5c9c3c;
   // Safety fallback: if data-accent is somehow unset (pre-paint script guarantees
   // it isn't), default to iris-dark so nothing renders unstyled. The four
   // [data-theme][data-accent] blocks below are the real source of --accent.

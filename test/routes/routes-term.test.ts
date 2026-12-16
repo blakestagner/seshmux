@@ -283,6 +283,7 @@ describe('defaultResolveSessionForCwd (worktree fold)', () => {
 
 // Two agents in one folder: each must get its own session or none, never the other's.
 describe('defaultResolveSessionForCwd (ledger hint)', () => {
+  let newerStart = 60; // after 'mine' was last written
   const cwd = '/repo/a';
   const providersFn = (async () => [
     {
@@ -290,7 +291,7 @@ describe('defaultResolveSessionForCwd (ledger hint)', () => {
       scanProjects: async () => [{ id: 'p', path: cwd }],
       listSessions: async () => [
         { id: 'mine', mtime: 50, cwd, branch: 'main' },
-        { id: 'newer', mtime: 100, cwd, branch: 'main' },
+        { id: 'newer', mtime: 100, startedAt: newerStart, cwd, branch: 'main' },
       ],
     },
     { id: 'codex', scanProjects: async () => [{ id: 'p', path: cwd }], listSessions: async () => [] },
@@ -312,6 +313,11 @@ describe('defaultResolveSessionForCwd (ledger hint)', () => {
   });
   it('follows a lone agent to its newest session (/clear starts a new id)', async () => {
     expect(await resolve('mine', false)).toBe('newer');
+  });
+  it('ignores a session that was already running beside it, such as one in a plain terminal', async () => {
+    newerStart = 20;
+    expect(await resolve('mine', false)).toBe('mine');
+    newerStart = 60;
   });
   it('never gives a codex PTY a claude session, but still places it in the project', async () => {
     const r = await defaultResolveSessionForCwd(cwd, providersFn, {

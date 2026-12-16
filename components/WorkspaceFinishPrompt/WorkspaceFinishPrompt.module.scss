@@ -57,3 +57,18 @@
   display: flex;
   justify-content: flex-end;
 }
+
+.review {
+  max-height: 40vh;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.unreviewed {
+  @include t-row;
+}
+
+.note {
+  @include t-row;
+  margin-bottom: 12px;
+}

@@ -38,7 +38,7 @@ function defaultDeps(): RegistryDeps {
 // absolute bin path (SESHMUX_BIN, set by bin/seshmux.js) — `npx seshmux` only
 // works once the package is published, and agents spawn MCP servers from
 // arbitrary repo cwds where npx can't resolve a local seshmux.
-function bridgeCommand(): { command: string; args: string[] } {
+export function bridgeCommand(): { command: string; args: string[] } {
   if (process.env.SESHMUX_BIN) {
     return { command: process.execPath, args: [process.env.SESHMUX_BIN, 'mcp-bridge'] };
   }

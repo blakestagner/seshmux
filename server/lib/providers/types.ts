@@ -41,6 +41,9 @@ export interface ProviderCommands {
   // which session each PTY runs without guessing from its folder. Optional: omit it where the
   // CLI can't; those sessions are matched when their file first appears (ledger-binding.ts).
   withSessionId?(argv: string[], sessionId: string): string[];
+  // Give one session an extra MCP server from a config file, with its tools pre-approved.
+  // Optional: providers without it can't run a project's lead agent.
+  withMcpConfig?(argv: string[], file: string, serverName: string): string[];
   // Headless (non-interactive) argv for the agent bridge. Binary names + sandbox flags live
   // here (hard rule 3) — the bridge caller only does execFile/output-capture, no CLI knowledge.
   // Both put the untrusted text AFTER a `--` end-of-options separator so it can't smuggle a flag.

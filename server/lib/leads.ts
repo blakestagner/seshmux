@@ -1,0 +1,60 @@
+// The lead agent of each project: an ordinary session, plus tools to start other agents
+// (as saved tasks), see them and message them. The tools come from an MCP config file that
+// is passed to that one session, so nothing is added to the user's own agent config.
+
+import path from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { configDir } from '../daemon-client';
+import { AGENT_ENV, bridgeCommand } from './bridge/registry';
+import { createJsonStore, type JsonStore } from './json-store';
+import type { ProviderId } from './providers/types';
+
+export const LEAD_ENV = 'SESHMUX_LEAD';
+export const LEAD_SERVER = 'seshmux-lead';
+
+export interface Lead {
+  token: string; // proves to the server which lead is calling
+  projectId: string;
+  sessionId: string;
+}
+
+type LeadFile = { v: 1; leads: Lead[] };
+const empty = (): LeadFile => ({ v: 1, leads: [] });
+
+let store: JsonStore<LeadFile> | null = null;
+function getStore(): JsonStore<LeadFile> {
+  if (!store) store = createJsonStore<LeadFile>(path.join(configDir(), 'leads.json'), empty);
+  return store;
+}
+
+const leadsOf = (file: LeadFile): Lead[] => (Array.isArray(file?.leads) ? file.leads : []);
+
+export async function listLeads(): Promise<Lead[]> {
+  return leadsOf(await getStore().read());
+}
+
+/** A project has one lead: saving a new one takes the old one's tools away. */
+export async function saveLead(lead: Lead): Promise<void> {
+  await getStore().update((cur) => ({
+    v: 1,
+    leads: [...leadsOf(cur).filter((l) => l.projectId !== lead.projectId), lead],
+  }));
+}
+
+export const newLeadToken = (): string => randomUUID();
+
+/** Writes the MCP config that gives a session the lead tools. Rewritten on every launch, so a
+ *  moved seshmux install never leaves a lead with a dead command. */
+export async function writeLeadConfig(token: string, provider: ProviderId): Promise<string> {
+  const file = path.join(configDir(), 'leads', `${token}.json`);
+  await mkdir(path.dirname(file), { recursive: true });
+  const env = { [AGENT_ENV]: provider, [LEAD_ENV]: token, SESHMUX_CONFIG_DIR: configDir() };
+  const config = { mcpServers: { [LEAD_SERVER]: { ...bridgeCommand(), env } } };
+  await writeFile(file, JSON.stringify(config, null, 2), { mode: 0o600 });
+  return file;
+}
+
+export function _resetLeadsForTest(): void {
+  store = null;
+}

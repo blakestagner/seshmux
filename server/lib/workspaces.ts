@@ -317,21 +317,29 @@ export async function defaultBranch(repoPath: string): Promise<string> {
 // papering over the symptom. In-process is sufficient — one server owns the records file.
 let createQueue: Promise<unknown> = Promise.resolve();
 
-export function create(repoPath: string): Promise<{ dir: string; branch: string }> {
+// `base` = start from this branch instead of the default one. `branch` = use this name instead
+// of a generated one; it must not exist yet.
+export function create(
+  repoPath: string,
+  opts: { base?: string; branch?: string } = {},
+): Promise<{ dir: string; branch: string }> {
   const run = createQueue.then(
-    () => createOne(repoPath),
-    () => createOne(repoPath), // a previous create's failure must not poison the queue
+    () => createOne(repoPath, opts),
+    () => createOne(repoPath, opts), // a previous create's failure must not poison the queue
   );
   createQueue = run.catch(() => {});
   return run;
 }
 
-async function createOne(repoPath: string): Promise<{ dir: string; branch: string }> {
+async function createOne(
+  repoPath: string,
+  opts: { base?: string; branch?: string },
+): Promise<{ dir: string; branch: string }> {
   if (!(await isGitRepo(repoPath))) {
     throw new Error(`not a git repo: ${repoPath}`);
   }
   const repoBase = path.basename(repoPath).replace(/[^a-zA-Z0-9_-]/g, '-') || 'repo';
-  const base = defaultBranch(repoPath); // kick off in parallel with existing-record scan
+  const base = opts.base ?? defaultBranch(repoPath); // kick off in parallel with existing-record scan
   const branchList = listAgentBranches(repoPath); // and with the git branch scan
   const existing = await readAll();
   const takenBranches = new Set(existing.map((r) => r.branch));
@@ -339,17 +347,18 @@ async function createOne(repoPath: string): Promise<{ dir: string; branch: strin
   for (const b of await branchList) takenBranches.add(b);
   const takenDirs = new Set(existing.map((r) => r.dir));
 
-  let slug = randSlug();
+  const slug = opts.branch?.replace(/[^a-zA-Z0-9_-]/g, '-') ?? randSlug();
   let n = 1;
-  let branch = `agent/${slug}-${n}`;
+  let branch = opts.branch ?? `agent/${slug}-${n}`;
   let dir = path.join(worktreesRoot(), repoBase, `${slug}-${n}`);
   // Bump -n (never -f) on any collision — recorded branch, kept git branch, dir, OR an
   // existing dir on disk. The scan-then-add TOCTOU this used to wave off is now closed by the
   // createQueue above: only one create is in flight at a time, so nothing can take the name
   // between this scan and `worktree add`.
-  while (takenBranches.has(branch) || takenDirs.has(dir) || existsSync(dir)) {
+  // A requested name is never bumped: if that branch exists, `worktree add` refuses.
+  while ((!opts.branch && takenBranches.has(branch)) || takenDirs.has(dir) || existsSync(dir)) {
     n++;
-    branch = `agent/${slug}-${n}`;
+    branch = opts.branch ?? `agent/${slug}-${n}`;
     dir = path.join(worktreesRoot(), repoBase, `${slug}-${n}`);
   }
 
@@ -604,6 +613,42 @@ export async function remove(
 
   await update((records) => ({ records: records.filter((r) => r.dir !== dir), result: undefined }));
   return { leftovers };
+}
+
+// Two reviews can pass at once, and they share one worktree.
+let mergeQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Merge one commit into `branch` inside that branch's own worktree. Returns the conflicting
+ * files; then the merge was undone and nothing changed. Refuses unless the worktree is on
+ * `branch` with no uncommitted edits, so undoing can never destroy someone's work.
+ */
+export function mergeInto(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
+  const run = mergeQueue.then(() => mergeOne(dir, branch, commit, message));
+  mergeQueue = run.catch(() => {});
+  return run;
+}
+
+async function mergeOne(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
+  const on = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  if (on !== branch) throw new Error(`${dir} should be on ${branch} but is on ${on}`);
+  const midMerge = await git(dir, ['rev-parse', '--verify', 'MERGE_HEAD']).then(
+    () => true,
+    () => false,
+  );
+  if (midMerge || !(await isTrackedClean(dir))) {
+    throw new Error(`The shared branch has uncommitted changes. Commit or undo them in ${dir} first.`);
+  }
+  try {
+    await git(dir, ['merge', '--no-ff', '-m', message, commit]);
+    return [];
+  } catch (e) {
+    const files = await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '');
+    await git(dir, ['merge', '--abort']).catch(() => {}); // fails when the merge never began
+    const conflicts = files.split('\0').filter(Boolean);
+    if (!conflicts.length) throw e;
+    return conflicts;
+  }
 }
 
 // The ADOPT half of reconcile: find worktrees that exist on disk with no record.

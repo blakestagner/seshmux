@@ -10,6 +10,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dial } from './daemon-client';
 import { addEntry } from './lib/live-ledger';
+import { LEAD_SERVER, listLeads, writeLeadConfig } from './lib/leads';
 import { whichBin } from './lib/which';
 import { getProviders } from './lib/providers/types';
 import { encodeProjectId } from './lib/store/scan';
@@ -33,6 +34,8 @@ export interface StartSessionInput {
   typeFirstPrompt?: boolean;
   // Bridge pairing metadata (lead-data passes an OBJECT; we flatten into tabMeta).
   linkSrc?: { sessionId: string; kind: 'handoff' | 'review' };
+  // Start this session as a project's lead agent (leads.ts). Resuming one needs no flag.
+  leadToken?: string;
 }
 
 export interface TabMeta {
@@ -55,6 +58,7 @@ export interface TabMeta {
 export interface StartSessionResult {
   ptyId: string;
   tabMeta: TabMeta;
+  sessionId?: string; // set when known at launch
   promptSent?: boolean; // firstPrompt was part of the launch command, so the agent has it
 }
 
@@ -123,6 +127,7 @@ function argvFor(
  */
 export async function startSession(input: StartSessionInput): Promise<StartSessionResult> {
   const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc } = input;
+  const leadToken = input.leadToken ?? (resumeId && (await listLeads()).find((l) => l.sessionId === resumeId)?.token);
 
   const providers = await getProviders();
   const provider = providers.find((p) => p.id === providerId);
@@ -147,6 +152,9 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
     !resumeId && mode !== 'continue' && provider.commands.withSessionId ? randomUUID() : undefined;
   if (newSessionId) args = provider.commands.withSessionId!(args, newSessionId);
   const sessionId = resumeId ?? newSessionId;
+  if (leadToken && provider.commands.withMcpConfig) {
+    args = provider.commands.withMcpConfig(args, await writeLeadConfig(leadToken, providerId), LEAD_SERVER);
+  }
   if (resolved) args[0] = resolved;
 
   // Auto tmux tier when tmux is present (tier-2 persistence).
@@ -215,7 +223,7 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
       tabMeta.linkedKind = linkSrc.kind;
       tabMeta.linkSrc = linkSrc.sessionId;
     }
-    return { ptyId, tabMeta, promptSent: seedViaArgv };
+    return { ptyId, tabMeta, sessionId, promptSent: seedViaArgv };
   } finally {
     conn.close();
   }

@@ -10,28 +10,40 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../../lib/client/store';
 import { boardsByProject, rollup, type AgentCardData } from '../../lib/client/status-rollup';
-import { boardItems, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
+import { boardItems, botColors, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
   deleteTask,
+  finishWorkspace,
   getActivity,
   getSessions,
   getTasks,
+  listWorkspaces,
+  mergeTask,
+  reviewTask,
   sendTaskGoal,
+  startLead,
   startTask,
   updateTask,
   type ActivityItem,
+  type Lead,
+  type Plan,
   type Task,
+  type WorkspaceFinishMode,
 } from '../../lib/client/api';
 import { useFlip } from '../../lib/client/use-flip';
 import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
+import ReviewResult from '../ReviewResult/ReviewResult';
+import PlanModal from '../PlanModal/PlanModal';
 import TaskModal from '../TaskModal/TaskModal';
+import WorkspaceFinishPrompt from '../WorkspaceFinishPrompt/WorkspaceFinishPrompt';
 import { visibleProjects } from '../ProjectVisibilityList/ProjectVisibilityList';
+import AgentBot, { BOT_COLORS } from '../ui/AgentBot/AgentBot';
 import Button from '../ui/Button/Button';
 import Checkbox from '../ui/Checkbox/Checkbox';
 import Notice from '../ui/Notice/Notice';
+import Select from '../ui/Select/Select';
 import StatusDot from '../ui/StatusDot/StatusDot';
-import ProviderBadge from '../ui/ProviderBadge/ProviderBadge';
 import BranchLabel from '../ui/BranchLabel/BranchLabel';
 import styles from './AgentsView.module.scss';
 
@@ -50,7 +62,16 @@ const DOT: Record<BoardColumn, 'live' | 'waiting' | 'unviewed' | 'neutral'> = {
   waiting: 'waiting',
   review: 'unviewed',
   done: 'neutral',
+  lead: 'neutral',
 };
+
+// The lead has no column to say how it is doing.
+const LEAD_STATUS = { working: 'working', waiting: 'waiting for you', done: 'finished', idle: 'idle' };
+
+const QUIET_MS = 3 * 60_000;
+
+// Agents whose terminal was opened here once, so closing that tab keeps it closed.
+const opened = new Set<string>();
 
 function ago(ts: number | null, now: number): string | null {
   if (!ts) return null;
@@ -108,26 +129,71 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
 
   const { cards } = rollup(state.tabs, metaById);
 
-  // Also refetched when a terminal opens or closes: the server pairs each task to its agent.
+  // Also refetched when a terminal opens, closes or changes status: the server pairs each task
+  // to its agent, and checks whether a review still matches the work.
   const [tasks, setTasks] = useState<Task[] | null>(null); // null = not loaded yet
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [plans, setPlans] = useState<Plan[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const ptyIds = cards.map((c) => c.ptyId).join(',');
+  const agentKey = cards.map((c) => c.ptyId + c.bucket).join(',');
   useEffect(() => {
     let cancelled = false;
     getTasks()
-      .then((r) => !cancelled && setTasks(r.tasks))
+      .then((r) => {
+        if (cancelled) return;
+        setTasks(r.tasks);
+        setLeads(r.leads);
+        setPlans(r.plans);
+      })
       .catch((e: Error) => !cancelled && setError(e.message));
     return () => {
       cancelled = true;
     };
-  }, [taskPing, ptyIds]);
+  }, [taskPing, agentKey]);
+
+  const openAgent = (task: Task, ptyId: string, branch?: string, provider = task.provider) => {
+    const name = state.projects.find((p) => p.id === task.projectId)?.name ?? task.projectId;
+    dispatch({ type: 'openTerm', ptyId, projectId: task.projectId, label: `${name} · ${branch}`, provider, branch });
+  };
+  // A queued task starts on the server, so nothing here opened a terminal for it yet.
+  useEffect(() => {
+    for (const t of state.tabs) if (t.ptyId) opened.add(t.ptyId);
+    for (const t of tasks ?? []) {
+      if (t.state !== 'started' || !t.ptyId || opened.has(t.ptyId)) continue;
+      opened.add(t.ptyId);
+      openAgent(t, t.ptyId, t.branch);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, state.tabs]);
+
+  const [planFor, setPlanFor] = useState<{ id: string; name: string } | null>(null);
+  // Finishing a shared branch: the same prompt and route as any other workspace.
+  const [finish, setFinish] = useState<{ plan: Plan; filesChanged: number; busy?: boolean; error?: string } | null>(null);
+  async function openFinish(plan: Plan) {
+    // Fresh count: it decides whether discarding needs a typed confirmation.
+    const ws = (await listWorkspaces(plan.projectId)).find((w) => w.dir === plan.dir);
+    if (!ws) throw new Error('The folder of the shared branch is gone');
+    setFinish({ plan, filesChanged: ws.filesChanged ?? 0 });
+  }
+  async function doFinish(mode: WorkspaceFinishMode, force: boolean) {
+    if (!finish || finish.busy) return;
+    setFinish({ ...finish, busy: true, error: undefined });
+    try {
+      await finishWorkspace(finish.plan.dir!, mode, force);
+      setPlans((cur) => cur.map((p) => (p === finish.plan ? { ...p, branch: undefined, dir: undefined } : p)));
+      setFinish(null);
+    } catch (e) {
+      setFinish({ ...finish, busy: false, error: e instanceof Error ? e.message : 'could not finish it' });
+    }
+  }
 
   const [modal, setModal] = useState<{ projectId?: string; task?: Task } | null>(null);
+  const [leadPick, setLeadPick] = useState('');
   const [showDone, setShowDone] = useState<Set<string>>(new Set()); // project ids
-  const [busy, setBusy] = useState<Set<string>>(new Set()); // task ids
+  const [busy, setBusy] = useState<Set<string>>(new Set()); // task and project ids
   // Success needs no handling here: the server's 'tasks' event refreshes every open board.
-  async function act(task: Task, fn: () => Promise<unknown>) {
-    setBusy((cur) => new Set(cur).add(task.id));
+  async function act({ id }: { id: string }, fn: () => Promise<unknown>) {
+    setBusy((cur) => new Set(cur).add(id));
     setError(null);
     try {
       await fn();
@@ -136,24 +202,33 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
     } finally {
       setBusy((cur) => {
         const next = new Set(cur);
-        next.delete(task.id);
+        next.delete(id);
         return next;
       });
     }
   }
   async function start(task: Task) {
-    const { ptyId, tabMeta, branch, promptSent } = await startTask(task.id);
+    const result = await startTask(task.id);
+    if (result.queued) return; // it waits for other tasks, then starts by itself
+    const { ptyId, tabMeta, branch, promptSent } = result;
     // Pair them now: until the refetch lands, the agent would show as a second card.
     setTasks((cur) => cur?.map((t) => (t.id === task.id ? { ...t, state: 'started', ptyId, branch, promptSent } : t)) ?? null);
-    const name = state.projects.find((p) => p.id === task.projectId)?.name ?? task.projectId;
+    opened.add(ptyId);
+    openAgent(task, tabMeta.ptyId, branch, tabMeta.provider);
+  }
+
+  async function lead(project: { id: string; name: string }) {
+    const { ptyId, tabMeta } = await startLead(project.id);
+    setLeads((cur) => [...cur.filter((l) => l.projectId !== project.id), { projectId: project.id, ptyId }]);
     dispatch({
       type: 'openTerm',
-      ptyId: tabMeta.ptyId,
-      projectId: task.projectId,
-      label: `${name} · ${branch}`,
+      ptyId,
+      projectId: project.id,
+      label: `${project.name} · lead`,
       provider: tabMeta.provider,
-      branch,
     });
+    // Straight to its terminal: the next step is telling it what you want.
+    dispatch({ type: 'setView', view: 'tabs' });
   }
 
   // Held here, not in the card: a card that changes column remounts.
@@ -186,11 +261,30 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
   };
 
   const projects = visibleProjects(state.projects);
-  const taskModal = modal ? <TaskModal projects={projects} {...modal} onClose={() => setModal(null)} /> : null;
+  const taskModal = modal ? <TaskModal projects={projects} tasks={tasks ?? []} {...modal} onClose={() => setModal(null)} /> : null;
   const notice = error ? (
     <Notice tone="error" onDismiss={() => setError(null)}>
       {error}
     </Notice>
+  ) : null;
+
+  const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id));
+  const leadProject = leadless.find((p) => p.id === leadPick) ?? leadless[0];
+  const leadPicker = leadProject ? (
+    <span className={styles.leadPicker}>
+      <Select
+        options={leadless.map((p) => ({ value: p.id, label: p.name }))}
+        value={leadProject.id}
+        onChange={setLeadPick}
+      />
+      <Button
+        disabled={busy.has(leadProject.id)}
+        title="An agent that splits up the work, suggests other agents and keeps track of them"
+        onClick={() => void act(leadProject, () => lead(leadProject))}
+      >
+        Start lead agent
+      </Button>
+    </span>
   ) : null;
 
   if (cards.length === 0 && !tasks?.length) {
@@ -204,6 +298,7 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
             New task
           </Button>
         ) : null}
+        {tasks ? leadPicker : null}
         {taskModal}
       </div>
     );
@@ -216,16 +311,30 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
       title="Removes the task. Its branch and files are kept."
       onClick={() => void act(task, () => deleteTask(task.id))}
     >
-      Delete
+      {task.fromLead && task.state === 'todo' ? 'Decline' : 'Delete'}
     </Button>
   );
 
   const renderTask = (task: Task, column: BoardColumn) => {
+    const waits = task.state === 'todo' ? (task.after ?? []).map((id) => tasks?.find((t) => t.id === id)) : [];
+    const unmet = waits.filter((t) => t?.state !== 'done');
+    const mergeable = task.base && task.review?.verdict === 'pass' && !task.reviewStale;
     const off = busy.has(task.id);
     const setCheck = (i: number, done: boolean) =>
       updateTask(task.id, { checks: task.checks.map((c, j) => (j === i ? { ...c, done } : c)) });
     return (
       <div className={styles.task}>
+        {task.fromLead && task.state === 'todo' && !task.queued ? (
+          <span className={styles.suggested}>Suggested by the lead agent. Start it to approve.</span>
+        ) : null}
+        {unmet.length ? (
+          <span className={styles.owns}>
+            {task.queued ? 'Will start by itself after: ' : 'Starts after: '}
+            {unmet.map((t) => (t ? t.goal.split('\n')[0].slice(0, 80) : 'a deleted task (edit to remove it)')).join('; ')}
+          </span>
+        ) : null}
+        {task.owns?.length ? <span className={styles.owns}>May change: {task.owns.join(', ')}</span> : null}
+        <ReviewResult task={task} />
         {task.checks.map((check, i) => (
           <label key={i} className={styles.check}>
             <Checkbox
@@ -238,9 +347,17 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
           </label>
         ))}
         <div className={styles.actions}>
-          {task.ptyId ? null : (
+          {task.queued ? (
+            <Button
+              variant="chip"
+              disabled={off}
+              onClick={() => void act(task, () => updateTask(task.id, { queued: false }))}
+            >
+              Don’t start
+            </Button>
+          ) : task.ptyId ? null : (
             <Button variant="chip" disabled={off} onClick={() => void act(task, () => start(task))}>
-              {task.state === 'todo' ? 'Start' : 'Start again'}
+              {task.state !== 'todo' ? 'Start again' : unmet.length ? 'Start when ready' : 'Start'}
             </Button>
           )}
           {task.ptyId && !task.promptSent ? (
@@ -251,6 +368,26 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
               onClick={() => void act(task, () => sendTaskGoal(task.id))}
             >
               Send goal
+            </Button>
+          ) : null}
+          {column === 'review' && !task.reviewing ? (
+            <Button
+              variant="chip"
+              disabled={off}
+              title="Another agent checks the committed work. Problems go back to this agent, for up to 3 reviews."
+              onClick={() => void act(task, () => reviewTask(task.id))}
+            >
+              {task.review ? 'Review again' : 'Review'}
+            </Button>
+          ) : null}
+          {column === 'review' && mergeable && !task.reviewing ? (
+            <Button
+              variant="chip"
+              disabled={off}
+              title={`Merges the reviewed work into ${task.base}. Your own branch is not touched.`}
+              onClick={() => void act(task, () => mergeTask(task.id))}
+            >
+              Merge into {task.base}
             </Button>
           ) : null}
           {column === 'review' ? (
@@ -269,14 +406,51 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
     );
   };
 
+  const items = boardItems(cards, tasks ?? [], leads);
+  const colors = botColors(items.map((i) => i.id), BOT_COLORS);
+
+  const renderPlan = (project: { id: string; name: string }) => {
+    const plan = plans.find((p) => p.projectId === project.id);
+    const left = (tasks ?? []).filter((t) => plan?.dir && t.base === plan.branch && t.state === 'started').length;
+    if (!plan) {
+      return (
+        <Button
+          variant="link"
+          title="What every agent here must work to, and a shared branch for their combined work"
+          onClick={() => setPlanFor(project)}
+        >
+          + Plan
+        </Button>
+      );
+    }
+    return (
+      <>
+        <Button variant={plan.approved ? 'link' : 'primary'} onClick={() => setPlanFor(project)}>
+          {plan.approved ? 'Plan' : 'Read and approve the plan'}
+        </Button>
+        {plan.dir ? (
+          <>
+            <span className={styles.shared} title="Reviewed work is merged into this branch">
+              <BranchLabel branch={plan.branch!} />
+            </span>
+            {left ? <span className={styles.owns}>{left} unmerged</span> : null}
+            <Button variant="link" disabled={busy.has(project.id)} onClick={() => void act(project, () => openFinish(plan))}>
+              Finish branch
+            </Button>
+          </>
+        ) : null}
+      </>
+    );
+  };
+
   const renderItem = ({ id, task, agent, column }: BoardItem) => (
     <div key={id} data-flip-id={id} className={styles.card}>
-      {agent ? renderAgent(agent, column, task) : null}
+      {agent ? renderAgent(id, agent, column, task) : null}
       {task && !agent ? (
         <div className={styles.cardMain}>
           <span className={styles.cardTop}>
+            <AgentBot provider={task.provider} color={colors.get(id)!} />
             <span className={styles.goal}>{task.goal}</span>
-            <ProviderBadge provider={task.provider} />
           </span>
           {task.branch ? (
             <span className={styles.cardMeta}>
@@ -310,6 +484,7 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
           ? done.map(({ id, task }) => (
               <div key={id} className={styles.doneRow}>
                 <span className={styles.doneGoal}>{task!.goal}</span>
+                {task!.merged ? <span className={styles.owns}>in {task!.base}</span> : null}
                 <Button
                   variant="link"
                   disabled={busy.has(id)}
@@ -325,11 +500,12 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
     );
   };
 
-  const renderAgent = (card: AgentCardData, column: BoardColumn, task?: Task) => {
+  const renderAgent = (id: string, card: AgentCardData, column: BoardColumn, task?: Task) => {
     const items = (card.sessionId && activity[card.sessionId]) || [];
     const thought = items.filter((i) => i.kind !== 'tool').pop();
     const last = items[items.length - 1];
     const open = expanded.has(card.tabId);
+    const quietMs = card.bucket === 'working' && last ? now - last.ts : 0;
     return (
       <>
         <button
@@ -341,9 +517,17 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
           }}
         >
           <span className={styles.cardTop}>
-            <StatusDot status={DOT[column]} size={7} />
+            {card.provider ? (
+              <AgentBot
+                provider={card.provider}
+                color={colors.get(id)!}
+                mood={column === 'waiting' ? 'waiting' : card.bucket === 'done' ? 'idle' : card.bucket}
+              />
+            ) : (
+              <StatusDot status={DOT[column]} size={7} />
+            )}
+            {column === 'lead' ? <span className={styles.leadTag}>Lead</span> : null}
             <span className={task ? styles.goal : styles.cardTitle}>{task?.goal ?? cardTitle(card)}</span>
-            {card.provider ? <ProviderBadge provider={card.provider} /> : null}
           </span>
           <span className={styles.cardMeta}>
             {card.branch ? (
@@ -352,8 +536,14 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
                 <BranchLabel branch={card.branch} />
               </span>
             ) : null}
+            {column === 'lead' ? <span>{LEAD_STATUS[card.bucket]}</span> : null}
             {ago(card.lastActivityTs, now) ? <span>{ago(card.lastActivityTs, now)}</span> : null}
             {dur(card, now) ? <span>{dur(card, now)}</span> : null}
+            {quietMs >= QUIET_MS ? (
+              <span className={styles.quiet} title="It says it is working, but has written nothing lately">
+                quiet {Math.floor(quietMs / 60_000)}m
+              </span>
+            ) : null}
           </span>
         </button>
         {items.length > 0 ? (
@@ -391,13 +581,33 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
   return (
     <div className={styles.boards} ref={boardRef}>
       {taskModal}
+      {planFor ? (
+        <PlanModal project={planFor} plan={plans.find((p) => p.projectId === planFor.id)} onClose={() => setPlanFor(null)} />
+      ) : null}
+      {finish ? (
+        <WorkspaceFinishPrompt
+          open
+          branch={finish.plan.branch!}
+          filesChanged={finish.filesChanged}
+          busy={finish.busy}
+          error={finish.error}
+          note={
+            tasks?.some((t) => t.base === finish.plan.branch && t.state === 'started')
+              ? 'Some tasks are not merged into this branch yet. They would be left out.'
+              : undefined
+          }
+          onFinish={(mode, force) => void doFinish(mode, force)}
+          onClose={() => setFinish(null)}
+        />
+      ) : null}
       {notice}
       <div className={styles.toolbar}>
         <Button variant="primary" disabled={!projects.length} onClick={() => setModal({})}>
           New task
         </Button>
+        {leadPicker}
       </div>
-      {boardsByProject(boardItems(cards, tasks ?? []), state.projects).map((board) => (
+      {boardsByProject(items, state.projects).map((board) => (
         <section key={board.id} className={styles.project} aria-label={board.name}>
           <div className={styles.projectHead}>
             <h2 className={styles.projectName}>{board.name}</h2>
@@ -406,7 +616,9 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
                 + Task
               </Button>
             ) : null}
+            {projects.some((p) => p.id === board.id) ? renderPlan(board) : null}
           </div>
+          <div className={styles.lead}>{board.cards.filter((c) => c.column === 'lead').map(renderItem)}</div>
           <div className={styles.board}>
             {COLUMNS.map((col) => {
               const inColumn = board.cards.filter((c) => c.column === col.id);

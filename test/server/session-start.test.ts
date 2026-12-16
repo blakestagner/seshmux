@@ -118,6 +118,31 @@ describe('startSession firstPrompt seeding', () => {
     }
   });
 
+  it('a lead gets its tools at launch, and again when its session is resumed', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    const provider = makeProvider(true);
+    Object.assign(provider.commands, {
+      withSessionId: ([bin, ...rest]: string[], id: string) => [bin, `--session-id=${id}`, ...rest],
+      withMcpConfig: ([bin, ...rest]: string[], file: string, name: string) => [bin, `mcp=${file}`, name, ...rest],
+    });
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([provider]);
+    const { startSession } = await import('../../server/session-start');
+    const { saveLead } = await import('../../server/lib/leads');
+    const at = { projectPath: '/tmp/repo', provider: 'claude' as const };
+
+    const { sessionId } = await startSession({ ...at, leadToken: 'tok' });
+    await saveLead({ token: 'tok', projectId: 'p', sessionId: sessionId! });
+    await startSession({ ...at, resumeId: sessionId });
+    await startSession({ ...at, resumeId: 'another' });
+
+    const [fresh, resumed, other] = spawnCalls.map((c) => c.args.slice(1));
+    const file = fresh[0].replace('mcp=', '');
+    expect(fresh.slice(1)).toEqual(['seshmux-lead', `--session-id=${sessionId}`]);
+    expect(resumed).toEqual([`mcp=${file}`, 'seshmux-lead', `--resume=${sessionId}`]);
+    expect(other).toEqual(['--resume=another']);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers['seshmux-lead'].env.SESHMUX_LEAD).toBe('tok');
+  });
+
   it('passes the prompt at launch when the CLI is a real .exe, on any platform', async () => {
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);

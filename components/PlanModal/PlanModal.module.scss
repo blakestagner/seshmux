@@ -1,0 +1,30 @@
+@use '../../styles/typography' as *;
+
+// Layout/spacing only; chrome comes from Modal. Same form rhythm as AddProjectModal.
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  @include t-sub;
+}
+
+.error {
+  @include t-mono-micro;
+  color: var(--hot);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
