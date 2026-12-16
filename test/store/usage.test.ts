@@ -39,7 +39,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
 // Expected totals hand-computed from the fixtures (definition: totalTokens =
@@ -106,7 +106,7 @@ describe('aggregateUsage', () => {
       expect(result.sessions).toBe(1);
       expect(result.totalTokens).toBe(7); // only the fresh turn, not 111+222+7
     } finally {
-      rmSync(isoRoot, { recursive: true, force: true });
+      rmSync(isoRoot, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -135,7 +135,7 @@ describe('aggregateUsage', () => {
       const wide = await aggregateUsage(30, isoRoot, 'claude'); // same file+mtime, wider window
       expect(wide.totalTokens).toBe(505); // old turn re-included, cache not poisoned
     } finally {
-      rmSync(isoRoot, { recursive: true, force: true });
+      rmSync(isoRoot, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -198,7 +198,7 @@ describe('aggregateUsage cost — family pricing', () => {
       // opus: input 5 + cacheWrite 6.25 + cacheRead 0.5 + output 25 = 36.75
       expect(result.estCostUsd).toBeCloseTo(36.75, 6);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -208,7 +208,7 @@ describe('aggregateUsage cost — family pricing', () => {
       const result = await aggregateUsage(30, root, 'claude');
       expect(result.estCostUsd).toBeCloseTo(36.75, 6);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -219,7 +219,7 @@ describe('aggregateUsage cost — family pricing', () => {
       // haiku: input 1 + cacheWrite 1.25 + cacheRead 0.1 + output 5 = 7.35
       expect(result.estCostUsd).toBeCloseTo(7.35, 6);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -230,7 +230,7 @@ describe('aggregateUsage cost — family pricing', () => {
       // fable: input 10 + cacheWrite 12.5 + cacheRead 1 + output 50 = 73.5
       expect(result.estCostUsd).toBeCloseTo(73.5, 6);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -244,7 +244,7 @@ describe('aggregateUsage cost — family pricing', () => {
       expect(result.estCostUsd).toBeCloseTo(22.05, 6);
       expect(result.estCostUsd).not.toBeCloseTo(21.3, 6);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 });

@@ -16,7 +16,7 @@ const tmp = (p: string) => {
   return d;
 };
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
 });
 
 describe('ClaudeProvider.allSessionIds', () => {
@@ -46,7 +46,7 @@ describe('CodexProvider.allSessionIds', () => {
     cpSync(fixture, root, { recursive: true });
     const p = new CodexProvider(root);
     expect((await p.allSessionIds()).has(ID)).toBe(true);
-    rmSync(join(root, '2026'), { recursive: true, force: true });
+    rmSync(join(root, '2026'), { recursive: true, force: true, maxRetries: 5 });
     expect((await p.allSessionIds()).has(ID)).toBe(false);
   });
 

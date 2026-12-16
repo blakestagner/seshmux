@@ -126,7 +126,7 @@ describe('CodexProvider.search (PERF-6 (file,mtime) line cache)', () => {
       invalidateCodexSummaries();
       expect(await cx.search('feature')).toEqual([]);
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 });
@@ -158,7 +158,7 @@ describe('CodexProvider.detect — installed CLI with an empty store', () => {
       });
       expect(d.found).toBe(cliPresent);
     } finally {
-      rmSync(empty, { recursive: true, force: true });
+      rmSync(empty, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 });
