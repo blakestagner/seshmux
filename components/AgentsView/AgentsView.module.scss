@@ -1,14 +1,30 @@
 @use '../../styles/typography' as *;
 
+.boards {
+  position: relative; // offsetParent for the card-move animation (use-flip.ts)
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 12px;
+  overflow: auto;
+  height: 100%;
+  background: var(--bg);
+}
+
+.project {
+  min-width: 720px; // four readable columns; narrower screens scroll sideways
+}
+
+.projectName {
+  @include t-heading;
+  margin: 0 4px 8px;
+}
+
 .board {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  padding: 12px;
   align-items: start;
-  overflow-y: auto;
-  height: 100%;
-  background: var(--bg);
 }
 
 .column {
@@ -41,21 +57,70 @@
 }
 
 .card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  text-align: left;
-  padding: 9px 11px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-panel);
-  cursor: pointer;
   min-width: 0;
   transition: border-color 0.15s;
 
   &:hover {
     border-color: var(--accent);
   }
+}
+
+.cardMain,
+.activity {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.activity {
+  border-top: 1px solid var(--border);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.thinking,
+.message,
+.tool {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.message {
+  @include t-row;
+}
+
+.thinking {
+  @include t-row;
+  color: var(--text-dim);
+  font-style: italic;
+}
+
+.tool {
+  @include t-meta;
+}
+
+.clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.oneLine {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cardTop {

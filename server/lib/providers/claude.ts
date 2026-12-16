@@ -24,6 +24,7 @@ import {
   readForward,
 } from '../store/transcript';
 import { listSubagentNodes, parseSubagentDetail } from '../store/subagents';
+import { readActivity, toolLabel, type ActivityItem } from '../store/activity';
 import { teamRoster, teamByLeadSession } from '../store/teams-store';
 import { loadNeedsInputPatterns } from './manifest';
 import {
@@ -93,6 +94,19 @@ async function readTeammateMode(settingsPath: string): Promise<string | undefine
 export interface ClaudeProviderOpts {
   root?: string;
   homeDir?: string;
+}
+
+function claudeActivity(obj: any): ActivityItem[] {
+  // Sidechain entries are a subagent's thoughts, not this session's.
+  if (obj?.type !== 'assistant' || obj.isSidechain || !Array.isArray(obj.message?.content)) return [];
+  const ts = Date.parse(obj.timestamp) || 0;
+  const items: ActivityItem[] = [];
+  for (const b of obj.message.content) {
+    if (b?.type === 'thinking' && b.thinking?.trim()) items.push({ kind: 'thinking', text: b.thinking.trim(), ts });
+    else if (b?.type === 'text' && b.text?.trim()) items.push({ kind: 'message', text: b.text.trim(), ts });
+    else if (b?.type === 'tool_use') items.push({ kind: 'tool', text: toolLabel(String(b.name ?? ''), b.input), ts });
+  }
+  return items;
 }
 
 export class ClaudeProvider implements AgentProvider {
@@ -173,6 +187,11 @@ export class ClaudeProvider implements AgentProvider {
   async readCtx(projectId: string, sessionId: string): Promise<Ctx | null> {
     const file = await this.sessionFile(projectId, sessionId);
     return file ? tailCtx(file, windowForModel) : null;
+  }
+
+  async activity(projectId: string, sessionId: string): Promise<ActivityItem[]> {
+    const file = await this.sessionFile(projectId, sessionId);
+    return file ? readActivity(file, claudeActivity) : [];
   }
 
   search(q: string, opts?: SearchOpts): Promise<SearchHit[]> {

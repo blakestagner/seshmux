@@ -155,6 +155,17 @@ export function getTranscript(
   return req(`/api/transcript/${projectId}/${sessionId}`);
 }
 
+export type ActivityItem = { kind: 'thinking' | 'message' | 'tool'; text: string; ts: number };
+
+/** Recent thoughts / messages / tool calls, oldest first. */
+export function getActivity(
+  provider: ProviderId,
+  projectId: string,
+  sessionId: string,
+): Promise<{ items: ActivityItem[] }> {
+  return req(`/api/activity/${provider}/${projectId}/${sessionId}`);
+}
+
 export type SearchHit = { project: string; provider: ProviderId; sessionId: string; title: string; snippet: string; ts: number };
 
 export function search(q: string): Promise<SearchHit[]> {

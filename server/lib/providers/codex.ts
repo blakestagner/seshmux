@@ -41,6 +41,7 @@ import { decodeProjectDir, derivedWorkspaceParent, encodeProjectId, pathLeaf, st
 import type { SearchHit, SearchOpts } from '../store/search';
 import { pricingFor, type UsageSummary } from '../store/usage';
 import { readForward } from '../store/transcript';
+import { readActivity, toolLabel, type ActivityItem } from '../store/activity';
 import type { Ctx, Msg, ToolCall } from '../store/transcript';
 import { loadNeedsInputPatterns } from './manifest';
 import { whichBin } from '../which';
@@ -359,6 +360,42 @@ export function createCodexLineParser(): CodexLineParser {
   return { msgs, feed, ctx };
 }
 
+// Two rollout schemas: 0.143 wrote agent_message/function_call; 0.174 replaced both with
+// item_completed records (verified against real rollouts). Reasoning is readable only when
+// the model emitted a summary — the rest is encrypted.
+function codexActivity(obj: any): ActivityItem[] {
+  const p = obj?.payload;
+  const ts = Date.parse(obj?.timestamp) || 0;
+  const one = (kind: ActivityItem['kind'], text: string): ActivityItem[] =>
+    text.trim() ? [{ kind, text: text.trim(), ts }] : [];
+
+  if (obj?.type === 'response_item' && p?.type === 'function_call') {
+    let args: unknown;
+    try {
+      args = JSON.parse(p.arguments);
+    } catch {
+      /* free-form arguments: the name alone will do */
+    }
+    return one('tool', toolLabel(String(p.name ?? ''), args));
+  }
+  if (obj?.type !== 'event_msg') return [];
+  if (p?.type === 'agent_message') return one('message', String(p.message ?? ''));
+  if (p?.type !== 'item_completed') return [];
+  const item = p.item;
+  switch (item?.type) {
+    case 'Reasoning':
+      return one('thinking', (item.summary_text ?? []).join('\n'));
+    case 'AgentMessage':
+      return one('message', (item.content ?? []).map((c: any) => c?.text ?? '').join('\n'));
+    case 'CommandExecution':
+      return one('tool', String(item.parsed_cmd?.[0]?.cmd ?? item.command?.join(' ') ?? ''));
+    case 'McpToolCall':
+      return one('tool', `${item.server}.${item.tool}`);
+    default:
+      return [];
+  }
+}
+
 export interface CodexProviderOpts {
   root?: string;
   homeDir?: string;
@@ -592,6 +629,11 @@ export class CodexProvider implements AgentProvider {
     // token_count lines sit near the end; a full parse is simplest and correct.
     const { ctx } = await this.parseTranscript(projectId, sessionId);
     return ctx;
+  }
+
+  async activity(projectId: string, sessionId: string): Promise<ActivityItem[]> {
+    const file = await this.fileForSession(projectId, sessionId);
+    return file ? readActivity(file, codexActivity) : [];
   }
 
   // Rollout-aware search: the store isn't a flat <project>/<id>.jsonl layout, so we scan

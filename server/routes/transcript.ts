@@ -1,4 +1,5 @@
 // GET /api/transcript/:projectId/:sessionId -> { msgs, ctx, meta }
+// GET /api/activity/:provider/:projectId/:sessionId -> { items } (recent thoughts + tool calls)
 // The URL carries no provider, so resolve the owning provider by finding the SessionMeta
 // across providers' listSessions — that meta also becomes the response `meta`.
 
@@ -17,6 +18,15 @@ export default async function transcriptRoutes(f: FastifyInstance, deps: Transcr
   // Server-side transcript cache keyed by (provider, ids, mtime): a touched file
   // (new mtime) misses and re-parses; an unchanged one is served from memory.
   const transcriptCache = new Lru<{ msgs: Msg[]; ctx: Ctx | null; truncated: boolean }>(deps.cacheSize ?? 10);
+  f.get<{ Params: { provider: string; projectId: string; sessionId: string } }>(
+    '/api/activity/:provider/:projectId/:sessionId',
+    async (req) => {
+      const { provider, projectId, sessionId } = req.params;
+      const owner = (await getProviders()).find((p) => p.id === provider);
+      return { items: owner ? await owner.activity(projectId, sessionId) : [] };
+    },
+  );
+
   f.get<{ Params: { projectId: string; sessionId: string } }>(
     '/api/transcript/:projectId/:sessionId',
     async (req, reply) => {

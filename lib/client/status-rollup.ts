@@ -14,6 +14,8 @@ export type AgentBucket = 'working' | 'waiting' | 'done' | 'idle';
 
 export interface AgentCardData {
   tabId: string;
+  projectId?: string;
+  sessionId?: string;
   title: string;
   provider?: ProviderId;
   branch?: string | null;
@@ -49,6 +51,8 @@ export function rollup(tabs: Tab[], sessionsById?: Map<string, SessionMeta>): Ro
     const meta = tab.sessionId ? sessionsById?.get(tab.sessionId) : undefined;
     cards.push({
       tabId: tab.id,
+      projectId: tab.projectId,
+      sessionId: tab.sessionId,
       title: meta?.title || tab.label,
       provider: tab.provider,
       branch: tab.branch ?? meta?.branch ?? null,
@@ -60,4 +64,25 @@ export function rollup(tabs: Tab[], sessionsById?: Map<string, SessionMeta>): Ro
     });
   }
   return { counts, cards };
+}
+
+export interface ProjectBoard {
+  id: string;
+  name: string;
+  cards: AgentCardData[];
+}
+
+/** One board per project, by name — a stable order, so boards never jump as statuses change. */
+export function boardsByProject(cards: AgentCardData[], projects: { id: string; name: string }[]): ProjectBoard[] {
+  const boards = new Map<string, ProjectBoard>();
+  for (const card of cards) {
+    const id = card.projectId ?? '';
+    let board = boards.get(id);
+    if (!board) {
+      board = { id, name: projects.find((p) => p.id === id)?.name ?? (id || 'Other'), cards: [] };
+      boards.set(id, board);
+    }
+    board.cards.push(card);
+  }
+  return [...boards.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
