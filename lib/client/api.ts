@@ -263,6 +263,7 @@ export type LiveSession = {
   ptyId: string;
   cwd: string;
   tmuxName: string | null;
+  provider?: ProviderId; // absent when the server has no record of the spawn
   projectId?: string;
   sessionId?: string;
   branch?: string | null;

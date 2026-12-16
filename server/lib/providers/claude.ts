@@ -209,6 +209,7 @@ export class ClaudeProvider implements AgentProvider {
     // an end-of-options separator, same flag-proofing convention as headlessAsk below —
     // untrusted text can never be parsed as a flag even if it starts with `-`.
     freshPrompt: (_cwd, prompt) => [CLAUDE_BIN, '--', prompt],
+    withSessionId: ([bin, ...rest], id) => [bin, `--session-id=${id}`, ...rest],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.

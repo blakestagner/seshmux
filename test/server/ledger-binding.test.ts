@@ -14,11 +14,12 @@ async function seed(entry: Parameters<Awaited<typeof import('../../server/lib/li
 }
 
 // Fake provider registry: scanProjects returns exactly the projects passed in.
-function fakeProviders(projects: { id: string; path: string }[]) {
+function fakeProviders(projects: { id: string; path: string }[], sessions: { id: string; cwd: string }[] = []) {
   return async () => [
     {
       id: 'claude' as const,
       scanProjects: async () => projects as any,
+      listSessions: async () => sessions as any,
     },
   ] as any;
 }
@@ -54,7 +55,7 @@ describe('bindSessionFromWatch (§1a)', () => {
       providersFn: fakeProviders([{ id: 'proj-a', path: '/repo/a' }]),
     });
 
-    expect(bound).toBe(true);
+    expect(bound).toBe('p1');
     expect((await readEntries())[0].sessionId).toBe('sess-1');
   });
 
@@ -75,7 +76,7 @@ describe('bindSessionFromWatch (§1a)', () => {
       providersFn: fakeProviders([{ id: 'proj-a', path: '/repo/a' }]),
     });
 
-    expect(bound).toBe(true);
+    expect(bound).toBe('p1');
     expect((await readEntries())[0].sessionId).toBe('sess-wt');
   });
 
@@ -88,7 +89,7 @@ describe('bindSessionFromWatch (§1a)', () => {
       providersFn: fakeProviders([{ id: 'proj-a', path: '/repo/a' }]),
     });
 
-    expect(bound).toBe(false);
+    expect(bound).toBeNull();
     expect((await readEntries())[0].sessionId).toBe('old'); // unchanged
   });
 
@@ -101,7 +102,19 @@ describe('bindSessionFromWatch (§1a)', () => {
       providersFn: fakeProviders([{ id: 'proj-a', path: '/repo/a' }]),
     });
 
-    expect(bound).toBe(false);
+    expect(bound).toBeNull();
     expect((await readEntries())[0].sessionId).toBeUndefined(); // still unbound
+  });
+
+  it('gives a session to the agent in its own worktree, not the newest in the project', async () => {
+    const wt = (n: number) => `/repo/a/.claude/worktrees/wt${n}`;
+    await seed({ ptyId: 'p1', tmuxName: null, provider: 'claude', cwd: wt(1), startedAt: 1 });
+    await seed({ ptyId: 'p2', tmuxName: null, provider: 'claude', cwd: wt(2), startedAt: 2 });
+    const { bindSessionFromWatch } = await import('../../server/lib/ledger-binding');
+    const deps = { providersFn: fakeProviders([{ id: 'proj-a', path: '/repo/a' }], [{ id: 's1', cwd: wt(1) }]) };
+
+    expect(await bindSessionFromWatch('claude', 'proj-a', 's1', deps)).toBe('p1');
+    // Later writes keep naming the same owner, so a tab opened late still learns its id.
+    expect(await bindSessionFromWatch('claude', 'proj-a', 's1', deps)).toBe('p1');
   });
 });

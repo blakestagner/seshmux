@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, findTabToBindSession, dismissalKey, type Tab } from '../lib/client/store';
+import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, dismissalKey, type Tab } from '../lib/client/store';
 import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, startScratchTerminal, killScratchTerminal, endTermSession, type SearchHit, type LiveSession } from '../lib/client/api';
 import { pruneDismissed, readDismissed, removeDismissed } from '../lib/client/dismissed';
 import { readTabLayout, persistTabLayout, orderByLayout, minimizedFromLayout, type TabLayoutEntry } from '../lib/client/tab-layout';
@@ -520,7 +520,7 @@ function AppShell() {
             tmuxName: s.tmuxName,
             projectId: proj?.id ?? s.projectId ?? s.cwd,
             label,
-            provider: proj?.provider,
+            provider: s.provider ?? proj?.provider,
             sessionId: s.sessionId,
             branch: s.branch ?? null,
           });
@@ -666,15 +666,20 @@ function AppShell() {
             [e.sessionId]: (prev[e.sessionId] ?? 0) + 1,
           }));
           break;
-        // session-new/touch: also consumed by the rail. BUG A part 1 — bind the
-        // matching unbound live term tab (fresh spawn has no sessionId until the
-        // agent writes jsonl) so the subagent chip gate (canShowSubagents) is
-        // satisfied without waiting for a reload. tabsRef (not state.tabs) so
-        // this effect doesn't need to re-subscribe the socket on every tab change.
+        // A fresh spawn has no sessionId until the agent writes its transcript; this is
+        // what arms the subagent chip (canShowSubagents) and the board's thoughts without a
+        // reload. tabsRef (not state.tabs) so this effect doesn't need to re-subscribe
+        // the socket on every tab change.
+        case 'session-bound': {
+          const tab = tabsRef.current.find((t) => t.kind === 'term' && t.ptyId === e.ptyId);
+          if (tab && tab.sessionId !== e.sessionId) {
+            dispatch({ type: 'setTabSession', tabId: tab.id, sessionId: e.sessionId });
+          }
+          break;
+        }
+        // session-new/touch: also consumed by the rail.
         case 'session-new':
         case 'session-touch': {
-          const tabId = findTabToBindSession(tabsRef.current, e.projectId);
-          if (tabId) dispatch({ type: 'setTabSession', tabId, sessionId: e.sessionId });
           // First session in a directory the rail doesn't know about (a folder
           // just made by "+ New project", or any repo an agent was started in
           // elsewhere) — a project only EXISTS once a session has been written
@@ -796,7 +801,7 @@ function AppShell() {
             tmuxName: s.tmuxName,
             projectId: proj?.id ?? s.projectId ?? s.cwd,
             label: next.repo !== 'A session' ? next.repo : proj?.name ?? s.cwd.split('/').filter(Boolean).pop() ?? 'session',
-            provider: proj?.provider,
+            provider: s.provider ?? proj?.provider,
             sessionId: s.sessionId,
             branch: s.branch ?? null,
           });

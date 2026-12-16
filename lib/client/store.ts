@@ -484,20 +484,6 @@ export function shouldShowRestoreBanner(
   return settings?.restoreNotice === true && count > 0;
 }
 
-// BUG A part 1 (live fresh-spawn bind): a session-new/session-touch event carries
-// {projectId, sessionId} for a session that just started writing jsonl. Find the
-// live term tab it belongs to so page.tsx can dispatch setTabSession and arm the
-// subagent chip immediately, instead of waiting for a reload round-trip through
-// GET /api/sessions/live. Never rebinds a tab that already has a sessionId — a
-// fresh spawn is the ONLY case with no sessionId yet, so this can't clobber a
-// resolved live tab. Ambiguity ceiling (same as bridge.ts defaultResolveLatest):
-// with 2+ unbound term tabs open on the same project, the most-recently-opened
-// (last in tabs order) wins.
-export function findTabToBindSession(tabs: Tab[], projectId: string): string | null {
-  const candidates = tabs.filter((t) => t.kind === 'term' && t.projectId === projectId && !t.sessionId);
-  return candidates.length ? candidates[candidates.length - 1].id : null;
-}
-
 // Spec 3: clears the done-unviewed flag on the tab being focused. Used by
 // every action that focuses a tab (activateTab, and the existing-tab dedup
 // branches of openSession/openTerm).

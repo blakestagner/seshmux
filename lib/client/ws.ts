@@ -24,6 +24,9 @@ export type EventMessage =
   // a new / touched session file appeared (rail live insert + reorder).
   | { event: 'session-new'; provider: ProviderId; sessionId: string; projectId: string }
   | { event: 'session-touch'; provider: ProviderId; sessionId: string; projectId: string }
+  // which session a PTY is running, from the server's ledger. Repeats on every transcript
+  // write (a client may open the tab late), so consumers must ignore a no-op.
+  | { event: 'session-bound'; ptyId: string; sessionId: string }
   // <repo>/.seshmux/handoff.md changed → refetch the open scratchpad tab (16.6).
   | { event: 'scratchpad'; projectId: string }
   // Agent memory changed — harvested, distilled, edited here, or written by an agent

@@ -125,20 +125,20 @@ describe('bindSessionId', () => {
     await addEntry(entry({ ptyId: 'p1', cwd: '/repo/a', startedAt: 100 }));
     await addEntry(entry({ ptyId: 'p2', cwd: '/repo/a', startedAt: 200 }));
 
-    expect(await bindSessionId('claude', '/repo/a', 'sess-1', canon)).toBe(true);
+    expect(await bindSessionId('claude', '/repo/a', 'sess-1', canon)).toBe('p2');
     const afterFirst = await readEntries();
     expect(afterFirst.find((e) => e.ptyId === 'p2')?.sessionId).toBe('sess-1');
     expect(afterFirst.find((e) => e.ptyId === 'p1')?.sessionId).toBeUndefined();
 
     // A session-touch replays the same id: no rebind of a second entry, no change.
-    expect(await bindSessionId('claude', '/repo/a', 'sess-1', canon)).toBe(false);
+    expect(await bindSessionId('claude', '/repo/a', 'sess-1', canon)).toBe('p2');
     const afterSecond = await readEntries();
     expect(afterSecond.find((e) => e.ptyId === 'p1')?.sessionId).toBeUndefined();
   });
 
-  it('returns false when nothing matches', async () => {
+  it('returns null when nothing matches', async () => {
     await addEntry(entry({ ptyId: 'p1', cwd: '/repo/a', sessionId: 'already' }));
-    expect(await bindSessionId('claude', '/repo/a', 'sess-2', canon)).toBe(false);
+    expect(await bindSessionId('claude', '/repo/a', 'sess-2', canon)).toBeNull();
   });
 });
 

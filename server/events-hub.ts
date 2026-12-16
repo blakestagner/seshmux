@@ -511,6 +511,9 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
           void getProviders()
             .then((ps) => ps.find((p) => p.id === ev.provider)?.invalidateCache?.())
             .then(() => bindSessionFromWatch(ev.provider, ev.projectId, ev.sessionId))
+            .then((ptyId) => {
+              if (ptyId) broadcast({ event: 'session-bound', ptyId, sessionId: ev.sessionId });
+            })
             .catch(() => {});
           // Memory harvest. Fire-and-forget and individually guarded: like the ledger
           // binding above, nothing bolted onto this fan-out may disturb it.

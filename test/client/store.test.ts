@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { reducer, initialState, shouldMarkUnviewed, findTabToBindSession, activeTeam, dismissalKey, type Tab } from '../../lib/client/store';
+import { reducer, initialState, shouldMarkUnviewed, activeTeam, dismissalKey, type Tab } from '../../lib/client/store';
 
 function tab(overrides: Partial<Tab> & Pick<Tab, 'id' | 'kind' | 'label'>): Tab {
   return overrides;
@@ -324,38 +324,6 @@ describe('openTerm + setTabSession: sessionId', () => {
     let state = initialState({ tabs: [t1, t2] });
     state = reducer(state, { type: 'setTabSession', tabId: 'term-a', sessionId: 's1' });
     expect(state.tabs.find((t) => t.id === 'term-b')?.sessionId).toBeUndefined();
-  });
-});
-
-describe('findTabToBindSession (BUG A part 1: fresh-spawn live bind)', () => {
-  it('binds the only unbound term tab matching the projectId', () => {
-    const t1 = tab({ id: 'term-a', kind: 'term', label: 'a', ptyId: 'a', projectId: 'p1' });
-    expect(findTabToBindSession([t1], 'p1')).toBe('term-a');
-  });
-
-  it('never rebinds a tab that already has a sessionId', () => {
-    const t1 = tab({ id: 'term-a', kind: 'term', label: 'a', ptyId: 'a', projectId: 'p1', sessionId: 'existing' });
-    expect(findTabToBindSession([t1], 'p1')).toBeNull();
-  });
-
-  it('ignores tabs from a different project', () => {
-    const t1 = tab({ id: 'term-a', kind: 'term', label: 'a', ptyId: 'a', projectId: 'p2' });
-    expect(findTabToBindSession([t1], 'p1')).toBeNull();
-  });
-
-  it('ignores non-term tabs', () => {
-    const t1 = tab({ id: 'tab-s1', kind: 'transcript', label: 'a', projectId: 'p1' });
-    expect(findTabToBindSession([t1], 'p1')).toBeNull();
-  });
-
-  it('picks the last (most-recently-opened) unbound tab on ambiguity', () => {
-    const t1 = tab({ id: 'term-a', kind: 'term', label: 'a', ptyId: 'a', projectId: 'p1' });
-    const t2 = tab({ id: 'term-b', kind: 'term', label: 'b', ptyId: 'b', projectId: 'p1' });
-    expect(findTabToBindSession([t1, t2], 'p1')).toBe('term-b');
-  });
-
-  it('returns null when no tab matches', () => {
-    expect(findTabToBindSession([], 'p1')).toBeNull();
   });
 });
 
