@@ -8,7 +8,9 @@ import type { SearchHit, SearchOpts } from '../store/search';
 import type { UsageSummary } from '../store/usage';
 import type { CustomizationScanners, CustomizationScope } from './customizations';
 import type { TeamInfo } from '../store/teams-store';
+import type { ActivityItem } from '../store/activity';
 
+export type { ActivityItem } from '../store/activity';
 export type { Ctx, Msg } from '../store/transcript';
 export type { Project, ProviderId, SessionMeta } from '../store/scan';
 export type { SearchHit, SearchOpts } from '../store/search';
@@ -131,6 +133,8 @@ export interface AgentProvider {
     sessionId: string,
   ): Promise<{ msgs: Msg[]; ctx: Ctx | null; truncated: boolean }>;
   readCtx(projectId: string, sessionId: string): Promise<Ctx | null>;
+  // Recent thoughts / messages / tool calls, oldest first (Agents board cards). Tail read only.
+  activity(projectId: string, sessionId: string): Promise<ActivityItem[]>;
   // Forward, resumable read for the memory harvester (server/lib/memory/harvest.ts).
   //
   // The opposite of parseTranscript in every respect that matters: that one tail-reads a

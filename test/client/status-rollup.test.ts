@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rollup } from '../../lib/client/status-rollup';
+import { boardsByProject, rollup } from '../../lib/client/status-rollup';
 import type { Tab } from '../../lib/client/store';
 import type { SessionMeta } from '../../lib/client/types';
 
@@ -92,5 +92,22 @@ describe('rollup buckets', () => {
     for (const b of ['working', 'waiting', 'done', 'idle'] as const) {
       expect(r.counts[b]).toBe(r.cards.filter((c) => c.bucket === b).length);
     }
+  });
+});
+
+describe('boardsByProject', () => {
+  it('splits cards into one board per project, ordered by name whatever the status', () => {
+    const { cards } = rollup([
+      term({ ptyId: 'a', projectId: 'p2', ni: 'waiting' }),
+      term({ ptyId: 'b', projectId: 'p1', ni: 'idle' }),
+      term({ ptyId: 'c', projectId: 'p2', ni: 'working' }),
+      term({ ptyId: 'd' }), // not bound to a project yet
+    ]);
+    const boards = boardsByProject(cards, [{ id: 'p1', name: 'alpha' }, { id: 'p2', name: 'beta' }]);
+    expect(boards.map((b) => [b.name, b.cards.map((c) => c.tabId)])).toEqual([
+      ['alpha', ['term-b']],
+      ['beta', ['term-a', 'term-c']],
+      ['Other', ['term-d']],
+    ]);
   });
 });

@@ -1,15 +1,17 @@
 'use client';
-// Agents view (docs/todo/2026-07-10-agents-view.md): kanban status board over
-// the LIVE sessions (open term tabs) — Waiting · Done · Working · Idle, most
-// actionable first. Cards click through to their tab (tabs view), which
-// focuses the tab and so drains a Done card via the Spec-3 unviewed clear.
+// Agents view (docs/todo/2026-07-10-agents-view.md): one kanban status board per
+// project over the LIVE sessions (open term tabs). Columns follow an agent's path
+// (Idle · Working · Waiting · Done) and a card slides when its status changes.
+// Cards click through to their tab (tabs view), which focuses the tab and so
+// drains a Done card via the Spec-3 unviewed clear.
 // Titles/durations join from session meta, fetched here for just the projects
 // that have live tabs (session lists live in Rail-local state, not the store).
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../../lib/client/store';
-import { rollup, type AgentBucket, type AgentCardData } from '../../lib/client/status-rollup';
-import { getSessions } from '../../lib/client/api';
+import { boardsByProject, rollup, type AgentBucket, type AgentCardData } from '../../lib/client/status-rollup';
+import { getActivity, getSessions, type ActivityItem } from '../../lib/client/api';
+import { useFlip } from '../../lib/client/use-flip';
 import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
 import StatusDot from '../ui/StatusDot/StatusDot';
@@ -18,10 +20,10 @@ import BranchLabel from '../ui/BranchLabel/BranchLabel';
 import styles from './AgentsView.module.scss';
 
 const COLUMNS: { bucket: AgentBucket; label: string; empty: string }[] = [
+  { bucket: 'idle', label: 'Idle', empty: 'nothing idle' },
+  { bucket: 'working', label: 'Working', empty: 'nothing running' },
   { bucket: 'waiting', label: 'Waiting', empty: 'nothing waiting' },
   { bucket: 'done', label: 'Done', empty: 'nothing unseen' },
-  { bucket: 'working', label: 'Working', empty: 'nothing running' },
-  { bucket: 'idle', label: 'Idle', empty: 'nothing idle' },
 ];
 
 const DOT: Record<AgentBucket, 'live' | 'waiting' | 'unviewed' | 'neutral'> = {
@@ -50,7 +52,8 @@ function dur(card: AgentCardData, now: number): string | null {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-export default function AgentsView() {
+// touchPings: page.tsx's per-session counter, bumped each time a transcript file grows.
+export default function AgentsView({ touchPings }: { touchPings: Record<string, number> }) {
   const { state, dispatch } = useAppState();
   const [metaById, setMetaById] = useState<Map<string, SessionMeta>>(new Map());
   // Lazy clock: relative ages re-render every 30s while mounted, no per-second timers.
@@ -80,7 +83,30 @@ export default function AgentsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectIds.join(',')]);
 
-  const { counts, cards } = rollup(state.tabs, metaById);
+  const { cards } = rollup(state.tabs, metaById);
+
+  // Held here, not in the card: a card that changes column remounts.
+  const [activity, setActivity] = useState<Record<string, ActivityItem[]>>({});
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const fetchedPing = useRef<Record<string, number>>({});
+  useEffect(() => {
+    for (const { provider, projectId, sessionId } of cards) {
+      if (!provider || !projectId || !sessionId) continue;
+      const ping = touchPings[sessionId] ?? 0;
+      if (fetchedPing.current[sessionId] === ping) continue;
+      fetchedPing.current[sessionId] = ping;
+      getActivity(provider, projectId, sessionId)
+        .then(({ items }) => {
+          // A slower, older reply must not overwrite a newer one.
+          if (fetchedPing.current[sessionId] === ping) setActivity((cur) => ({ ...cur, [sessionId]: items }));
+        })
+        .catch(() => {}); // keep the last thought; the next transcript write retries
+    }
+  });
+
+  const boardRef = useRef<HTMLDivElement>(null);
+  useFlip(boardRef);
+
   // Custom session names (issue #63) override the card's auto title.
   const sessionNames = useSessionNames();
   const cardTitle = (card: (typeof cards)[number]) => {
@@ -97,44 +123,91 @@ export default function AgentsView() {
     );
   }
 
+  const renderCard = (card: AgentCardData) => {
+    const items = (card.sessionId && activity[card.sessionId]) || [];
+    const thought = items.filter((i) => i.kind !== 'tool').pop();
+    const last = items[items.length - 1];
+    const open = expanded.has(card.tabId);
+    return (
+      <div key={card.tabId} data-flip-id={card.tabId} className={styles.card}>
+        <button
+          type="button"
+          className={styles.cardMain}
+          onClick={() => {
+            dispatch({ type: 'activateTab', id: card.tabId });
+            dispatch({ type: 'setView', view: 'tabs' });
+          }}
+        >
+          <span className={styles.cardTop}>
+            <StatusDot status={DOT[card.bucket]} size={7} />
+            <span className={styles.cardTitle}>{cardTitle(card)}</span>
+            {card.provider ? <ProviderBadge provider={card.provider} /> : null}
+          </span>
+          <span className={styles.cardMeta}>
+            {card.branch ? (
+              <span className={styles.branch}>
+                {card.isWorkspace ? <span className={styles.workspaceMark} title="Workspace session">⑃</span> : null}
+                <BranchLabel branch={card.branch} />
+              </span>
+            ) : null}
+            {ago(card.lastActivityTs, now) ? <span>{ago(card.lastActivityTs, now)}</span> : null}
+            {dur(card, now) ? <span>{dur(card, now)}</span> : null}
+          </span>
+        </button>
+        {items.length > 0 ? (
+          <button
+            type="button"
+            className={styles.activity}
+            aria-expanded={open}
+            title={open ? 'Show latest only' : 'Show recent activity'}
+            onClick={() =>
+              setExpanded((cur) => {
+                const next = new Set(cur);
+                if (!next.delete(card.tabId)) next.add(card.tabId);
+                return next;
+              })
+            }
+          >
+            {open ? (
+              items.map((item, i) => (
+                <span key={i} className={styles[item.kind]}>
+                  {item.text}
+                </span>
+              ))
+            ) : (
+              <>
+                {thought ? <span className={`${styles[thought.kind]} ${styles.clamp}`}>{thought.text}</span> : null}
+                {last.kind === 'tool' ? <span className={`${styles.tool} ${styles.oneLine}`}>{last.text}</span> : null}
+              </>
+            )}
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
-    <div className={styles.board}>
-      {COLUMNS.map((col) => (
-        <div key={col.bucket} className={styles.column}>
-          <div className={styles.colHead}>
-            <StatusDot status={DOT[col.bucket]} size={7} />
-            <span className={styles.colLabel}>{col.label}</span>
-            <span className={styles.colCount}>{counts[col.bucket]}</span>
+    <div className={styles.boards} ref={boardRef}>
+      {boardsByProject(cards, state.projects).map((board) => (
+        <section key={board.id} className={styles.project} aria-label={board.name}>
+          <h2 className={styles.projectName}>{board.name}</h2>
+          <div className={styles.board}>
+            {COLUMNS.map((col) => {
+              const inColumn = board.cards.filter((c) => c.bucket === col.bucket);
+              return (
+                <div key={col.bucket} className={styles.column}>
+                  <div className={styles.colHead}>
+                    <StatusDot status={DOT[col.bucket]} size={7} />
+                    <span className={styles.colLabel}>{col.label}</span>
+                    <span className={styles.colCount}>{inColumn.length}</span>
+                  </div>
+                  {inColumn.map(renderCard)}
+                  {inColumn.length === 0 ? <div className={styles.colEmpty}>{col.empty}</div> : null}
+                </div>
+              );
+            })}
           </div>
-          {cards.filter((c) => c.bucket === col.bucket).map((card) => (
-            <button
-              key={card.tabId}
-              type="button"
-              className={styles.card}
-              onClick={() => {
-                dispatch({ type: 'activateTab', id: card.tabId });
-                dispatch({ type: 'setView', view: 'tabs' });
-              }}
-            >
-              <span className={styles.cardTop}>
-                <StatusDot status={DOT[card.bucket]} size={7} />
-                <span className={styles.cardTitle}>{cardTitle(card)}</span>
-                {card.provider ? <ProviderBadge provider={card.provider} /> : null}
-              </span>
-              <span className={styles.cardMeta}>
-                {card.branch ? (
-                  <span className={styles.branch}>
-                    {card.isWorkspace ? <span className={styles.workspaceMark} title="Workspace session">⑃</span> : null}
-                    <BranchLabel branch={card.branch} />
-                  </span>
-                ) : null}
-                {ago(card.lastActivityTs, now) ? <span>{ago(card.lastActivityTs, now)}</span> : null}
-                {dur(card, now) ? <span>{dur(card, now)}</span> : null}
-              </span>
-            </button>
-          ))}
-          {counts[col.bucket] === 0 ? <div className={styles.colEmpty}>{col.empty}</div> : null}
-        </div>
+        </section>
       ))}
     </div>
   );

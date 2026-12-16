@@ -29,6 +29,7 @@ function fakeProvider(id: 'claude' | 'codex', statusHooks?: StatusHookSupport): 
     listSessions: async () => [],
     parseTranscript: async () => ({ msgs: [], ctx: null, truncated: false }),
     readCtx: async () => null,
+    activity: async () => [],
     search: async () => [],
     usage: async () => ({ sessions: 0, totalTokens: 0, cacheReads: 0, estCostUsd: 0, byProject: [], byProvider: [] }),
     commands: {

@@ -1118,7 +1118,7 @@ function AppShell() {
             </div>
           ) : view === 'agents' ? (
             <div className={styles.pane}>
-              <AgentsView />
+              <AgentsView touchPings={touchPings} />
             </div>
           ) : pair ? (
             // Linked-pair split: source LEFT, linked RIGHT, 50/50. Both panes

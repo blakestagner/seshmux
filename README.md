@@ -110,7 +110,8 @@ Start, continue, or resume sessions in embedded xterm.js terminals.
 
 A third view (next to Tabs and Grid) that answers *"what are all my agents doing?"* at a glance.
 
-- **Kanban board over live sessions** — four columns: **needs input · working · done · idle**, each card showing title, provider, branch, age, and duration. Click a done card to jump to its tab (and drain the Done column).
+- **One board per project** — four columns: **idle · working · waiting · done**. Cards show title, provider, branch, age, and duration, and slide to the next column when an agent's status changes. Click a done card to jump to its tab (and drain the Done column).
+- **Live thoughts** — each card shows the agent's latest thought and current tool call; click it for recent history. Agents usually don't save readable reasoning, so most of the time this is the agent's latest message instead.
 - **Four-state counter in the top nav** — the same rollup as a compact segmented counter, visible from every view; zero segments hide themselves. Counter and board share one selector, so they can never disagree.
 - Status truth comes from the same classifier as the rail dots — including the guarantee that *viewing* a finished agent never flips it back to "working" (repaints don't count as activity; only real output does).
 
