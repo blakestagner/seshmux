@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBridge, bridgeStatus, type RegistryDeps } from '../../server/lib/bridge/registry';
 
+// These cover the default config dir; a custom one is written into the registration.
+delete process.env.SESHMUX_CONFIG_DIR;
+
 // Temp dir per test — NEVER touch real ~/.claude.json or ~/.codex/config.toml.
 function makeDeps(): { deps: RegistryDeps; claudePath: string; codexPath: string } {
   const dir = mkdtempSync(join(tmpdir(), 'seshmux-registry-'));
