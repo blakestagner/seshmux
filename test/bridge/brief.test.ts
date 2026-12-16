@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { composeBrief, composeDiffReview } from '../../server/lib/bridge/brief';
 
 // A fake provider stands in for the real registry — composeBrief must be provider-agnostic
@@ -70,8 +74,50 @@ describe('composeBrief', () => {
 });
 
 describe('composeDiffReview', () => {
+  const noChanges = { base: 'abc123', diff: '', untracked: [] };
+
+  it('covers committed, uncommitted and untracked work on a branch (real repo)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'seshmux-review-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+    try {
+      git('init', '-b', 'main');
+      git('config', 'user.email', 't@t');
+      git('config', 'user.name', 't');
+      writeFileSync(join(dir, 'a.txt'), 'one\n');
+      writeFileSync(join(dir, 'b.txt'), 'one\n');
+      git('add', '.');
+      git('commit', '-m', 'base');
+      const base = git('rev-parse', 'HEAD').trim();
+      git('checkout', '-b', 'agent/x-1');
+      writeFileSync(join(dir, 'a.txt'), 'COMMITTED_WORK\n');
+      git('commit', '-am', 'work');
+
+      const clean = await composeDiffReview('p', 's', { loadTranscript }, dir);
+      expect(clean).toContain('+COMMITTED_WORK'); // merge-ready workspace: clean tree, real commits
+      expect(clean).toContain(`git diff ${base}`);
+
+      writeFileSync(join(dir, 'b.txt'), `DIRTY_WORK\n${'filler line\n'.repeat(2000)}`);
+      writeFileSync(join(dir, 'new.txt'), 'x\n');
+      mkdirSync(join(dir, '.seshmux'));
+      writeFileSync(join(dir, '.seshmux', 'handoff.md'), 'x\n');
+      const dirty = await composeDiffReview('p', 's', { loadTranscript }, dir);
+      expect(dirty).toContain('+COMMITTED_WORK');
+      expect(dirty).toContain('+DIRTY_WORK');
+      expect(dirty).toContain('`new.txt`');
+      expect(dirty).not.toContain('- `.seshmux'); // ours, not the author's
+      expect(dirty).toContain('…(truncated)');
+      expect(dirty).toContain(`git diff ${base}`); // the way to the rest survives the cut
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    }
+  });
+
   it('embeds the git diff and adversarial review instructions', async () => {
-    const fakeDiff = async () => 'diff --git a/nav.css b/nav.css\n+.nav { z-index: 1000; }';
+    const fakeDiff = async () => ({
+      base: 'abc123',
+      diff: 'diff --git a/nav.css b/nav.css\n+.nav { z-index: 1000; }',
+      untracked: [],
+    });
     const review = await composeDiffReview('-Users-demo-github-myrepo', 'aaaa-1111', {
       loadTranscript,
       gitDiff: fakeDiff,
@@ -84,7 +130,7 @@ describe('composeDiffReview', () => {
   it('handles an empty diff without crashing', async () => {
     const review = await composeDiffReview('p', 's', {
       loadTranscript,
-      gitDiff: async () => '',
+      gitDiff: async () => noChanges,
     });
     expect(review.toLowerCase()).toContain('no'); // "no changes" / "no diff"
   });
@@ -96,7 +142,7 @@ describe('composeDiffReview', () => {
       loadTranscript,
       gitDiff: async (cwd) => {
         sawCwd = cwd;
-        return '';
+        return noChanges;
       },
     }, realRepo);
     expect(sawCwd).toBe(realRepo); // used the resolved repo, not '/Users/demo/github/wp/foo/org'
@@ -108,13 +154,13 @@ describe('composeDiffReview', () => {
       gitDiff: async () => null, // command failure sentinel (bad cwd / not a repo)
     });
     expect(review.toLowerCase()).toContain('unavailable');
-    expect(review.toLowerCase()).not.toContain('no uncommitted changes');
+    expect(review.toLowerCase()).not.toContain('no changes found');
   });
 
   it('points the verdict at the passed scratchpad path (worktree → parent repo handoff.md)', async () => {
     const review = await composeDiffReview(
       'p', 's',
-      { loadTranscript, gitDiff: async () => '' },
+      { loadTranscript, gitDiff: async () => noChanges },
       '/repo/.claude/worktrees/wt',
       '/repo/.seshmux/handoff.md',
     );
@@ -122,7 +168,7 @@ describe('composeDiffReview', () => {
   });
 
   it('defaults the verdict target to the cwd-relative .seshmux/handoff.md', async () => {
-    const review = await composeDiffReview('p', 's', { loadTranscript, gitDiff: async () => '' });
+    const review = await composeDiffReview('p', 's', { loadTranscript, gitDiff: async () => noChanges });
     expect(review).toContain('Write your verdict to `.seshmux/handoff.md`');
   });
 });
