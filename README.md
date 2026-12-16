@@ -110,9 +110,10 @@ Start, continue, or resume sessions in embedded xterm.js terminals.
 
 A third view (next to Tabs and Grid) that answers *"what are all my agents doing?"* at a glance.
 
-- **One board per project** — four columns: **idle · working · waiting · done**. Cards show title, provider, branch, age, and duration, and slide to the next column when an agent's status changes. Click a done card to jump to its tab (and drain the Done column).
+- **One board per project** — five columns: **to do · idle · working · waiting · review**. Cards show title, provider, branch, age, and duration, and slide to the next column when their status changes. Click an agent's card to jump to its tab.
+- **Saved tasks** — write down a goal, the checks that mean it's done, and which agent should do it. **Start** gives the agent its own [worktree and branch](#workspaces--parallel-agents-via-git-worktrees) and the goal. When the agent goes quiet the task moves to **Review**, never to done: you tick the checks and mark it done. Merge from the workspace chip as usual. If the agent can't take the goal at launch (Codex), open its session, answer any folder-trust question, then press **Send goal**.
 - **Live thoughts** — each card shows the agent's latest thought and current tool call; click it for recent history. Agents usually don't save readable reasoning, so most of the time this is the agent's latest message instead.
-- **Four-state counter in the top nav** — the same rollup as a compact segmented counter, visible from every view; zero segments hide themselves. Counter and board share one selector, so they can never disagree.
+- **Four-state counter in the top nav** — the same rollup as a compact segmented counter, visible from every view; zero segments hide themselves. Counter and board read agent status from one selector; the board files finished agents under Review.
 - Status truth comes from the same classifier as the rail dots — including the guarantee that *viewing* a finished agent never flips it back to "working" (repaints don't count as activity; only real output does).
 
 ### Subagent viewer

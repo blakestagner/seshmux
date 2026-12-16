@@ -28,6 +28,9 @@ export interface StartSessionInput {
   // otherwise written into the PTY after a post-spawn settle (agreed seam with
   // lead-data) as a best-effort fallback.
   firstPrompt?: string;
+  // false = only pass firstPrompt at launch, never type it in after the settle. The result's
+  // promptSent then says whether the agent got it.
+  typeFirstPrompt?: boolean;
   // Bridge pairing metadata (lead-data passes an OBJECT; we flatten into tabMeta).
   linkSrc?: { sessionId: string; kind: 'handoff' | 'review' };
 }
@@ -52,6 +55,7 @@ export interface TabMeta {
 export interface StartSessionResult {
   ptyId: string;
   tabMeta: TabMeta;
+  promptSent?: boolean; // firstPrompt was part of the launch command, so the agent has it
 }
 
 // Optional hook so the events hub can attach its monitor to a freshly spawned
@@ -118,7 +122,7 @@ function argvFor(
  * (routes/term.ts validateStart) — bridge callers pass server-derived paths.
  */
 export async function startSession(input: StartSessionInput): Promise<StartSessionResult> {
-  const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, linkSrc } = input;
+  const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc } = input;
 
   const providers = await getProviders();
   const provider = providers.find((p) => p.id === providerId);
@@ -128,22 +132,21 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
   // Only for a genuinely fresh session (new mode, no resumeId) on a provider that
   // implements freshPrompt; every other case (resume/continue/plan, or a provider that
   // doesn't support it) keeps the delayed-write fallback below.
-  // win32: never seed a user firstPrompt as an argv element — the agent CLI is a
-  // .cmd there, so argv flows through cmd.exe, whose %VAR% expansion can't be safely
-  // escaped (win-args.ts). Fall through to the delayed-write path, which types the
-  // prompt into the PTY after spawn and never touches the command line.
+  // win32: only when the CLI is a real .exe. A .cmd shim's argv flows through cmd.exe,
+  // whose %VAR% expansion can't be safely escaped (win-args.ts), and any command line is
+  // capped at 32,767 characters (half that here, since quoting can double the text). Else
+  // fall through to the delayed-write path, which never touches the command line.
+  let args = argvFor(provider, mode, projectPath, resumeId);
+  const resolved = await resolveBin(args[0]);
   const seedViaArgv =
     !!(firstPrompt && mode === 'new' && !resumeId && provider.commands.freshPrompt) &&
-    process.platform !== 'win32';
-  let args = seedViaArgv
-    ? provider.commands.freshPrompt!(projectPath, firstPrompt!)
-    : argvFor(provider, mode, projectPath, resumeId);
+    (process.platform !== 'win32' || (/\.exe$/i.test(resolved ?? args[0]) && firstPrompt.length < 16_000));
+  if (seedViaArgv) args = provider.commands.freshPrompt!(projectPath, firstPrompt!);
   // Not for resume/continue: those already have an id.
   const newSessionId =
     !resumeId && mode !== 'continue' && provider.commands.withSessionId ? randomUUID() : undefined;
   if (newSessionId) args = provider.commands.withSessionId!(args, newSessionId);
   const sessionId = resumeId ?? newSessionId;
-  const resolved = await resolveBin(args[0]);
   if (resolved) args[0] = resolved;
 
   // Auto tmux tier when tmux is present (tier-2 persistence).
@@ -180,7 +183,7 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
       ...(sessionId ? { sessionId } : {}),
     }).catch((e) => console.error('[seshmux] ledger add failed:', e));
 
-    if (firstPrompt && !seedViaArgv) {
+    if (firstPrompt && !seedViaArgv && typeFirstPrompt) {
       // Fallback: write after a settle so the TUI's input box is ready. A separate
       // short-lived connection issues the write; the daemon owns delivery thereafter.
       setTimeout(() => {
@@ -212,7 +215,7 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
       tabMeta.linkedKind = linkSrc.kind;
       tabMeta.linkSrc = linkSrc.sessionId;
     }
-    return { ptyId, tabMeta };
+    return { ptyId, tabMeta, promptSent: seedViaArgv };
   } finally {
     conn.close();
   }

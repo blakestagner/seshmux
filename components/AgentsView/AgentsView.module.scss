@@ -12,17 +12,23 @@
 }
 
 .project {
-  min-width: 720px; // four readable columns; narrower screens scroll sideways
+  min-width: 900px; // five readable columns; narrower screens scroll sideways
+}
+
+.projectHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 4px 8px;
 }
 
 .projectName {
   @include t-heading;
-  margin: 0 4px 8px;
 }
 
 .board {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
 }
@@ -79,6 +85,10 @@
   border: 0;
   background: none;
   text-align: left;
+}
+
+button.cardMain,
+.activity {
   cursor: pointer;
 }
 
@@ -137,6 +147,59 @@
   white-space: nowrap;
   flex: 1;
   min-width: 0;
+}
+
+.goal {
+  @include t-item-title;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
+}
+
+.task {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-top: 1px solid var(--border);
+}
+
+.check {
+  @include t-row;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.actions,
+.doneRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.done {
+  margin: 8px 4px 0;
+}
+
+.doneRow {
+  padding: 4px 0;
+}
+
+.doneGoal {
+  @include t-row;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 480px;
 }
 
 .cardMeta {

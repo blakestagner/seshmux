@@ -2,7 +2,7 @@
 
 Read this first. It replaces the pre-build handoff (which opened with "nothing has been coded yet" — true in July 2026, now badly out of date).
 
-**Status: shipped.** `seshmux` is published on npm and installs clean on a fresh machine. `main` is green on CI (ubuntu + macOS × node 20/22), 751 tests.
+**Status: shipped.** `seshmux` is published on npm and installs clean on a fresh machine. CI runs ubuntu, macOS and Windows × node 20/22, about 1,700 tests.
 
 ---
 
@@ -10,12 +10,52 @@ Read this first. It replaces the pre-build handoff (which opened with "nothing h
 
 | | |
 | --- | --- |
-| npm | `seshmux` — published, latest **0.1.7** |
-| `main` | version **0.1.7**, CI green |
-| Tests | 751 passing as of 2026-07-15 (`npm test` = lint:styles gate, then vitest) |
-| CI | `.github/workflows/ci.yml` — ubuntu + macOS × node 20/22. Installs tmux, because the daemon's tmux-tier tests **silently SKIP** without it (a CI that gates on nothing looks green). |
+| npm | `seshmux` — published; `npm view seshmux version` for the latest |
+| `main` | version **0.9.2** as of 2026-12-16 |
+| Tests | `npm test` = lint:styles gate, then vitest |
+| CI | `.github/workflows/ci.yml` — ubuntu + macOS + Windows × node 20/22. Installs tmux, because the daemon's tmux-tier tests **silently SKIP** without it (a CI that gates on nothing looks green). |
 
-### Shipped since 0.1.5 (on main, in 0.1.7)
+## Current work: the Agents view (updated 2026-12-16)
+
+Goal: a board per project, and a lead agent that can start other agents and see them all working.
+
+| Step | State |
+| --- | --- |
+| 1. Board per project, with each agent's latest thoughts on its card | merged, #75 |
+| 2. Each tab matched to its own session | merged, #76 |
+| 3. Saved tasks | PR #77, open |
+| 4. **Lead agent** | next, not started |
+| 5. Review loop | after that |
+
+**Step 4, agreed design.** Three tools on the existing MCP bridge (`server/lib/bridge/`): `start_agent`, `list_agents`, `message_agent`. One worktree per worker, a cap on workers, and the user approves every spawn at first. Start workers through saved tasks (`server/lib/tasks.ts`, `server/routes/tasks.ts`) so they appear on the board, and through `server/session-start.ts` like every other session.
+
+**Step 5, agreed design.** A review verdict is tied to a commit and goes stale when the code changes. Defects go back to the worker, at most 3 attempts. Evidence is shown at merge.
+
+Rules for both: an idle agent means Review, never Done. Only the user marks a task done or merges. No dependency graph between tasks for now.
+
+### How it fits together
+
+- `lib/client/task-board.ts` `boardItems` pairs a task with its agent and picks the column: To do, Idle, Working, Waiting, Review, Done.
+- The **server** owns the tab/session match and announces it with `session-bound`. New Claude sessions launch with an id seshmux chose. Codex and `claude --continue` can't take one, so they are matched by exact folder when their transcript first appears.
+- A goal goes in the launch command when the provider has `freshPrompt` and, on Windows, the CLI is a real `.exe` and the prompt is under 16,000 characters. Otherwise nothing is typed, since that could answer a folder-trust question, and the card shows **Send goal**.
+
+### Known limits
+
+- Two Codex agents started in one folder can be swapped if the older one is prompted first.
+- After `/clear`, a tab stays on the old session until reload. Reload doesn't fix it if another Claude agent shares the folder.
+- `createCodexLineParser` doesn't read the `item_completed` records Codex 0.174 writes.
+- On Windows, a restored tab with no known project shows its full path (`split('/')` in `app/page.tsx`).
+- **Send goal** has only been tested with a fake agent.
+
+### Testing notes
+
+- Every test file gets its own config dir (`test/isolate-config-dir.ts`). Before #76, tests wrote to the real `~/.config/seshmux`.
+- Running tests from a terminal inside seshmux fails 3 cases in `bridge-registry.test.ts`, because `SESHMUX_BIN` is set there. Use `env -u SESHMUX_BIN npx vitest run …`.
+- Known flake: `routes-env.test.ts` can time out under full load. macOS CI jobs also get cancelled when GitHub has no runner; rerun those.
+
+---
+
+### Shipped in 0.1.6 and 0.1.7
 
 - `seshmux update` CLI updater.
 - **Grid workspace** (PR #21) — multi-terminal grid view; handoff notes in `docs/local/handoffs/`.
