@@ -309,7 +309,7 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = []): 
         run.stage === 'integrate' || run.stage === 'review'
           ? 'If something must change, use proceed true and put each change in fix, with the key of the agent that owns the file and the number of the answer above. seshmux then has it repaired, checked and read again, and asks you once more. For example: {"proceed": true, "fix": [{"agent": "<key>", "location": "<file>:<line>", "problem": "what is wrong now", "expected": "what it must do", "answer": 1}]}'
           : 'If something must change, use proceed false, sendTo with the key of the agent that owns the file, and instructions for it.'
-      } Only if nothing has to change for an answer, say why in noWork.\nThe agents:\n${ownersText(run)}`,
+      } If nothing has to change for an answer, or the change was already made meanwhile, say so in noWork.\nThe agents:\n${ownersText(run)}`,
     run.asking.length > 0 &&
       `Your answers go only to the blocked agents. An answer such as "the other agent fixes it" makes nobody do it. You also cannot let an agent change files it does not own: its review rejects that every time.`,
     run.asking.length > 0 &&
