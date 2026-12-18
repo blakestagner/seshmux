@@ -47,11 +47,20 @@ export async function readHead(dir: string): Promise<{ commit: string; dirty: bo
   return { commit: commit.trim(), dirty: status.trim().length > 0 };
 }
 
-/** The commit this work started from. */
+/** Where `commit` left `ref`. */
+export async function forkPoint(dir: string, ref: string, commit: string): Promise<string> {
+  const base = await git(dir, ['merge-base', ref, commit]).catch(() => '');
+  if (!base.trim()) throw new Error(`Could not compare this work with ${ref.replace('refs/heads/', '')}`);
+  return base.trim();
+}
+
+/** The commit this work started from. `branch` = the shared branch it belongs to. */
 export async function defaultBase(dir: string, branch?: string): Promise<string> {
-  const base = await resolveMergeBase(dir, branch ?? (await defaultBranch(dir)));
+  // Only the local branch: an agent can push to its remote copy, and its work would look like no work.
+  if (branch) return forkPoint(dir, `refs/heads/${branch}`, 'HEAD');
+  const base = await resolveMergeBase(dir, await defaultBranch(dir));
   // Its fallback. Compared with itself, any work would look like no work.
-  if (base === 'HEAD') throw new Error(`Could not compare this work with ${branch ?? 'the default branch'}`);
+  if (base === 'HEAD') throw new Error('Could not compare this work with the default branch');
   return base;
 }
 
