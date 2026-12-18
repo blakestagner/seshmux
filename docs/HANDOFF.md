@@ -67,6 +67,14 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 **Sessions and tabs.** The server owns the match and announces it with `session-bound`. New Claude sessions launch with an id seshmux chose. Codex and `claude --continue` can't take one, so they are matched by exact folder when their transcript first appears. A goal goes in the launch command when the provider has `freshPrompt` and, on Windows, the CLI is a real `.exe` and the prompt is under 16,000 characters. Otherwise the card shows **Send goal**.
 
+### Next PR: Codex as lead
+
+- `canLead` in `leads.ts` decides who can lead: today a provider needs `withMcpConfig` and `withSessionId`. `POST /api/leads` in `routes/tasks.ts` takes the first provider that has both, so it needs a choice.
+- Codex can't be given a session id at launch. So its lead must be saved once its session binds, because `liveLeads` and the resume lookup in `session-start.ts` match by session id.
+- `writeLeadConfig` in `leads.ts` writes Claude-style JSON. Pass neutral data instead (command, arguments, environment) and let each provider's `withMcpConfig` format it. The token must never be on the command line.
+- Codex 0.155.1 accepts `-c mcp_servers.<name>.*` overrides, including `default_tools_approval_mode="approve"`.
+- Still to check: that Codex passes an MCP server's instructions to the model, and that it allows the 300 second wait of `list_agents`.
+
 ### Known limits
 
 Runs:
