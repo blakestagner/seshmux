@@ -95,6 +95,7 @@ export interface Run {
   tasksMade: boolean;
   agents: Record<string, AgentState>;
   commandsApproved?: string;
+  commandsOffered?: string; // what waits for approval: the commands and the harness's files, as they are now
   commands: PlanCheck[]; // every check, with the command that runs it when there is one
   baseline?: boolean; // the commands did what the harness said on the starting code
   results: CheckResult[];

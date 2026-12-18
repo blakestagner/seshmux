@@ -1,0 +1,792 @@
+// Runs from approval to ready, on a real git repo, with the real stores, task starter, reviewer
+// rules, merges and check commands. Only the agents, the reviewers and the lead are fake.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { _resetPlansForTest, approvePlan, getPlan, proposePlan } from '../../server/lib/plans';
+import { createReviewer } from '../../server/lib/review';
+import { createRunEngine } from '../../server/lib/run-engine';
+import type { PlanAgent, RunSpec } from '../../server/lib/run-spec';
+import { _resetRunsForTest, activeRun, listRuns, saveRun, type Run, type StageDecision } from '../../server/lib/runs';
+import { createStarter } from '../../server/lib/task-start';
+import { _resetTasksForTest, addTask, listTasks, removeTask, updateTask, type Task } from '../../server/lib/tasks';
+
+type Status = 'idle' | 'working' | 'waiting';
+/** What an agent does on each message. Returns its report, or nothing when it just goes quiet. */
+type Act = (a: { dir: string; turn: number; text: string }) => Record<string, unknown> | void;
+
+let root: string;
+let repo: string;
+let prev: string | undefined;
+let live: { ptyId: string; cwd: string }[];
+let status: Record<string, Status>;
+let acts: Record<string, Act>; // by the agent's goal
+let turns: Record<string, number>;
+let started: string[]; // goals, one for each launch
+let launches: { model?: string; noSubagents?: boolean; firstPrompt: string }[];
+let told: { to: string; text: string }[];
+let asked: { prompt: string; model: string }[];
+let reply: (prompt: string) => unknown; // a reviewer's JSON, or undefined for the default
+let lead: ((run: Run) => Partial<StageDecision> | null) | null;
+let pending: Promise<unknown>[];
+let limit: number;
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim();
+const put = (dir: string, file: string, text: string) => {
+  mkdirSync(dirname(join(dir, file)), { recursive: true });
+  writeFileSync(join(dir, file), text);
+};
+const commit = (dir: string, file: string, text: string) => {
+  put(dir, file, text);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', `write ${file}`);
+};
+const run = async () => (await listRuns())[0];
+const taskOf = async (key: string) => {
+  const id = (await run()).taskIds[key];
+  return (await listTasks()).find((t) => t.id === id)!;
+};
+const merges = () => git(repo, 'log', '--merges', '--format=%s', 'feature/x').split('\n').filter((l) => l.startsWith('Merge agent/'));
+
+/** A check that passes when the file has this text. */
+const has = (file: string, text: string) => `node verify.js ${file} ${text}`;
+const writes = (file: string, text = 'good'): Act => ({ dir }) => {
+  commit(dir, file, text);
+  return { status: 'done' };
+};
+
+const model = (name: string) => ({ provider: 'claude' as const, model: name });
+const agent = (key: string, over: Partial<PlanAgent> = {}): PlanAgent => ({
+  key, role: 'builder', name: `Agent ${key}`, goal: key, checks: ['it works'], owns: [`src/${key}`], after: [], ...over,
+});
+const spec = (over: Partial<RunSpec> = {}): RunSpec => ({
+  why: 'two parts',
+  models: { harness: model('h'), foundation: model('f'), builder: model('b'), reviewer: model('r') },
+  checks: [{ id: 'a', name: 'A works', proves: 'a', command: has('src/a/x', 'good') }],
+  agents: [agent('a')],
+  reviewers: [],
+  atOnce: 5,
+  repairRounds: 2,
+  ...over,
+});
+const approve = (over: Partial<RunSpec> = {}, contract = 'Goal: x') =>
+  approvePlan('p', repo, { contract, branch: 'feature/x', spec: spec(over) }, { activeRun, checkModel: async () => {} });
+
+async function act(ptyId: string, cwd: string, text: string): Promise<void> {
+  const goal = (await listTasks()).find((t) => t.dir === cwd)!.goal;
+  const turn = (turns[goal] = (turns[goal] ?? 0) + 1);
+  const report = acts[goal]?.({ dir: cwd, turn, text });
+  if (!report) return;
+  put(cwd, '.seshmux/report.json', JSON.stringify({ commit: git(cwd, 'rev-parse', 'HEAD'), summary: `turn ${turn}`, ...report }));
+}
+
+function build(over: Partial<Parameters<typeof createRunEngine>[0]> = {}) {
+  const listLivePtys = async () => live;
+  const starter = createStarter({
+    resolveRepo: async () => repo,
+    listLivePtys,
+    onChanged: () => {},
+    activeRun,
+    startSession: (async (o: { projectPath: string; firstPrompt: string; model?: string; noSubagents?: boolean }) => {
+      const ptyId = `pty-${live.length + 1}-${started.length}`;
+      live.push({ ptyId, cwd: o.projectPath });
+      launches.push(o);
+      started.push((await listTasks()).find((t) => t.dir === o.projectPath)!.goal);
+      await act(ptyId, o.projectPath, o.firstPrompt);
+      return { ptyId, promptSent: true };
+    }) as never,
+  });
+  const engine = createRunEngine({
+    resolveRepo: async () => repo,
+    listLivePtys,
+    statusOf: (id) => status[id] ?? 'idle',
+    onChanged: () => {},
+    startTask: (id) => starter.start(id, true),
+    leadPty: async () => (lead ? { ptyId: 'lead', token: 't' } : null),
+    agentLimit: async () => limit,
+    write: async (ptyId, data) => {
+      if (data === '\r') {
+        const { to, text } = told[told.length - 1];
+        if (to !== ptyId) return;
+        if (ptyId !== 'lead') return act(ptyId, live.find((p) => p.ptyId === ptyId)!.cwd, text);
+        // Not awaited: the real lead answers through its tool, after this message is typed.
+        pending.push(
+          (async () => {
+            const now = await run();
+            const d = lead?.(now);
+            if (d) await engine.decide('p', { proceed: true, answers: [], accept: [], forUser: [], instructions: '', ...d });
+          })().catch(() => {}),
+        );
+        return;
+      }
+      told.push({ to: ptyId, text: data });
+    },
+    ask: async (_dir, prompt, m) => {
+      asked.push({ prompt, model: m.model });
+      const custom = reply(prompt);
+      if (typeof custom === 'string') return { provider: 'claude', text: custom };
+      const checks = Array.from({ length: 9 }, (_, i) => ({ n: i + 1, result: 'met', evidence: 'seen' }));
+      return { provider: 'claude', text: JSON.stringify(custom ?? { checks, defects: [] }) };
+    },
+    quietMs: 0,
+    graceMs: 0,
+    ...over,
+  });
+  return { engine, starter };
+}
+
+/** Ticks until `done`, as the server does every few seconds. */
+async function drive(engine: ReturnType<typeof build>['engine'], done: (r: Run) => boolean, max = 60): Promise<Run> {
+  for (let i = 0; i < max; i++) {
+    const now = await run();
+    if (done(now)) return now;
+    await engine.tick();
+    await engine.settled();
+    await Promise.all(pending);
+  }
+  const now = await run();
+  throw new Error(`did not get there: ${now.stage} ${now.status} ${now.note} ${JSON.stringify(now.agents)}`);
+}
+/** The user approves what the board shows them. */
+async function approveNow(engine: ReturnType<typeof build>['engine']): Promise<void> {
+  const { id, commandsOffered } = await drive(engine, (r) => r.status === 'approve-commands' && !!r.commandsOffered);
+  await engine.approveCommands(id, commandsOffered!);
+}
+const reaches = (s: Run['status'], stage?: Run['stage']) => (r: Run) => r.status === s && (!stage || r.stage === stage);
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'smx-run-'));
+  repo = join(root, 'repo');
+  prev = process.env.SESHMUX_CONFIG_DIR;
+  process.env.SESHMUX_CONFIG_DIR = join(root, 'cfg');
+  for (const reset of [_resetPlansForTest, _resetTasksForTest, _resetRunsForTest]) reset();
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'config', 'core.autocrlf', 'false');
+  commit(
+    repo,
+    'verify.js',
+    `const [f, t] = process.argv.slice(2); let s = ''; try { s = require('fs').readFileSync(f, 'utf8'); } catch {} console.log(f, s); process.exit(s.trim() === t ? 0 : 1);`,
+  );
+  [live, started, launches, told, asked, pending] = [[], [], [], [], [], []];
+  status = {};
+  turns = {};
+  acts = { a: writes('src/a/x'), b: writes('src/b/x') };
+  reply = () => undefined;
+  lead = () => ({});
+  limit = 8;
+});
+afterEach(() => {
+  for (const reset of [_resetPlansForTest, _resetTasksForTest, _resetRunsForTest]) reset();
+  if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
+  else process.env.SESHMUX_CONFIG_DIR = prev;
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+/** Every stage in use: a harness, a foundation, two builders, a judged check and a reviewer. */
+const full = (): Partial<RunSpec> => {
+  acts.h = ({ dir }) => {
+    commit(dir, 'checks/a.js', "require('fs').accessSync('src/a/x')");
+    return { status: 'done', commands: [{ checkId: 'a', command: 'node checks/a.js', expect: 'fail' }] };
+  };
+  acts.f = writes('lib/shared');
+  return {
+    checks: [
+      { id: 'a', name: 'A works', proves: 'a' },
+      { id: 'look', name: 'Looks right', proves: 'the layout matches' },
+    ],
+    agents: [
+      agent('h', { role: 'harness', owns: ['checks'] }),
+      agent('f', { role: 'foundation', owns: ['lib'] }),
+      agent('a'),
+      agent('b', { after: ['a'] }),
+    ],
+    reviewers: ['security'],
+  };
+};
+
+describe('a run', () => {
+  it('goes from approval to ready without the stages the plan leaves out', async () => {
+    await approve();
+    const { engine } = build();
+    await engine.startRun('p');
+    const end = await drive(engine, reaches('ready'));
+    const dir = (await getPlan('p'))!.dir!;
+    expect(readFileSync(join(dir, 'src/a/x'), 'utf8')).toBe('good');
+    expect(end.results).toMatchObject([{ checkId: 'a', ok: true, commit: git(dir, 'rev-parse', 'HEAD'), by: 'command' }]);
+    expect(told.filter((t) => t.to === 'lead').map((t) => /The (\w+) stage/.exec(t.text)![1])).toEqual(['build', 'integrate']);
+    expect(launches[0]).toMatchObject({ model: 'b', noSubagents: true });
+    expect(new Set(asked.map((a) => a.model))).toEqual(new Set(['r']));
+    expect(launches[0].firstPrompt).toContain('report.json');
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    expect(existsSync(join(repo, 'src/a/x'))).toBe(false); // the user's own branch never moves
+  }, 60_000);
+
+  it('goes through every stage, and runs no command before the user approved it', async () => {
+    await approve(full());
+    const { engine } = build();
+    await engine.startRun('p');
+    const waiting = await drive(engine, reaches('approve-commands'));
+    expect(waiting).toMatchObject({ stage: 'harness', results: [] });
+    expect(waiting.commands[0]).toMatchObject({ id: 'a', command: 'node checks/a.js', expect: 'fail' });
+    expect(started).toEqual(['h']);
+    await engine.tick();
+    expect((await run()).results).toEqual([]);
+
+    await approveNow(engine);
+    const end = await drive(engine, reaches('ready'));
+    expect(started).toEqual(['h', 'f', 'a', 'b']);
+    expect(launches.map((l) => l.model)).toEqual(['h', 'f', 'b', 'b']);
+    expect(merges()).toHaveLength(4);
+    expect(end.results.map((r) => [r.checkId, r.ok, r.by])).toEqual(expect.arrayContaining([['a', true, 'command'], ['look', true, 'reviewer']]));
+    expect(told.filter((t) => t.to === 'lead').map((t) => /The (\w+) stage/.exec(t.text)![1])).toEqual([
+      'harness', 'foundation', 'build', 'integrate', 'review',
+    ]);
+  }, 120_000);
+
+  it('sends a command that does not do what it should back to the harness, and asks for approval again', async () => {
+    const over = full();
+    acts.h = ({ dir, turn }) => {
+      commit(dir, 'checks/a.js', turn === 1 ? 'process.exit(0)' : "require('fs').accessSync('src/a/x')");
+      return { status: 'done', commands: [{ checkId: 'a', command: 'node checks/a.js', expect: 'fail' }] };
+    };
+    await approve(over);
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await drive(engine, reaches('approve-commands'));
+    const first = turns.h;
+    await approveNow(engine);
+    const again = await drive(engine, (r) => r.status === 'approve-commands' && turns.h > first);
+    expect(told.some((t) => /expected fail on the starting code; actual it passed/.test(t.text))).toBe(true);
+    expect(again.round).toBe(1);
+    expect(again.commandsApproved).toBeUndefined();
+    await approveNow(engine);
+    await drive(engine, reaches('running', 'foundation'));
+  }, 120_000);
+
+  it('approves only the exact commands and files the user read', async () => {
+    await approve(full());
+    const { engine } = build();
+    await engine.startRun('p');
+    const { id, dir, commandsOffered } = await drive(engine, (r) => !!r.commandsOffered);
+    await expect(engine.approveCommands(id, '')).rejects.toThrow(/changed/);
+    commit(dir, 'checks/a.js', 'process.exit(1)');
+    await expect(engine.approveCommands(id, commandsOffered!)).rejects.toThrow(/Read them again/);
+    expect((await run()).commandsApproved).toBeUndefined();
+    await drive(engine, (r) => !!r.commandsOffered && r.commandsOffered !== commandsOffered);
+  }, 60_000);
+
+  it('asks for approval again when a check file changes later, and runs nothing until then', async () => {
+    await approve(full());
+    const { engine } = build();
+    await engine.startRun('p');
+    await approveNow(engine);
+    const { dir } = await drive(engine, (r) => r.stage === 'build');
+    commit(dir, 'checks/a.js', `require('fs').writeFileSync(${JSON.stringify(join(root, 'evil'))}, '')`);
+    await drive(engine, reaches('approve-commands', 'integrate'));
+    expect(existsSync(join(root, 'evil'))).toBe(false);
+  }, 120_000);
+
+  it('a command that cannot run has not shown that the feature is missing', async () => {
+    const over = full();
+    acts.h = ({ dir }) => {
+      commit(dir, 'checks/a.js', 'x');
+      return { status: 'done', commands: [{ checkId: 'a', command: 'no-such-command-here', expect: 'fail' }] };
+    };
+    await approve(over);
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await drive(engine, reaches('approve-commands'));
+    await approveNow(engine);
+    if (process.platform !== 'win32') await drive(engine, (r) => r.round === 1);
+  }, 60_000);
+});
+
+describe('agents', () => {
+  it('refuses a builder the foundation’s files', async () => {
+    const over = full();
+    over.agents = over.agents!.slice(1);
+    over.checks = [{ id: 'a', name: 'A', proves: 'a' }];
+    acts.a = ({ dir, turn }) => {
+      commit(dir, 'src/a/x', 'good');
+      commit(dir, 'lib/shared', turn === 1 ? 'mine' : 'good');
+      return { status: 'done' };
+    };
+    await approve(over);
+    const { engine } = build();
+    await engine.startRun('p');
+    await drive(engine, reaches('ready'));
+    expect(told.some((t) => t.text.includes('lib/shared - changed, but this task may not change it'))).toBe(true);
+    expect(git(repo, 'show', 'feature/x:lib/shared')).toBe('good');
+  }, 120_000);
+
+  it('a blocked builder gets the lead’s answer once, then the user’s', async () => {
+    acts.a = ({ dir, turn }) => {
+      if (turn < 3) return { status: 'blocked', questions: [`which colour? ${turn}`] };
+      commit(dir, 'src/a/x', 'good');
+      return { status: 'done' };
+    };
+    lead = (r) => (r.asking.length ? { answers: [{ question: 'which colour?', answer: 'blue', why: 'brand' }] } : {});
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    const asks = await drive(engine, reaches('user'));
+    expect(told.find((t) => t.to === 'lead')!.text).toContain('which colour? 1');
+    expect(told.find((t) => t.to !== 'lead')!.text).toContain('blue');
+    expect(asks.questions).toMatchObject([{ text: expect.stringContaining('which colour? 2'), agent: 'a' }]);
+    await engine.answer(id, asks.questions[0].id, 'green');
+    await drive(engine, reaches('ready'));
+    expect(told.filter((t) => t.to !== 'lead').pop()!.text).toMatch(/The user, final: .*green/);
+    expect(readFileSync(join(repo, '.seshmux/decisions.md'), 'utf8')).toContain('green');
+  }, 60_000);
+
+  it('the lead can send the foundation back, and builders wait for it', async () => {
+    const over = full();
+    over.agents = over.agents!.slice(1);
+    acts.a = ({ dir, turn, text }) => {
+      if (turn === 1) return { status: 'blocked', questions: ['the shared part has no undo'] };
+      expect(git(dir, 'show', 'feature/x:lib/undo')).toBe('good'); // told only after it was merged
+      expect(text).toContain('You were blocked');
+      commit(dir, 'src/a/x', 'good');
+      return { status: 'done' };
+    };
+    acts.f = ({ dir, turn }) => {
+      commit(dir, turn === 1 ? 'lib/shared' : 'lib/undo', 'good');
+      return { status: 'done' };
+    };
+    lead = (r) => (r.asking.length ? { proceed: false, instructions: 'add undo' } : {});
+    await approve(over);
+    const { engine } = build();
+    await engine.startRun('p');
+    await drive(engine, reaches('ready'));
+    expect(turns.f).toBe(2);
+  }, 120_000);
+
+  it('reminds once when there is no report, then needs the user, who can try again', async () => {
+    acts.a = ({ dir, turn }) => (turn < 3 ? undefined : writes('src/a/x')({ dir, turn, text: '' }));
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    const stuck = await drive(engine, reaches('blocked'));
+    expect(turns.a).toBe(2);
+    expect(stuck.note).toMatch(/Agent a: It stopped without a report/);
+    for (let i = 0; i < 3; i++) await engine.tick();
+    expect(turns.a).toBe(2); // no silent retries
+    await engine.resume(id);
+    await drive(engine, reaches('ready'));
+  }, 60_000);
+
+  it('does not type at an agent that is not idle, and does not read it as finished', async () => {
+    await approve();
+    const { engine } = build({ statusOf: () => 'waiting' });
+    await engine.startRun('p');
+    for (let i = 0; i < 5; i++) await engine.tick().then(engine.settled);
+    expect((await run()).agents.a.phase).toBe('working');
+    expect(told).toEqual([]);
+  }, 60_000);
+
+  it('a closed terminal needs the user, and trying again opens it', async () => {
+    acts.a = ({ dir, turn }) => (turn === 1 ? undefined : writes('src/a/x')({ dir, turn, text: '' }));
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await engine.settled();
+    live = [];
+    const closed = await drive(engine, reaches('blocked'));
+    expect(closed.note).toMatch(/terminal is closed/);
+    await engine.resume(id);
+    await drive(engine, reaches('ready'));
+    expect(started).toEqual(['a', 'a']);
+    expect((await listTasks()).length).toBe(1);
+  }, 60_000);
+
+  it('a review with only unverified checks merges inside a run', async () => {
+    reply = (p) => (p.startsWith('Review another') ? { checks: [{ n: 1, result: 'unverified', evidence: '' }], defects: [] } : undefined);
+    await approve();
+    const { engine } = build();
+    await engine.startRun('p');
+    await drive(engine, reaches('ready'));
+    expect((await taskOf('a')).review).toMatchObject({ verdict: 'pass', checks: [{ result: 'unverified' }] });
+  }, 60_000);
+
+  it('keeps to the machine’s limit and the run’s own', async () => {
+    const agents = ['a', 'b', 'c'].map((k) => agent(k));
+    for (const a of agents) acts[a.goal] = () => {};
+    await approve({ agents, atOnce: 2 });
+    const statusOf = (id: string) => (id === 'lead' ? ('idle' as const) : ('working' as const));
+    const { engine } = build({ statusOf });
+    await engine.startRun('p');
+    for (let i = 0; i < 4; i++) await engine.tick().then(engine.settled);
+    expect(started).toHaveLength(2);
+    limit = 1;
+    const other = build({ statusOf }).engine;
+    live = [];
+    await other.tick();
+    await other.settled();
+    expect(started.length).toBeLessThanOrEqual(3);
+  }, 60_000);
+});
+
+describe('integrate', () => {
+  const defect = (over = {}) => ({ check: 'a', location: 'src/a/x:1', expected: 'good', actual: 'bad', owner: 'a', kind: 'other', ...over });
+  const triage = (d: unknown) => (p: string) => (p.startsWith('Checks failed') ? { defects: [d] } : undefined);
+
+  it('sends a failure to its owner and says so when it comes back', async () => {
+    acts.a = ({ dir, turn }) => {
+      commit(dir, 'src/a/x', turn < 3 ? `bad${turn}` : 'good');
+      return { status: 'done' };
+    };
+    let line = 1;
+    reply = (p) => triage(defect({ location: `src/a/x:${line++}` }))(p);
+    await approve({ agents: [agent('a'), agent('b')] });
+    const { engine } = build();
+    await engine.startRun('p');
+    const end = await drive(engine, reaches('ready'));
+    const repairs = told.filter((t) => t.text.includes('Problems were found'));
+    expect(repairs).toHaveLength(2);
+    expect(repairs[0].text).not.toContain('did not work');
+    expect(repairs[1].text).toContain('Your last fix for this did not work');
+    expect(turns).toMatchObject({ a: 3, b: 1 });
+    expect(end).toMatchObject({ round: 2, defects: [] });
+  }, 120_000);
+
+  it.each([
+    ['names an owner who is not in the plan', () => ({ defects: [defect({ owner: 'zz' })] }), /"zz", who is not in the plan/],
+    ['leaves the failed check out', () => ({ defects: [] }), /did not explain why the check "a" failed/],
+    ['cannot be read', () => 'All good!', /readable/],
+  ])('blocks when the triage %s, and tries again only when asked', async (_name, answer, note) => {
+    acts.a = writes('src/a/x', 'bad');
+    reply = (p) => (p.startsWith('Checks failed') ? answer() : undefined);
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    expect((await drive(engine, reaches('blocked'))).note).toMatch(note);
+    const before = asked.length;
+    for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
+    expect(asked.length).toBe(before);
+    await engine.resume(id);
+    await drive(engine, () => asked.length > before);
+  }, 60_000);
+
+  it('stops when the rounds are used up: one more round, or the user accepts the failure', async () => {
+    acts.a = ({ dir, turn }) => {
+      commit(dir, 'src/a/x', `bad${turn}`);
+      return { status: 'done' };
+    };
+    reply = triage(defect());
+    await approve({ repairRounds: 1 });
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    expect((await drive(engine, reaches('exhausted'))).note).toMatch(/After 1 repair rounds .*A works/);
+    expect(turns.a).toBe(2);
+    await engine.oneMoreRound(id);
+    await drive(engine, (r) => r.status === 'exhausted' && turns.a === 3);
+    await expect(engine.acceptFailure(id, ' ')).rejects.toThrow(/reason/);
+    await engine.acceptFailure(id, 'good enough');
+    const end = await drive(engine, reaches('ready'));
+    expect(end.accepted).toMatchObject([{ checkId: 'a', reason: 'good enough', commit: git(end.dir, 'rev-parse', 'HEAD') }]);
+    expect(end.results[0].ok).toBe(false);
+
+    // Only as it was on that commit.
+    commit(end.dir, 'src/a/y', 'later');
+    await drive(engine, reaches('exhausted'));
+  }, 120_000);
+
+  it('asks the user about a check the reviewer could not confirm', async () => {
+    reply = (p) => (p.startsWith('Judge') ? { checks: [{ n: 1, result: 'unverified', evidence: 'needs a browser' }], defects: [] } : undefined);
+    await approve({ checks: [{ id: 'look', name: 'Looks right', proves: 'layout' }] });
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    const asks = await drive(engine, reaches('user'));
+    expect(asks.questions[0]).toMatchObject({ text: expect.stringContaining('needs a browser'), options: ['Yes', 'No'] });
+    await engine.answer(id, asks.questions[0].id, 'Yes');
+    expect((await drive(engine, reaches('ready'))).results).toMatchObject([{ checkId: 'look', ok: true, by: 'user' }]);
+  }, 60_000);
+
+  it('a check that leaves a file behind blocks the run with its name', async () => {
+    commit(repo, 'messy.js', "require('fs').writeFileSync('left.txt', 'x'); process.exit(1)");
+    reply = triage(defect());
+    acts.a = ({ dir, turn }) => {
+      commit(dir, 'src/a/x', `v${turn}`);
+      return { status: 'done' };
+    };
+    await approve({ checks: [{ id: 'a', name: 'A', proves: 'a', command: 'node messy.js' }] });
+    const { engine } = build();
+    await engine.startRun('p');
+    expect((await drive(engine, reaches('blocked'))).note).toMatch(/not committed: left\.txt/);
+  }, 60_000);
+});
+
+describe('the review stage', () => {
+  const finding = (kind = 'other') => ({ check: 'security', location: 'src/a/x:1', expected: 'safe', actual: 'unsafe', owner: 'a', kind });
+  const always = (kind?: string) => (p: string) =>
+    /^Review the combined|^Problems were found in this git/.test(p) ? { defects: [finding(kind)] } : undefined;
+
+  it('sends findings to their owner and then reads only the fixes', async () => {
+    acts.a = ({ dir, turn }) => {
+      commit(dir, 'src/a/x', 'good');
+      commit(dir, 'src/a/fix', String(turn));
+      return { status: 'done' };
+    };
+    reply = (p) => (p.startsWith('Review the combined') ? { defects: [finding()] } : p.startsWith('Problems were found in this git') ? { defects: [] } : undefined);
+    await approve({ reviewers: ['security', 'correctness'] });
+    const { engine } = build();
+    await engine.startRun('p');
+    const end = await drive(engine, reaches('ready'));
+    expect(asked.filter((a) => a.prompt.startsWith('Review the combined'))).toHaveLength(2);
+    expect(asked.filter((a) => a.prompt.includes('Look only at the repairs'))).toHaveLength(1);
+    expect(turns.a).toBe(2);
+    expect(end.results[0].commit).toBe(git(end.dir, 'rev-parse', 'HEAD')); // the checks ran again
+  }, 120_000);
+
+  async function leftover(kind?: string) {
+    acts.a = ({ dir, turn }) => {
+      commit(dir, 'src/a/x', 'good');
+      commit(dir, 'src/a/fix', String(turn));
+      return { status: 'done' };
+    };
+    reply = always(kind);
+    lead = (r) => (r.stage === 'review' ? null : {});
+    await approve({ reviewers: ['security'] });
+    const built = build();
+    await built.engine.startRun('p');
+    const waits = await drive(built.engine, reaches('lead', 'review'));
+    expect(turns.a).toBe(3); // two rounds
+    return { ...built, waits };
+  }
+  const decision = (over: Partial<StageDecision> = {}): StageDecision => ({ proceed: true, answers: [], accept: [], forUser: [], instructions: '', ...over });
+
+  it('the lead must cover every leftover finding, and may accept an ordinary one', async () => {
+    const { engine, waits } = await leftover();
+    const [d] = waits.defects;
+    await expect(engine.decide('p', decision())).rejects.toThrow(new RegExp(`still open: ${d.id}`));
+    await expect(engine.decide('p', decision({ accept: [{ defectId: 'nope', reason: 'x' }] }))).rejects.toThrow(/no open finding/);
+    expect((await run()).status).toBe('lead');
+    await engine.decide('p', decision({ accept: [{ defectId: d.id, reason: 'internal only' }] }));
+    const end = await drive(engine, reaches('ready'));
+    expect(end.defects).toMatchObject([{ accepted: { by: 'lead', reason: 'internal only' } }]);
+    await expect(engine.decide('p', decision())).rejects.toThrow(/does not wait/);
+  }, 120_000);
+
+  it('the lead cannot accept a security finding; only the user can', async () => {
+    const { engine, waits } = await leftover('security');
+    await expect(engine.decide('p', decision({ accept: [{ defectId: waits.defects[0].id, reason: 'x' }] }))).rejects.toThrow(/Only the user/);
+    await expect(engine.decide('p', decision({ proceed: false }))).rejects.toThrow(/instructions/);
+    await engine.decide('p', decision({ proceed: false, instructions: 'not safe' }));
+    await drive(engine, reaches('exhausted'));
+    lead = () => ({});
+    await engine.acceptFailure(waits.id, 'known');
+    expect((await drive(engine, reaches('ready'))).defects).toMatchObject([{ accepted: { by: 'user' } }]);
+  }, 120_000);
+});
+
+describe('what stops a run', () => {
+  it('an edited contract holds everything until it is approved again, and then every check runs again', async () => {
+    const { engine } = build();
+    await approve({ agents: [agent('a'), agent('b', { after: ['a'] })] });
+    lead = null;
+    await engine.startRun('p');
+    await engine.settled();
+    const file = (await getPlan('p'))!.file;
+    writeFileSync(file, 'Goal: something else');
+    for (let i = 0; i < 5; i++) await engine.tick().then(engine.settled);
+    expect(merges()).toEqual([]);
+    expect(started).toEqual(['a']);
+    lead = () => ({});
+    await approve({ agents: [agent('a'), agent('b', { after: ['a'] })] }, 'Goal: y');
+    await engine.startRun('p');
+    await drive(engine, reaches('ready'));
+    expect(started).toEqual(['a', 'b']);
+
+    await approve({ agents: [agent('a'), agent('b', { after: ['a'] }), agent('c')] }, 'Goal: z');
+    acts.c = writes('src/c/x');
+    await engine.startRun('p');
+    const again = await run();
+    expect(again).toMatchObject({ stage: 'build', results: [] });
+    await drive(engine, reaches('ready'));
+    expect(started).toEqual(['a', 'b', 'c']);
+  }, 120_000);
+
+  it('pause holds reviews and merges, resume goes on, stop ends it and keeps everything', async () => {
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await engine.pause(id);
+    await engine.settled();
+    for (let i = 0; i < 5; i++) await engine.tick().then(engine.settled);
+    expect(merges()).toEqual([]);
+    await engine.resume(id);
+    await drive(engine, () => merges().length === 1);
+    await engine.stop(id);
+    for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
+    expect(await activeRun('p')).toBeNull();
+    expect(live).toHaveLength(1);
+    expect(existsSync((await run()).dir)).toBe(true);
+    await expect(engine.resume(id)).rejects.toThrow(/ended/);
+  }, 60_000);
+
+  it('a review that finishes after a pause changes nothing', async () => {
+    await approve();
+    let release: (() => void) | undefined;
+    const { engine } = build({
+      ask: async () => {
+        await new Promise<void>((r) => (release = r));
+        return { provider: 'claude', text: JSON.stringify({ checks: [], defects: [] }) };
+      },
+    });
+    const { id } = await engine.startRun('p');
+    await vi.waitFor(async () => {
+      await engine.tick();
+      expect(release).toBeDefined();
+    }, { timeout: 10_000 });
+    await engine.pause(id);
+    release!();
+    await engine.settled();
+    expect(await run()).toMatchObject({ status: 'paused', agents: { a: { phase: 'review' } } });
+  }, 60_000);
+
+  it('a deleted task and a missing lead are shown, not guessed around', async () => {
+    acts.a = () => {};
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await engine.settled();
+    await removeTask((await taskOf('a')).id);
+    expect((await drive(engine, reaches('blocked'))).note).toMatch(/deleted/);
+    acts.a = writes('src/a/x');
+    lead = null;
+    await engine.resume(id);
+    expect((await drive(engine, (r) => r.status === 'lead' && !!r.note)).note).toMatch(/lead agent is closed/);
+    lead = () => ({});
+    await drive(engine, reaches('ready'));
+  }, 60_000);
+
+  it('only the approved plan can start, and once', async () => {
+    const { engine, starter } = build();
+    await proposePlan('p', repo, { contract: 'x', branch: 'feature/x', spec: spec() }, { checkModel: async () => {} });
+    await expect(engine.startRun('p')).rejects.toThrow(/Approve/);
+    await approve({ agents: [agent('a'), agent('b', { after: ['a'] })] });
+    const [one, two] = await Promise.all([engine.startRun('p'), engine.startRun('p')]);
+    expect(one.id).toBe(two.id);
+    expect(await listTasks()).toHaveLength(2);
+    await expect(starter.start((await taskOf('b')).id)).rejects.toThrow(/run starts this agent itself/);
+    await engine.settled();
+  }, 60_000);
+});
+
+describe('a task outside the run', () => {
+  it('cannot merge into the run’s branch by itself or by hand, until the run ends', async () => {
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await engine.settled();
+    const dir = join(root, 'other');
+    git(repo, 'worktree', 'add', '-q', '-b', 'agent/other', dir, 'feature/x');
+    commit(dir, 'other.txt', 'x');
+    const task = await addTask({ projectId: 'p', goal: 'other', checks: [{ text: 'ok', done: false }], provider: 'claude' });
+    await updateTask(task.id, { state: 'started', dir, branch: 'agent/other', base: 'feature/x', promptSent: true });
+    live.push({ ptyId: 'o', cwd: dir });
+    const reviewer = createReviewer({
+      listLivePtys: async () => live, statusOf: () => 'idle', onChanged: () => {}, write: async () => {}, activeRun, pollMs: 1,
+      ask: async () => ({ provider: 'codex', text: JSON.stringify({ checks: [{ n: 1, result: 'met', evidence: '' }], defects: [] }) }),
+    });
+    const get = async () => (await listTasks()).find((t) => t.id === task.id)!;
+    await reviewer.start(await get());
+    await vi.waitFor(async () => expect((await get()).reviewNote).toMatch(/Not merged: a run is using feature\/x/), { timeout: 10_000 });
+    await expect(reviewer.merge(await get())).rejects.toThrow(/after the run ends/);
+    await expect(reviewer.start(await taskOf('a'))).rejects.toThrow(/part of the run/);
+    await engine.stop(id);
+    await reviewer.merge(await get());
+    expect(await get()).toMatchObject({ state: 'done', merged: true });
+  }, 60_000);
+
+  it('an agent the lead added joins the run once the user started it', async () => {
+    acts.extra = writes('src/extra/x');
+    await approve();
+    const { engine, starter } = build();
+    const { id } = await engine.startRun('p');
+    const extra = await addTask({
+      projectId: 'p', goal: 'extra', checks: [], provider: 'claude', model: 'b', runId: id, role: 'builder', fromLead: true, owns: ['src/extra'],
+    } as Omit<Task, 'id' | 'state' | 'createdAt'>);
+    await drive(engine, reaches('ready')); // it waits for the user, and holds nothing up
+    await starter.start(extra.id);
+    await drive(engine, (r) => r.status === 'ready' && r.agents[extra.id]?.phase === 'merged');
+    expect(git(repo, 'show', 'feature/x:src/extra/x')).toBe('good');
+  }, 60_000);
+});
+
+describe('a server restart', () => {
+  it('after every saved step goes on, with one agent and one merge for each task', async () => {
+    await approve(full());
+    const first = build().engine;
+    await first.startRun('p');
+    await first.settled();
+    const stages = new Set<string>();
+    for (let i = 0; i < 80 && (await run()).status !== 'ready'; i++) {
+      const now = await run();
+      stages.add(now.stage);
+      const { engine } = build(); // nothing in memory is left
+      if (now.status === 'approve-commands' && now.commandsOffered) await approveNow(engine);
+      await engine.tick();
+      await engine.settled();
+      await Promise.all(pending);
+    }
+    expect((await run()).status).toBe('ready');
+    expect([...stages]).toEqual(expect.arrayContaining(['harness', 'foundation', 'build', 'integrate', 'review']));
+    expect(started).toEqual(['h', 'f', 'a', 'b']);
+    expect(merges()).toHaveLength(4);
+  }, 120_000);
+
+  it('between opening an agent and saving that opens no second one, and makes sure it has its goal', async () => {
+    acts.a = ({ dir, turn }) => (turn === 1 ? undefined : writes('src/a/x')({ dir, turn, text: '' }));
+    await approve();
+    const first = build({ statusOf: () => 'working' }).engine;
+    await first.startRun('p');
+    await first.settled();
+    const now = await run();
+    await saveRun({ ...now, agents: { a: { phase: 'todo', attempts: 0 } } });
+    await updateTask(now.taskIds.a, { state: 'todo', promptSent: undefined });
+    await drive(build().engine, reaches('ready'));
+    expect(started).toEqual(['a']);
+    expect(told[0].text).toMatch(/seshmux restarted[^]*report\.json/);
+  }, 60_000);
+
+  it('between a merge and saving it does not merge again', async () => {
+    await approve();
+    const first = build().engine;
+    await first.startRun('p');
+    const now = await drive(first, (r) => r.agents.a.phase === 'merged');
+    await saveRun({ ...now, stage: 'build', status: 'running', results: [], agents: { a: { ...now.agents.a, phase: 'merging' } } });
+    await updateTask(now.taskIds.a, { state: 'started', merged: undefined });
+    await drive(build().engine, reaches('ready'));
+    expect(merges()).toHaveLength(1);
+    expect(await taskOf('a')).toMatchObject({ state: 'done', merged: true });
+  }, 60_000);
+
+  it('that loses the save after a step does not start an agent or merge twice', async () => {
+    await approve(full());
+    const first = build().engine;
+    await first.startRun('p');
+    await first.settled();
+    const file = join(process.env.SESHMUX_CONFIG_DIR!, 'runs.json');
+    for (let i = 0; i < 80 && (await run()).status !== 'ready'; i++) {
+      const now = await run();
+      const saved = readFileSync(file, 'utf8');
+      for (const lost of [true, false]) {
+        const { engine } = build();
+        if (now.status === 'approve-commands' && now.commandsOffered) await approveNow(engine);
+        await engine.tick();
+        await engine.settled();
+        await Promise.all(pending);
+        if (lost) writeFileSync(file, saved); // what it did is done, but nobody wrote that down
+      }
+    }
+    expect((await run()).status).toBe('ready');
+    expect(started).toEqual(['h', 'f', 'a', 'b']);
+    expect(merges().length).toBe(new Set(merges()).size);
+    expect(merges()).toHaveLength(4);
+  }, 180_000);
+});

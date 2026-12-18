@@ -29,7 +29,7 @@ export interface ReviewDeps {
   statusOf: (ptyId: string) => NIStatus | undefined;
   onChanged: () => void;
   onMerged?: () => void;
-  activeRun?: (projectId: string) => Promise<{ id: string } | null>;
+  activeRun?: (projectId: string) => Promise<{ id: string; branch?: string } | null>;
   // Injectable for tests.
   head?: (dir: string) => Promise<{ commit: string; dirty: boolean }>;
   base?: (dir: string, branch?: string) => Promise<string>;
@@ -47,7 +47,8 @@ export async function readHead(dir: string): Promise<{ commit: string; dirty: bo
   return { commit: commit.trim(), dirty: status.trim().length > 0 };
 }
 
-async function defaultBase(dir: string, branch?: string): Promise<string> {
+/** The commit this work started from. */
+export async function defaultBase(dir: string, branch?: string): Promise<string> {
   const base = await resolveMergeBase(dir, branch ?? (await defaultBranch(dir)));
   // Its fallback. Compared with itself, any work would look like no work.
   if (base === 'HEAD') throw new Error(`Could not compare this work with ${branch ?? 'the default branch'}`);
@@ -55,7 +56,7 @@ async function defaultBase(dir: string, branch?: string): Promise<string> {
 }
 
 // --no-renames: moving a file out of someone else's folder must show both paths.
-const defaultChanged = async (dir: string, base: string, commit: string) =>
+export const defaultChanged = async (dir: string, base: string, commit: string) =>
   (await git(dir, ['diff', '--name-only', '--no-renames', '-z', base, commit])).split('\0').filter(Boolean);
 
 /**
@@ -125,22 +126,26 @@ const Reply = z.object({
   defects: z.array(z.string()),
 });
 
-/** Reads the reviewer's closing JSON. Throws rather than let an unreadable reply look like a pass. */
-export function parseReview(
-  text: string,
-  task: Pick<Task, 'checks'>,
-): Pick<TaskReview, 'verdict' | 'checks' | 'defects'> {
-  let reply: z.infer<typeof Reply> | undefined;
+/** The JSON a reviewer ends its reply with. Throws rather than let an unreadable reply look like a pass. */
+export function closingJson<T extends z.ZodTypeAny>(text: string, schema: T): z.output<T> {
   // From the last candidate back: the reply may quote other JSON before its own.
   const end = text.lastIndexOf('}') + 1;
-  for (let at = text.lastIndexOf('{', end); at >= 0 && !reply; at = at > 0 ? text.lastIndexOf('{', at - 1) : -1) {
+  for (let at = text.lastIndexOf('{', end); at >= 0; at = at > 0 ? text.lastIndexOf('{', at - 1) : -1) {
     try {
-      reply = Reply.safeParse(JSON.parse(text.slice(at, end))).data;
+      const found = schema.safeParse(JSON.parse(text.slice(at, end)));
+      if (found.success) return found.data;
     } catch {
       /* not the start of the object yet */
     }
   }
-  if (!reply) throw new Error('The reviewer did not give a readable result');
+  throw new Error('The reviewer did not give a readable result');
+}
+
+export function parseReview(
+  text: string,
+  task: Pick<Task, 'checks'>,
+): Pick<TaskReview, 'verdict' | 'checks' | 'defects'> {
+  const reply = closingJson(text, Reply);
   const short = (s: string) => clean(s).slice(0, 1000);
   const checks = task.checks.map((check, i) => {
     const found = reply.checks.find((c) => c.n === i + 1);
@@ -153,6 +158,25 @@ export function parseReview(
   const defects = reply.defects.map(short).filter(Boolean).slice(0, 20);
   const failed = defects.length > 0 || checks.some((c) => c.result === 'not met');
   return { verdict: failed ? 'defects' : 'pass', checks, defects };
+}
+
+/** One review of one commit. Git, not the reviewer, answers which files the work changed. */
+export async function reviewWork(
+  task: Task,
+  work: { from: string; commit: string; attempt: number; contract: string; frozen?: string[] },
+  d: { ask: NonNullable<ReviewDeps['ask']>; changed: NonNullable<ReviewDeps['changed']> },
+): Promise<TaskReview> {
+  const { from, commit, attempt, contract, frozen = [] } = work;
+  const { provider, text } = await d.ask(task, reviewPrompt(task, from, commit, contract));
+  const review: TaskReview = { commit, provider, at: Date.now(), attempt, ...parseReview(text, task) };
+  if (task.owns?.length || frozen.length) {
+    const outside = (await d.changed(task.dir!, from, commit)).filter(
+      (f) => (task.owns?.length && !store.isOwned(f, task.owns)) || store.isOwned(f, frozen),
+    );
+    for (const f of outside.slice(0, 20)) review.defects.push(`${f} - changed, but this task may not change it`);
+    if (outside.length) review.verdict = 'defects';
+  }
+  return review;
 }
 
 export function fixPrompt(review: TaskReview): string {
@@ -218,6 +242,16 @@ export function createReviewer(deps: ReviewDeps) {
     await tell(deps.write, ptyId, text);
   }
 
+  /** A run reviews and merges its own agents, and nothing else may reach its shared branch. */
+  async function refuseInRun(task: Task, reviewing = false): Promise<void> {
+    const run = await deps.activeRun?.(task.projectId);
+    if (!run) return;
+    if (task.runId === run.id) throw new Error('This agent is part of the run, which reviews and merges its work itself');
+    if (!reviewing && task.base && task.base === run.branch) {
+      throw new Error(`Not merged: a run is using ${task.base}, and this task is not part of it. Merge it after the run ends.`);
+    }
+  }
+
   async function loop(id: string, first: string): Promise<void> {
     let commit = first;
     for (let attempt = 1; ; attempt++) {
@@ -228,14 +262,7 @@ export function createReviewer(deps: ReviewDeps) {
       // While a run is active, the approved contract is the run's, not this task's.
       const alone = task.standalone || (!task.runId && !!(await deps.activeRun?.(task.projectId)));
       const contract = alone ? '' : await approvedContract(task.projectId);
-      const { provider, text } = await ask(task, reviewPrompt(task, from, commit, contract));
-      const review: TaskReview = { commit, provider, at: Date.now(), attempt, ...parseReview(text, task) };
-      if (task.owns?.length) {
-        // Git answers this one, not the reviewer.
-        const outside = (await changed(task.dir!, from, commit)).filter((f) => !store.isOwned(f, task.owns!));
-        for (const f of outside.slice(0, 20)) review.defects.push(`${f} - changed, but this task may not change it`);
-        if (outside.length) review.verdict = 'defects';
-      }
+      const review = await reviewWork(task, { from, commit, attempt, contract }, { ask, changed });
       await store.updateTask(id, { review });
       let problem = fixPrompt(review);
       if (review.verdict === 'pass') {
@@ -246,6 +273,7 @@ export function createReviewer(deps: ReviewDeps) {
             `Not merged: the reviewer could not confirm ${open} check${open === 1 ? '' : 's'}. Confirm yourself, then press Merge.`,
           );
         }
+        await refuseInRun(task);
         const conflicts = await merge(id, commit);
         if (!conflicts.length) {
           deps.onMerged?.();
@@ -270,6 +298,7 @@ export function createReviewer(deps: ReviewDeps) {
     async merge(task: Task): Promise<void> {
       if (running.has(task.id)) throw new Error('This task is being reviewed');
       if (!task.dir || !task.base || task.state !== 'started') throw new Error('This task has nothing to merge');
+      await refuseInRun(task);
       running.set(task.id, 'reviewing');
       try {
         if (task.review?.verdict !== 'pass' || (await ready(task)) !== task.review.commit) {
@@ -291,6 +320,7 @@ export function createReviewer(deps: ReviewDeps) {
     async start(task: Task): Promise<void> {
       if (running.has(task.id)) throw new Error('This task is already being reviewed');
       if (!task.dir || task.state !== 'started') throw new Error('There is no work to review yet');
+      await refuseInRun(task, true);
       running.set(task.id, 'reviewing');
       try {
         const ptyId = await ptyOf(task.dir);

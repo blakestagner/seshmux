@@ -1,0 +1,522 @@
+// Carries out an approved plan in stages:
+//   harness -> foundation -> build -> integrate -> review -> ready
+// The only writer of run state. The gates are here, in run-agents.ts and in run-stages.ts, so no agent can talk
+// its way past one.
+//
+// A tick reads each run, moves it at most one step, and saves it. Ticks and the user's actions
+// take turns, so they never overwrite each other. Anything slow (starting an agent, a review, the check
+// commands) is a job outside that turn. A job's result is applied to the run as it is by then,
+// or dropped when the run was paused or its plan changed meanwhile. Jobs live in memory only:
+// after a restart the saved state asks for the same job again, so each one must be safe to repeat.
+
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { pickNext } from './agent-slots';
+import type { NIStatus } from './needs-input';
+import { getPlan, mergeTask, type Plan } from './plans';
+import type { ProviderId } from './providers/types';
+import { defaultAsk } from './review';
+import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
+import { ApprovalChanged, commandsHash, runChecks } from './run-checks';
+import { addLessons, answerPrompt, leadPrompt, nameOf, writeDecisions } from './run-prompts';
+import { specProblem, type RunModel, type RunSpec } from './run-spec';
+import * as stages from './run-stages';
+import { activeRun, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
+import { agentPtys, clean, tell, type ListLivePtys, type WritePty } from './task-agents';
+import * as store from './tasks';
+import type { Task } from './tasks';
+import { git } from './workspaces';
+
+export interface RunEngineDeps {
+  resolveRepo: (projectId: string) => Promise<string | null>;
+  listLivePtys: ListLivePtys;
+  write: WritePty;
+  statusOf: (ptyId: string) => NIStatus | undefined;
+  startTask: (taskId: string) => Promise<unknown>;
+  leadPty: (projectId: string) => Promise<{ ptyId: string; token: string } | null>;
+  agentLimit: () => Promise<number>;
+  onChanged: () => void;
+  onMerged?: () => void;
+  // Injectable for tests.
+  ask?: (dir: string, prompt: string, model: RunModel) => Promise<{ provider: ProviderId; text: string }>;
+  quietMs?: number; // how long an agent must be idle before it counts as stopped
+  graceMs?: number; // how long a closed terminal may take to come back, as after a restart
+  checkTimeoutMs?: number;
+}
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+const planKeyOf = (plan: Plan) => sha(JSON.stringify([plan.contract, plan.branch, plan.spec]));
+/** Agents go on with their work in these, whatever the run itself waits for. */
+const AGENTS_GO_ON = new Set<Run['status']>(['running', 'lead', 'user', 'blocked', 'approve-commands', 'ready']);
+
+export function createRunEngine(deps: RunEngineDeps) {
+  const quietMs = deps.quietMs ?? 15_000;
+  const graceMs = deps.graceMs ?? 60_000;
+  const ask =
+    deps.ask ?? ((dir: string, prompt: string, model: RunModel) => defaultAsk({ dir, provider: model.provider } as Task, prompt, model));
+
+  const jobs = new Map<string, { run: string; projectId: string; slot: boolean; task?: string; done: Promise<void> }>();
+  const firstWanted = new Map<string, number>(); // job id -> since when it waits for a place
+
+  const agents = createAgentSteps({ ...deps, ask, quietMs, graceMs, hasJob: (id) => jobs.has(id) });
+
+  let turn: Promise<unknown> = Promise.resolve();
+  function inTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const result = turn.then(fn);
+    turn = result.catch(() => {});
+    return result;
+  }
+
+  async function save(run: Run, before?: string): Promise<void> {
+    if (JSON.stringify(run) === before) return;
+    await saveRun(run);
+    deps.onChanged();
+  }
+
+  /** The plan, only while the user's approval covers exactly what is there now. */
+  async function approvedPlan(run: Run): Promise<(Plan & { spec: RunSpec; dir: string; branch: string }) | null> {
+    const plan = await getPlan(run.projectId);
+    if (!plan?.approved || !plan.spec || !plan.dir || plan.branch !== run.branch) return null;
+    return plan as Plan & { spec: RunSpec; dir: string; branch: string };
+  }
+
+  // ---- jobs
+
+  function launch(want: Want, slot: boolean, task?: string): void {
+    const { id, run, job, fails, always } = want;
+    const apply = async (change: Apply) =>
+      inTurn(async () => {
+        try {
+          const now = (await listRuns()).find((r) => r.id === run.id);
+          if (!now) return;
+          const before = JSON.stringify(now);
+          const plan = await approvedPlan(now);
+          const current = AGENTS_GO_ON.has(now.status) && plan && planKeyOf(plan) === run.planKey;
+          if (!always && !current) return;
+          await change(now);
+          await save(now, before);
+        } finally {
+          jobs.delete(id); // in the same turn as the save, or the next tick would ask for it again
+        }
+      });
+    const done = (async () => {
+      let change: Apply;
+      try {
+        change = await job();
+      } catch (e) {
+        change = (now) => (fails ?? block)(now, errorText(e));
+      }
+      await apply(change);
+    })().catch((e) => {
+      jobs.delete(id);
+      console.error('[seshmux] a run could not save a step:', e);
+    });
+    jobs.set(id, { run: run.id, projectId: run.projectId, slot, task, done });
+    void done.then(() => tick());
+  }
+
+  function block(run: Run, note: string): void {
+    run.status = 'blocked';
+    run.note = note;
+  }
+
+  /** Starts what fits: the machine's limit for everyone, and each run's own. */
+  async function dispatch(wants: Want[], tasks: Task[], ptys: Map<string, string>): Promise<void> {
+    for (const id of firstWanted.keys()) if (!wants.some((w) => w.id === id)) firstWanted.delete(id);
+    if (!wants.length) return;
+    const limit = await deps.agentLimit();
+    const busy: { projectId: string; run?: string }[] = [...jobs.values()]
+      .filter((j) => j.slot)
+      .map((j) => ({ projectId: j.projectId, run: j.run }));
+    const starting = new Set([...jobs.values()].map((j) => j.task));
+    for (const t of tasks) {
+      if (t.dir && !starting.has(t.id) && agents.isWorking(t, ptys.get(t.dir))) busy.push({ projectId: t.projectId, run: t.runId });
+    }
+    for (let left = wants; left.length; ) {
+      left = left.filter((w) => busy.filter((b) => b.run === w.run.id).length < w.run.spec.atOnce);
+      const [next] = pickNext(
+        left.map((w) => {
+          if (!firstWanted.has(w.id)) firstWanted.set(w.id, Date.now());
+          return { projectId: w.run.projectId, taskId: w.id, since: firstWanted.get(w.id)! };
+        }),
+        busy,
+        limit,
+      );
+      const want = left.find((w) => w.id === next);
+      if (!want) return;
+      left = left.filter((w) => w !== want);
+      busy.push({ projectId: want.run.projectId, run: want.run.id });
+      firstWanted.delete(want.id);
+      launch(want, true, want.id.startsWith('agent:') ? want.id.slice(6) : undefined);
+    }
+  }
+
+  // ---- the plan
+
+  async function makeTasks(run: Run): Promise<void> {
+    const tasks = await store.listTasks();
+    for (const a of run.spec.agents) {
+      const id = run.taskIds[a.key];
+      const saved = tasks.find((t) => t.id === id);
+      const { provider, model } = run.spec.models[a.role]!;
+      const fields = {
+        goal: a.goal,
+        checks: a.checks.map((text) => ({ text, done: false })),
+        provider,
+        model,
+        name: a.name,
+        role: a.role,
+        owns: a.owns,
+        after: a.after.map((k) => run.taskIds[k]),
+      };
+      if (!saved) {
+        await store.addTask({ id, projectId: run.projectId, runId: run.id, fromLead: true, ...fields });
+        run.agents[a.key] = newAgent();
+      } else if (saved.state === 'todo') await store.updateTask(id, fields);
+    }
+    run.tasksMade = true;
+  }
+
+  /** Makes the run follow the plan as it is approved now. Every check has to pass again. */
+  async function followPlan(run: Run, plan: Plan & { spec: RunSpec }): Promise<void> {
+    const { spec } = plan;
+    const tasks = await store.listTasks();
+    for (const key of Object.keys(run.taskIds)) {
+      const planned = run.spec.agents.some((a) => a.key === key);
+      const todo = run.agents[key]?.phase === 'todo' && tasks.find((t) => t.id === run.taskIds[key])?.state !== 'started';
+      if (!planned || !todo || spec.agents.some((a) => a.key === key)) continue;
+      await store.removeTask(run.taskIds[key]);
+      delete run.taskIds[key];
+      delete run.agents[key];
+    }
+    for (const a of spec.agents) {
+      run.taskIds[a.key] ??= randomUUID();
+      run.agents[a.key] ??= newAgent();
+    }
+    const old = run.commands;
+    run.spec = spec;
+    const harness = spec.agents.some((a) => a.role === 'harness');
+    // A harness's own commands stay. Their approval covers names and setup too, so a change asks again.
+    run.commands = spec.checks.map((c) => {
+      const was = harness && old.find((x) => x.id === c.id && x.command);
+      return was ? { ...c, command: was.command, expect: was.expect } : c;
+    });
+    if (!harness) run.commandsApproved = await commandsHash(run.dir, spec, run.commands, []);
+    Object.assign(run, { results: [], accepted: [], reviewedBy: {}, reviewed: undefined, tasksMade: false, decided: undefined });
+    run.defects = run.defects.filter((d) => d.accepted);
+    const first = Math.min(
+      STAGES.indexOf('integrate'),
+      ...spec.agents.filter((a) => run.agents[a.key].phase === 'todo').map((a) => ORDER.indexOf(a.role)),
+    );
+    if (STAGES.indexOf(run.stage) > first) run.stage = STAGES[first];
+    if (run.status !== 'user' && run.status !== 'approve-commands') run.status = 'running';
+    run.asking = [];
+    run.note = undefined;
+    run.planKey = planKeyOf(plan);
+  }
+
+  // ---- one step of one run
+
+  async function stepRun(run: Run, tasks: Task[], ptys: Map<string, string>): Promise<Want[]> {
+    if (!existsSync(run.dir)) {
+      run.status = 'stopped';
+      run.note = `The shared branch ${run.branch} was finished`;
+      return [];
+    }
+    const plan = await approvedPlan(run);
+    if (!plan || run.status === 'paused') return [];
+    if (run.planKey !== planKeyOf(plan)) {
+      await followPlan(run, plan);
+      return [];
+    }
+    if (!run.tasksMade) {
+      await makeTasks(run);
+      return [];
+    }
+    if (!AGENTS_GO_ON.has(run.status)) return [];
+
+    const wants = await agents.stepAgents(run, tasks, ptys, plan.contract);
+    const states = Object.entries(run.agents);
+    const working = states.some(([key]) => agents.isOpen(run, key)) || [...jobs.values()].some((j) => j.run === run.id);
+    if (run.status === 'ready') {
+      if (working) Object.assign(run, { status: 'running', stage: 'build' });
+      else if (!stages.isProven(run, await stages.headOf(run))) Object.assign(run, { status: 'running', stage: 'integrate' });
+      return wants;
+    }
+    if (run.status === 'lead') await tellLead(run);
+    if (run.status === 'approve-commands') run.commandsOffered = await approvalHash(run);
+    if (run.status !== 'running') return wants;
+
+    if (run.questions.length) {
+      run.status = 'user';
+      return wants;
+    }
+    if (run.decided) {
+      stages.carryOut(run, run.asking.filter((k) => run.agents[k]?.phase === 'blocked'), answerPrompt);
+      return wants;
+    }
+    const stopped = states.filter(([, a]) => a.stuck);
+    if (stopped.length) {
+      block(run, stopped.map(([key, a]) => `${nameOf(run, key)}: ${a.stuck}`).join('\n'));
+      return wants;
+    }
+    const blocked = states.filter(([, a]) => a.phase === 'blocked');
+    for (const [key, a] of blocked.filter(([, x]) => x.retried)) {
+      const text = a.report!.questions.join('\n') || a.report!.summary;
+      run.questions.push({ id: randomUUID(), text: `${nameOf(run, key)} is still blocked: ${text}`, options: [], recommendation: '', agent: key });
+    }
+    if (blocked.length) {
+      if (run.questions.length) run.status = 'user';
+      else stages.askLead(run, blocked.map(([key]) => key));
+      return wants;
+    }
+    if (working) return wants;
+
+    await stages.step(run, {
+      headless: (id, job) =>
+        wants.push({
+          id: `${run.id}:${id}`,
+          run,
+          job: () => job(async (prompt) => (await ask(run.dir, prompt, run.spec.models.reviewer)).text),
+        }),
+      checks: () => launch({ id: `${run.id}:checks`, run, job: () => checksJob(run), fails: block }, false),
+    }, plan.contract);
+    return wants;
+  }
+
+  const harnessOwns = (run: Run) => run.spec.agents.filter((a) => a.role === 'harness').flatMap((a) => a.owns);
+  const approvalHash = (run: Run) => commandsHash(run.dir, run.spec, run.commands, harnessOwns(run));
+
+  async function checksJob(run: Run): Promise<Apply> {
+    try {
+      const { results, setupError } = await runChecks(run.dir, {
+        setup: run.spec.setup,
+        commands: run.commands.filter((c) => c.command),
+        approved: run.commandsApproved ?? '',
+        hash: () => approvalHash(run),
+        timeoutMs: deps.checkTimeoutMs,
+      });
+      if (setupError !== undefined) return (now) => block(now, `The setup command failed: ${setupError.slice(-1000)}`);
+      const ids = new Set(results.map((r) => r.checkId));
+      return (now) => void (now.results = [...now.results.filter((r) => !ids.has(r.checkId)), ...results]);
+    } catch (e) {
+      if (!(e instanceof ApprovalChanged)) throw e;
+      return (now) => void Object.assign(now, { status: 'approve-commands', commandsApproved: undefined, note: errorText(e) });
+    }
+  }
+
+  const LEAD_GONE = 'The lead agent is closed. Reopen it, so that it can decide how the run goes on.';
+  const LEAD_SILENT = 'The lead agent was asked twice and has not decided. Open its terminal.';
+
+  const leadIdleSince = new Map<string, number>(); // by its token
+  const leadIdle = (token: string): number => {
+    if (!leadIdleSince.has(token)) leadIdleSince.set(token, Date.now());
+    return leadIdleSince.get(token)!;
+  };
+
+  async function tellLead(run: Run): Promise<void> {
+    const lead = await deps.leadPty(run.projectId);
+    if (!lead) {
+      run.note = LEAD_GONE;
+      return;
+    }
+    if (run.note === LEAD_GONE) run.note = undefined;
+    if (run.leadTold?.token !== lead.token) run.leadTold = { token: lead.token, times: 0 }; // another lead knows nothing yet
+    if (deps.statusOf(lead.ptyId) !== 'idle') {
+      leadIdleSince.delete(lead.token);
+      return;
+    }
+    const { times } = run.leadTold;
+    if (times && Date.now() - leadIdle(lead.token) < 8 * quietMs) return;
+    if (times >= 2) {
+      run.note = LEAD_SILENT;
+      return;
+    }
+    const text = leadPrompt(run, stages.findings(run));
+    run.leadTold.times += 1;
+    await saveRun(run); // before typing, so that a restart can't ask it again and again
+    await tell(deps.write, lead.ptyId, text);
+    leadIdleSince.delete(lead.token);
+  }
+
+  // ---- ticks
+
+  let ticking: Promise<void> | null = null;
+  let again = false;
+
+  async function pass(): Promise<void> {
+    const runs = (await listRuns()).filter((r) => r.status !== 'stopped');
+    if (!runs.length) return;
+    const ptys = await agentPtys(deps.listLivePtys);
+    const wants: Want[] = [];
+    for (const run of runs) {
+      const before = JSON.stringify(run);
+      try {
+        wants.push(...(await stepRun(run, await store.listTasks(), ptys)));
+      } catch (e) {
+        console.error('[seshmux] a run stopped at an error:', e);
+        if (run.status !== 'paused') block(run, errorText(e));
+      }
+      await save(run, before);
+    }
+    await dispatch(wants, await store.listTasks(), ptys);
+  }
+
+  /** Never throws. One at a time: a call during a tick makes it look once more. */
+  function tick(): Promise<void> {
+    if (ticking) {
+      again = true;
+      return ticking;
+    }
+    ticking = (async () => {
+      do {
+        again = false;
+        await inTurn(pass).catch((e) => console.error('[seshmux] runs could not be checked:', e));
+      } while (again);
+    })().finally(() => (ticking = null));
+    return ticking;
+  }
+
+  // ---- the user and the lead
+
+  /** Changes the run `id` in its turn. Throws a message for the user, and then nothing is saved. */
+  async function change(id: string, allowed: Run['status'][] | null, fn: (run: Run) => void | Promise<void>): Promise<void> {
+    await inTurn(async () => {
+      const run = (await listRuns()).find((r) => r.id === id);
+      if (!run || run.status === 'stopped') throw new Error('This run has ended');
+      if (allowed && !allowed.includes(run.status)) throw new Error('The run does not wait for that now. Look at it again.');
+      const before = JSON.stringify(run);
+      await fn(run);
+      await save(run, before);
+    });
+    void tick();
+  }
+
+  async function copyDecisions(projectId: string, lessons?: string): Promise<void> {
+    try {
+      const [repo, run] = await Promise.all([deps.resolveRepo(projectId), activeRun(projectId)]);
+      if (!repo || !run) return;
+      await writeDecisions(repo, run);
+      if (lessons) await addLessons(repo, run, lessons);
+    } catch (e) {
+      console.error('[seshmux] could not write the decisions file:', e);
+    }
+  }
+
+  const required = (text: string, what: string): string => {
+    const out = clean(text);
+    if (!out) throw new Error(`${what} is missing`);
+    return out.slice(0, 4000);
+  };
+
+  return {
+    tick,
+    /** Resolves once no job is left and the last tick is done. For tests. */
+    async settled(): Promise<void> {
+      while (jobs.size || ticking) await Promise.all([ticking, ...[...jobs.values()].map((j) => j.done)]);
+    },
+
+    /** Starts the project's approved plan, or lets its run go on with the plan as it is now. */
+    async startRun(projectId: string): Promise<Run> {
+      const id = await inTurn(async () => {
+        const plan = await getPlan(projectId);
+        if (!plan?.approved) throw new Error('Approve the plan first');
+        const { spec, dir, branch } = plan;
+        if (!spec || !dir || !branch) throw new Error('This plan has no agents to run');
+        const problem = specProblem(spec, branch);
+        if (problem) throw new Error(problem);
+        const active = await activeRun(projectId);
+        if (active && active.dir === dir) return active.id; // the tick sees that its plan changed
+        const run: Run = {
+          id: randomUUID(), projectId, spec, planKey: '', branch, dir,
+          startCommit: (await git(dir, ['rev-parse', 'HEAD'])).trim(),
+          stage: STAGES[Math.min(...spec.agents.map((a) => ORDER.indexOf(a.role)))], status: 'running', round: 0, reviewRounds: 0, extraRounds: 0,
+          taskIds: {}, tasksMade: false, agents: {}, commands: [], results: [], accepted: [], defects: [], seen: [],
+          reviewedBy: {}, decisions: [], questions: [], asking: [], instructions: '', startedAt: Date.now(),
+        };
+        await followPlan(run, { ...plan, spec });
+        await makeTasks(run);
+        await save(run);
+        return run.id;
+      });
+      await tick();
+      return (await listRuns()).find((r) => r.id === id)!;
+    },
+
+    /** `hash` is the run's commandsOffered as the user read it, so nothing newer gets approved by it. */
+    approveCommands: (id: string, hash: string) =>
+      change(id, ['approve-commands'], async (run) => {
+        if (!hash || hash !== (await approvalHash(run))) {
+          throw new Error('The commands or their files changed after you opened them. Read them again.');
+        }
+        run.commandsApproved = hash;
+        run.commandsOffered = undefined;
+        run.status = 'running';
+        run.note = undefined;
+      }),
+
+    async answer(id: string, questionId: string, text: string): Promise<void> {
+      let projectId = '';
+      await change(id, ['user'], (run) => {
+        const question = run.questions.find((q) => q.id === questionId);
+        if (!question) throw new Error('That question was already answered');
+        const answer = required(text, 'The answer');
+        projectId = run.projectId;
+        run.questions = run.questions.filter((q) => q !== question);
+        run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now() });
+        stages.useAnswer(run, question, answer, answerPrompt);
+        if (!run.questions.length) run.status = 'running';
+      });
+      await copyDecisions(projectId);
+    },
+
+    async acceptFailure(id: string, reason: string): Promise<void> {
+      let projectId = '';
+      await change(id, ['exhausted'], async (run) => {
+        projectId = run.projectId;
+        await stages.acceptAll(run, required(reason, 'The reason'));
+        run.status = 'running';
+        run.note = undefined;
+      });
+      await copyDecisions(projectId);
+    },
+
+    oneMoreRound: (id: string) =>
+      change(id, ['exhausted'], (run) => {
+        run.extraRounds += 1;
+        run.status = 'running';
+        run.note = undefined;
+      }),
+
+    pause: (id: string) =>
+      change(id, null, (run) => {
+        if (run.status === 'paused') return;
+        run.held = run.status;
+        run.status = 'paused';
+      }),
+
+    /** Goes on after a pause, or tries again what blocked the run. */
+    resume: (id: string) =>
+      change(id, ['paused', 'blocked'], (run) => {
+        if (run.status === 'paused') {
+          run.status = run.held ?? 'running';
+          run.held = undefined;
+          return;
+        }
+        run.status = 'running';
+        run.note = undefined;
+        agents.retry(run);
+      }),
+
+    /** Closes no terminal and deletes nothing. */
+    stop: (id: string) => change(id, null, (run) => void (run.status = 'stopped')),
+
+    /** The lead's decision. It can't accept a failed check, nor go on past an open finding. */
+    async decide(projectId: string, decision: StageDecision): Promise<void> {
+      const active = await activeRun(projectId);
+      if (active?.status !== 'lead') throw new Error('The run does not wait for your decision now');
+      await change(active.id, ['lead'], (run) => stages.applyDecision(run, decision));
+      await copyDecisions(projectId, decision.lessons);
+    },
+  };
+}

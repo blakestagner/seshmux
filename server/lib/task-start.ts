@@ -2,7 +2,9 @@
 // approved when the user presses Start, then starts by itself once they are all done.
 
 import { startSession } from '../session-start';
+import { ensureSeshmuxIgnored } from './git-stats';
 import { getPlan } from './plans';
+import { runBrief } from './run-prompts';
 import { agentPtys, type ListLivePtys } from './task-agents';
 import * as store from './tasks';
 import * as workspaces from './workspaces';
@@ -11,7 +13,7 @@ export interface StarterDeps {
   resolveRepo: (projectId: string) => Promise<string | null>;
   listLivePtys: ListLivePtys;
   onChanged: () => void;
-  activeRun?: (projectId: string) => Promise<{ id: string } | null>;
+  activeRun?: (projectId: string) => Promise<{ id: string; taskIds?: Record<string, string> } | null>;
   // Injectable for tests.
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
   startSession?: typeof startSession;
@@ -32,7 +34,7 @@ export function createStarter(deps: StarterDeps) {
   const doStart = deps.startSession ?? startSession;
   const starting = new Set<string>(); // a double click must not make two agents
 
-  async function launch(id: string) {
+  async function launch(id: string, byRun: boolean) {
     const tasks = await store.listTasks();
     const task = tasks.find((t) => t.id === id);
     if (!task) throw new StartError(404, 'task not found');
@@ -41,6 +43,10 @@ export function createStarter(deps: StarterDeps) {
     }
     if (task.runId && !task.model) {
       throw new StartError(409, 'An agent in a run needs a model. Choose one for this task first.', true);
+    }
+    const run = await deps.activeRun?.(task.projectId);
+    if (!byRun && task.state === 'todo' && run && Object.values(run.taskIds ?? {}).includes(id)) {
+      throw new StartError(409, 'The run starts this agent itself when it is its turn');
     }
     const plan = await getPlan(task.projectId);
     if (task.state === 'todo') {
@@ -57,18 +63,20 @@ export function createStarter(deps: StarterDeps) {
 
     const kept = task.dir ? (await ws.list(repo)).find((r) => r.dir === task.dir) : undefined;
     // Saved, so its prompts stay the same after the run ends.
-    const standalone = task.standalone || (!task.runId && !!(await deps.activeRun?.(task.projectId))) || undefined;
+    const standalone = task.standalone || (!task.runId && !!run) || undefined;
     const base = kept ? task.base : plan?.dir && !standalone ? plan.branch : undefined;
     const { dir, branch } = kept ?? (await ws.create(repo, { base }));
     // Saved before the spawn, so a failed launch can be retried in the same worktree.
     await store.updateTask(id, { dir, branch, base, standalone });
+    if (task.runId) await ensureSeshmuxIgnored(dir); // its report must not end up in a commit
+    const brief = task.runId ? await runBrief(task) : '';
     const result = await doStart({
       projectPath: dir,
       provider: task.provider,
       model: task.model,
       noSubagents: !!task.runId,
       mode: 'new',
-      firstPrompt: store.taskPrompt({ ...task, branch, base }, plan?.approved && !standalone ? plan.contract : ''),
+      firstPrompt: store.taskPrompt({ ...task, branch, base }, plan?.approved && !standalone ? plan.contract : '', brief),
       // A new worktree can open on a "do you trust this folder?" question, which a
       // blindly typed prompt would answer.
       typeFirstPrompt: false,
@@ -82,11 +90,12 @@ export function createStarter(deps: StarterDeps) {
     return { ...result, branch };
   }
 
-  async function start(id: string) {
+  /** `byRun` = the run engine decided that it is this agent's turn. */
+  async function start(id: string, byRun = false) {
     if (starting.has(id)) throw new StartError(409, 'This task is already starting');
     starting.add(id);
     try {
-      return await launch(id);
+      return await launch(id, byRun);
     } finally {
       starting.delete(id);
       deps.onChanged();

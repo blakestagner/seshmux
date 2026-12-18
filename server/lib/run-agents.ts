@@ -1,0 +1,280 @@
+// What one agent of a run does: it is started, works, reports, is reviewed and merged, and may be
+// given more to do. Called by run-engine.ts in the run's turn. Anything that uses a place among
+// the working agents is returned as a job, and the engine starts it when there is room.
+
+import { createHash } from 'node:crypto';
+import { getPlan, mergeTask } from './plans';
+import { conflictPrompt, defaultBase, defaultChanged, fixPrompt, MAX_ATTEMPTS, readHead, reviewWork } from './review';
+import { decisionsText, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
+import { readReport, type AgentReport } from './run-report';
+import type { RunModel, RunRole } from './run-spec';
+import { setCommands } from './run-stages';
+import { STAGES, type AgentState, type Run } from './runs';
+import { tell, type WritePty } from './task-agents';
+import * as store from './tasks';
+import type { Task } from './tasks';
+import type { NIStatus } from './needs-input';
+import type { ProviderId } from './providers/types';
+import { git } from './workspaces';
+
+/** Changes a run once a job is done. */
+export type Apply = (run: Run) => void | Promise<void>;
+type Job = () => Promise<Apply>;
+
+export interface Want {
+  id: string;
+  run: Run;
+  job: Job;
+  fails?: (run: Run, message: string) => void;
+  always?: boolean; // its effect is already out there, so it is saved whatever happened to the run
+}
+
+export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 1000);
+/** The order the roles work in, which is also the order of their stages. */
+export const ORDER: RunRole[] = ['harness', 'foundation', 'builder'];
+export const newAgent = (): AgentState => ({ phase: 'todo', attempts: 0 });
+const CLOSED = 'Its terminal is closed';
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+export interface AgentStepDeps {
+  write: WritePty;
+  statusOf: (ptyId: string) => NIStatus | undefined;
+  startTask: (taskId: string) => Promise<unknown>;
+  ask: (dir: string, prompt: string, model: RunModel) => Promise<{ provider: ProviderId; text: string }>;
+  hasJob: (id: string) => boolean;
+  onMerged?: () => void;
+  quietMs: number;
+  graceMs: number;
+}
+
+export function createAgentSteps(deps: AgentStepDeps) {
+  const { ask, hasJob, quietMs, graceMs } = deps;
+  const idleSince = new Map<string, number>(); // task id
+  const closedSince = new Map<string, number>(); // task id
+  const spoken = new Map<string, number>(); // task id -> when it was started or told something, until it is seen working
+
+  const stuck = (key: string) => (run: Run, why: string) => {
+    if (run.agents[key]) run.agents[key].stuck = why;
+  };
+
+  function isWorking(task: Task, ptyId: string | undefined): boolean {
+    if (!ptyId) return false;
+    const status = deps.statusOf(ptyId);
+    if (status === 'working') {
+      spoken.delete(task.id);
+      idleSince.delete(task.id);
+      return true;
+    }
+    return status !== 'waiting' && Date.now() - (spoken.get(task.id) ?? 0) < quietMs;
+  }
+
+  const since = (map: Map<string, number>, id: string): number => {
+    if (!map.has(id)) map.set(id, Date.now());
+    return Date.now() - map.get(id)!;
+  };
+
+  const roleOf = (run: Run, key: string): RunRole => run.spec.agents.find((a) => a.key === key)?.role ?? 'builder';
+  /** It has work to do in this stage. */
+  const isOpen = (run: Run, key: string): boolean => {
+    const { phase } = run.agents[key];
+    if (ORDER.indexOf(roleOf(run, key)) > STAGES.indexOf(run.stage)) return false;
+    // An agent the lead added waits for the user, so until it starts it holds nothing up.
+    return phase !== 'merged' && (phase !== 'todo' || run.spec.agents.some((a) => a.key === key));
+  };
+
+  async function startAgent(run: Run, key: string, task: Task, ptyId: string | undefined): Promise<Apply> {
+    if (ptyId) {
+      // The server stopped between starting it and saving that. Whether it got its goal is unknown.
+      const text = recoveredPrompt(store.taskPrompt(task, (await getPlan(run.projectId))?.contract, await runBrief(task)));
+      await store.updateTask(task.id, { state: 'started', promptSent: true });
+      return (now) => void Object.assign(now.agents[key], { phase: 'working', message: text });
+    }
+    spoken.set(task.id, Date.now());
+    await deps.startTask(task.id);
+    return (now) => {
+      const state = now.agents[key];
+      if (state.phase === 'todo') state.phase = 'working';
+      state.relaunch = undefined;
+    };
+  }
+
+  async function sendMessage(key: string, task: Task, ptyId: string, text: string): Promise<Apply> {
+    // Asked again at the last moment: typed at a question, the text would answer it.
+    if (deps.statusOf(ptyId) !== 'idle') return () => {};
+    await tell(deps.write, ptyId, text);
+    spoken.set(task.id, Date.now());
+    idleSince.delete(task.id);
+    return (now) => {
+      if (now.agents[key]?.message === text) now.agents[key].message = undefined;
+    };
+  }
+
+  const commandsProblem = (run: Run, key: string, report: AgentReport): string | null => {
+    if (roleOf(run, key) !== 'harness' || report.status !== 'done') return null;
+    if (!report.commands) return 'it has no commands for the checks';
+    const unknown = report.commands.find((c) => !run.commands.some((x) => x.id === c.checkId));
+    return unknown ? `there is no check with the id ${unknown.checkId}` : null;
+  };
+
+  /** What an idle agent left behind. Its report decides, never the fact that it went quiet. */
+  async function readAgent(run: Run, key: string, task: Task): Promise<void> {
+    const state = run.agents[key];
+    const { commit, dirty } = await readHead(task.dir!);
+    const { report, problem } = await readReport(task.dir!, commit);
+    const print = report && sha(JSON.stringify(report));
+    const wrong = !report
+      ? problem!
+      : print === state.handled
+        ? 'it is still the report from before my last message'
+        : dirty && report.status === 'done'
+          ? 'there are uncommitted changes'
+          : commandsProblem(run, key, report);
+    if (wrong) {
+      if (since(idleSince, task.id) < quietMs) return;
+      if (state.reminded) state.stuck = `It stopped without a report that counts: ${wrong}`;
+      else Object.assign(state, { reminded: true, message: reminderPrompt(wrong) });
+      return;
+    }
+    Object.assign(state, { report, handled: print, reminded: undefined });
+    if (report!.status === 'blocked') state.phase = 'blocked';
+    else if (!(await isMerged(run, commit))) state.phase = 'review';
+    else if (task.merged || task.review?.commit === commit) state.phase = 'merged'; // it says nothing needs to change
+    else Object.assign(state, { stuck: 'It says it is done, but there are no commits' });
+    if (state.phase === 'merged') await store.updateTask(task.id, { state: 'done', merged: true });
+    if (report!.commands && report!.status === 'done' && roleOf(run, key) === 'harness') setCommands(run, report!.commands);
+  }
+
+  const isMerged = (run: Run, commit: string) =>
+    git(run.dir, ['merge-base', '--is-ancestor', commit, run.branch]).then(
+      () => true,
+      (e: { code?: unknown }) => {
+        if (e.code === 1) return false;
+        throw e;
+      },
+    );
+
+  async function reviewAgent(run: Run, key: string, task: Task, contract: string): Promise<Apply> {
+    const commit = run.agents[key].report!.commit;
+    const from = await defaultBase(task.dir!, task.base);
+    const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
+    const review = await reviewWork(
+      task,
+      { from, commit, attempt: run.agents[key].attempts + 1, contract: [contract, decisionsText(run)].join('\n\n'), frozen },
+      { ask: (t, prompt) => ask(t.dir!, prompt, run.spec.models.reviewer), changed: defaultChanged },
+    );
+    return async (now) => {
+      const state = now.agents[key];
+      if (state.phase !== 'review') return;
+      await store.updateTask(task.id, { review, reviewNote: undefined });
+      // Only unverified is not a failure: the checks run again on the combined work.
+      if (review.verdict === 'pass') state.phase = 'merging';
+      else backToWork(state, fixPrompt(review) + '\n\nThen write .seshmux/report.json again with the new commit.');
+    };
+  }
+
+  /** After a review or a conflict, up to MAX_ATTEMPTS times. */
+  function backToWork(state: AgentState, text: string): void {
+    state.phase = 'working';
+    state.message = text;
+    state.attempts += 1;
+    if (state.attempts >= MAX_ATTEMPTS) state.stuck = `Its work still has problems after ${MAX_ATTEMPTS} reviews`;
+  }
+
+  async function mergeAgent(run: Run, key: string, task: Task): Promise<void> {
+    const state = run.agents[key];
+    const commit = task.review!.commit;
+    // Already in the branch: the server stopped after the merge and before saving it.
+    if (await isMerged(run, commit)) await store.updateTask(task.id, { state: 'done', merged: true, reviewNote: undefined });
+    else {
+      const conflicts = await mergeTask(task.id, commit);
+      if (conflicts.length) {
+        backToWork(state, conflictPrompt(run.branch, conflicts) + '\n\nThen write .seshmux/report.json again with the new commit.');
+        return;
+      }
+    }
+    Object.assign(state, { phase: 'merged', attempts: 0, retried: undefined });
+    deps.onMerged?.();
+  }
+
+  /** Moves one agent on. Returns a job when that needs a place. */
+  async function stepAgent(run: Run, key: string, task: Task, tasks: Task[], ptys: Map<string, string>, contract: string): Promise<Want | null> {
+    const state = run.agents[key];
+    const want = (job: Job, always = false): Want => ({ id: `agent:${task.id}`, run, job, fails: stuck(key), always });
+    const ptyId = task.dir ? ptys.get(task.dir) : undefined;
+    if (state.stuck || hasJob(`agent:${task.id}`)) return null;
+    switch (state.phase) {
+      case 'todo':
+        if (task.state === 'started') {
+          state.phase = 'working';
+          return null;
+        }
+        if (!run.spec.agents.some((a) => a.key === key)) return null; // the user starts it
+        return store.unmet(task, tasks).length ? null : want(() => startAgent(run, key, task, ptyId), true);
+      case 'review':
+        return want(() => reviewAgent(run, key, task, contract));
+      case 'merging':
+        await mergeAgent(run, key, task);
+        return null;
+      case 'working': {
+        // Its work is needed again. Saved here and not with the decision, so a restart can't lose it.
+        if (task.state === 'done') await store.updateTask(task.id, { state: 'started' });
+        if (!ptyId) {
+          if (state.relaunch) return want(() => startAgent(run, key, task, undefined), true);
+          if (since(closedSince, task.id) >= graceMs) state.stuck = CLOSED;
+          return null;
+        }
+        closedSince.delete(task.id);
+        const status = deps.statusOf(ptyId);
+        if (status !== 'idle') idleSince.delete(task.id);
+        // Without its goal yet, the user must press Send goal: it may be asking them something.
+        if (status !== 'idle' || isWorking(task, ptyId) || !task.promptSent) return null;
+        if (state.message) return want(() => sendMessage(key, task, ptyId, state.message!), true);
+        since(idleSince, task.id);
+        await readAgent(run, key, task);
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  async function stepAgents(run: Run, tasks: Task[], ptys: Map<string, string>, contract: string): Promise<Want[]> {
+    for (const t of tasks) {
+      // An agent the lead added and the user started.
+      if (t.runId === run.id && t.state === 'started' && !Object.values(run.taskIds).includes(t.id)) {
+        run.taskIds[t.id] = t.id;
+        run.agents[t.id] = { ...newAgent(), phase: 'working' };
+      }
+    }
+    // One role at a time: while the foundation is being changed, nobody builds on it.
+    const open = Object.keys(run.agents).filter((k) => isOpen(run, k));
+    const front = Math.min(...open.map((k) => ORDER.indexOf(roleOf(run, k))));
+    const wants: Want[] = [];
+    for (const key of open) {
+      if (ORDER.indexOf(roleOf(run, key)) > front) continue;
+      const task = tasks.find((t) => t.id === run.taskIds[key]);
+      try {
+        if (!task) throw new Error('Its task was deleted');
+        const want = await stepAgent(run, key, task, tasks, ptys, contract);
+        if (want) wants.push(want);
+      } catch (e) {
+        run.agents[key].stuck = errorText(e);
+      }
+    }
+    return wants;
+  }
+
+  /** The user wants to try again what its agents were stuck on. */
+  function retry(run: Run): void {
+    for (const [key, a] of Object.entries(run.agents)) {
+      if (!a.stuck) continue;
+      const id = run.taskIds[key];
+      Object.assign(a, { stuck: undefined, attempts: 0, reminded: undefined, relaunch: a.stuck === CLOSED || undefined });
+      closedSince.delete(id);
+      idleSince.delete(id);
+      run.tasksMade = false; // a deleted task is made again
+    }
+  }
+
+  return { stepAgents, isWorking, isOpen, retry };
+}

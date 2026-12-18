@@ -79,9 +79,9 @@ export async function listTasks(): Promise<Task[]> {
   return tasksOf(await getStore().read());
 }
 
-export async function addTask(input: Pick<Task, 'projectId' | 'goal' | 'checks' | 'provider' | 'model' | 'name' | 'runId' | 'role' | 'fromLead' | 'owns' | 'after'>): Promise<Task> {
-  const task: Task = { ...input, id: randomUUID(), state: 'todo', createdAt: Date.now() };
-  await getStore().update((cur) => ({ v: 1, tasks: [...tasksOf(cur), task] }));
+export async function addTask(input: Pick<Task, 'projectId' | 'goal' | 'checks' | 'provider' | 'model' | 'name' | 'runId' | 'role' | 'fromLead' | 'owns' | 'after'> & { id?: string }): Promise<Task> {
+  const task: Task = { ...input, id: input.id ?? randomUUID(), state: 'todo', createdAt: Date.now() };
+  await getStore().update((cur) => ({ v: 1, tasks: [...tasksOf(cur).filter((t) => t.id !== task.id), task] }));
   return task;
 }
 
@@ -130,10 +130,17 @@ export function checkAfter(after: string[], projectId: string, tasks: Task[], id
   if (id && waitsFor(after, id, tasks)) throw new Error('These tasks would wait for each other');
 }
 
+/** How an agent in a run says that it is finished or stuck (read by run-report.ts). */
+export const REPORT_HOW =
+  'When you are finished, or stuck, commit your work and write .seshmux/report.json in this worktree. git ignores it, so do not commit it:\n' +
+  '{"status":"done","commit":"<the full hash from git rev-parse HEAD>","summary":"<what you did and how you verified it>","notTested":["<what you could not verify>"],"questions":[]}\n' +
+  'If the intent is unclear, or the work needs something outside what you were given, do not guess: use "status":"blocked" and put what you need to know in questions. Write the file again each time you finish a turn of work, then stop.';
+
 /** What the agent is told. */
 export function taskPrompt(
-  task: Pick<Task, 'goal' | 'checks' | 'branch' | 'owns' | 'base'>,
+  task: Pick<Task, 'goal' | 'checks' | 'branch' | 'owns' | 'base' | 'runId'>,
   contract = '',
+  more = '',
 ): string {
   const plan = contract
     ? `\n\nYour task is one part of this plan, which the user approved:\n<plan>\n${contract}\n</plan>`
@@ -148,6 +155,13 @@ export function taskPrompt(
   const owns = task.owns?.length
     ? `\n\nYou may read anything, but change only these, because other agents own the rest:\n${task.owns.map((p) => `- ${p}`).join('\n')}`
     : '';
+  if (task.runId) {
+    return (
+      `${task.goal}${checks}${owns}${plan}${more && `\n\n${more}`}\n\n` +
+      `You are in your own git worktree on branch ${task.branch}${from}. Commit your work to this branch. Do not merge it or push it.\n\n` +
+      REPORT_HOW
+    );
+  }
   return (
     `${task.goal}${checks}${owns}${plan}\n\n` +
     `You are in your own git worktree on branch ${task.branch}${from}. Commit your work to this branch. ` +
