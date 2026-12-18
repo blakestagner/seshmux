@@ -284,6 +284,7 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
     case 'setTermStatus':
+      if (!state.tabs.some((t) => t.kind === 'term' && t.ptyId === action.ptyId)) return state;
       return {
         ...state,
         tabs: state.tabs.map((t) =>
@@ -300,6 +301,15 @@ export function reducer(state: AppState, action: Action): AppState {
         ),
       };
     case 'setTermCtx':
+      // Sent on every transcript write. Same state back = React skips redrawing the whole app.
+      if (
+        state.tabs.every(
+          (t) =>
+            t.sessionId !== action.sessionId ||
+            (t.ctx?.tokens === action.ctx?.tokens && t.ctx?.window === action.ctx?.window),
+        )
+      )
+        return state;
       return {
         ...state,
         tabs: state.tabs.map((t) =>

@@ -223,6 +223,14 @@ describe('setTermCtx', () => {
     state = reducer(state, { type: 'setTermCtx', sessionId: 's1', ctx: { tokens: 100_000, window: 200_000 } });
     expect(state.tabs[0].ctx).toEqual({ tokens: 100_000, window: 200_000 });
   });
+
+  it('returns the same state when nothing changed, so React skips the redraw', () => {
+    const t = tab({ id: 'term-a', kind: 'term', label: 'a', sessionId: 's1', ptyId: 'a', ctx: { tokens: 1, window: 2 } });
+    const state = initialState({ tabs: [t] });
+    expect(reducer(state, { type: 'setTermCtx', sessionId: 's1', ctx: { tokens: 1, window: 2 } })).toBe(state);
+    expect(reducer(state, { type: 'setTermCtx', sessionId: 'other', ctx: { tokens: 9, window: 9 } })).toBe(state);
+    expect(reducer(state, { type: 'setTermStatus', ptyId: 'other', status: 'live' })).toBe(state);
+  });
 });
 
 // Spec 3 — done (unviewed) state.

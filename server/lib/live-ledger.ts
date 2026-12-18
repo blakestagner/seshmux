@@ -16,6 +16,7 @@ export interface LedgerEntry {
   label?: string; // display only (basename(cwd)); never identity
   startedAt: number;
   sessionId?: string; // absent at spawn for new/plan/continue; filled by §1a binding
+  endedAt?: number; // the PTY died without being asked to; restored on the next server start
 }
 
 interface Ledger {
@@ -38,11 +39,26 @@ function getStore(): JsonStore<Ledger> {
 }
 
 export async function addEntry(e: LedgerEntry): Promise<void> {
-  await getStore().update((cur) => ({ ...cur, entries: [...cur.entries, e] }));
+  // Resuming an interrupted session replaces its old entry, or it would be restored again later.
+  await getStore().update((cur) => ({
+    ...cur,
+    entries: [...cur.entries.filter((o) => !(o.endedAt && o.sessionId && o.sessionId === e.sessionId)), e],
+  }));
 }
 
-export async function removeByPtyId(ptyId: string): Promise<void> {
-  await getStore().update((cur) => ({ ...cur, entries: cur.entries.filter((e) => e.ptyId !== ptyId) }));
+/** Pass startedAt to remove one exact entry: a restarted daemon can reuse a ptyId. */
+export async function removeByPtyId(ptyId: string, startedAt?: number): Promise<void> {
+  await getStore().update((cur) => ({
+    ...cur,
+    entries: cur.entries.filter((e) => e.ptyId !== ptyId || (startedAt !== undefined && e.startedAt !== startedAt)),
+  }));
+}
+
+/** A PTY exited. Exit code 0 means the agent was quit, so forget it; anything else is an
+ *  interruption, so keep the entry for the next start. Closing a tab removes the entry itself. */
+export async function recordExit(ptyId: string, code: number | undefined): Promise<void> {
+  if (code === 0) return removeByPtyId(ptyId);
+  await updateEntry(ptyId, { endedAt: Date.now() });
 }
 
 export async function readEntries(): Promise<LedgerEntry[]> {
@@ -68,7 +84,7 @@ export function pickBindTarget(
 ): LedgerEntry | null {
   let best: LedgerEntry | null = null;
   for (const e of entries) {
-    if (e.sessionId) continue;
+    if (e.sessionId || e.endedAt) continue;
     if (e.provider !== provider) continue;
     if (canon(e.cwd) !== canonicalCwd) continue;
     if (!best || e.startedAt > best.startedAt) best = e;

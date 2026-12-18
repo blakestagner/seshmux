@@ -406,6 +406,38 @@ describe('reconcile', () => {
     expect(await ledger.readEntries()).toHaveLength(0);
   });
 
+  it('restores a crashed session even while the daemon still lists its dead PTY', async () => {
+    await ledger.addEntry(entry({ ptyId: 'crashed', cwd: existingCwd, sessionId: 'sess-1' }));
+    await ledger.recordExit('crashed', 1);
+    const startSessionFn = makeStartSession();
+
+    const n = await reconcile({
+      ...baseDeps(),
+      dialFn: makeDial([live({ ptyId: 'crashed', alive: false })]),
+      startSessionFn: startSessionFn as any,
+    });
+
+    expect(n).toBe(1);
+    expect(startSessionFn).toHaveBeenCalledWith(expect.objectContaining({ resumeId: 'sess-1' }));
+    expect((await ledger.readEntries()).map((e) => e.ptyId)).not.toContain('crashed');
+  });
+
+  it('keeps the restored entry when a restarted daemon reuses the crashed ptyId', async () => {
+    await ledger.addEntry(entry({ ptyId: 'pty-1', cwd: existingCwd, sessionId: 'sess-1' }));
+    await ledger.recordExit('pty-1', 1);
+    const startSessionFn = vi.fn(async () => {
+      await ledger.addEntry(entry({ ptyId: 'pty-1', startedAt: 2000, cwd: existingCwd, sessionId: 'sess-1' }));
+      return { ptyId: 'pty-1' };
+    });
+
+    await reconcile({ ...baseDeps(), dialFn: makeDial([]), startSessionFn: startSessionFn as any });
+
+    const left = await ledger.readEntries();
+    expect(left).toHaveLength(1);
+    expect(left[0].startedAt).toBe(2000);
+    expect(left[0].endedAt).toBeUndefined();
+  });
+
   it('tmux keepLive refresh: a matched tmux entry gets its ptyId rewritten to the live one', async () => {
     await ledger.addEntry(entry({ ptyId: 'stale', tmuxName: 'seshmux-repo-1', cwd: existingCwd, sessionId: 'sess-1' }));
     const startSessionFn = makeStartSession();

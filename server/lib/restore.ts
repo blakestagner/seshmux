@@ -26,7 +26,7 @@ export interface LivePty {
 export interface ReconcilePlan {
   keepLive: { entry: LedgerEntry; live: LivePty }[]; // matched alive:true (tmux keeps carry the FRESH ptyId)
   removeDead: LedgerEntry[]; // matched alive:false -> drop, never restore (three-state D)
-  candidates: LedgerEntry[]; // unknown to the daemon in BOTH lists -> restore candidates
+  candidates: LedgerEntry[]; // interrupted, or unknown to the daemon in BOTH lists -> restore candidates
 }
 
 // Identity model: holder-tier (tmuxName===null) matches by ptyId; tmux-tier
@@ -48,6 +48,10 @@ export function planReconcile(entries: LedgerEntry[], list1: LivePty[], list2: L
   const candidates: LedgerEntry[] = [];
 
   for (const entry of entries) {
+    if (entry.endedAt) {
+      candidates.push(entry);
+      continue;
+    }
     const m1 = matchIn(entry, list1);
     const m2 = matchIn(entry, list2);
     if (!m1 && !m2) {
@@ -152,7 +156,7 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
 
   // 3. removeDead: matched-but-dead entries are gone for good (edge D).
   for (const entry of plan.removeDead) {
-    await removeByPtyId(entry.ptyId);
+    await removeByPtyId(entry.ptyId, entry.startedAt);
     log(`dropping dead entry ${entry.ptyId} (${entry.cwd})`);
   }
 
@@ -169,7 +173,7 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
   for (const entry of plan.candidates) {
     // a. B3 — nothing durable to resume.
     if (!entry.sessionId) {
-      await removeByPtyId(entry.ptyId);
+      await removeByPtyId(entry.ptyId, entry.startedAt);
       log(`dropping ${entry.ptyId}: no sessionId (unbound session)`);
       continue;
     }
@@ -186,7 +190,7 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
       cwdOk = (await statFn(entry.cwd)).isDirectory();
     } catch (e: any) {
       if (e?.code === 'ENOENT') {
-        await removeByPtyId(entry.ptyId);
+        await removeByPtyId(entry.ptyId, entry.startedAt);
         log(`dropping ${entry.ptyId}: cwd gone (${entry.cwd})`);
       } else {
         log(`skipping ${entry.ptyId}: cwd stat failed (${e?.code ?? e}) — keeping (${entry.cwd})`);
@@ -206,7 +210,7 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
     // e. Resumable + recency (48h) via generic provider surfaces only (rule 3).
     const verdict = await resumability(providersFn, entry, now(), recencyMs);
     if (verdict !== 'ok') {
-      await removeByPtyId(entry.ptyId);
+      await removeByPtyId(entry.ptyId, entry.startedAt);
       log(`dropping ${entry.ptyId}: ${verdict} (${entry.sessionId})`);
       continue;
     }
@@ -228,10 +232,10 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
   for (const entry of toRestore) {
     try {
       await startSessionFn({ projectPath: entry.cwd, provider: entry.provider, resumeId: entry.sessionId });
-      await removeByPtyId(entry.ptyId); // the spawn's addEntry stands under the new ptyId
+      await removeByPtyId(entry.ptyId, entry.startedAt); // the spawn's addEntry stands under the new ptyId
       restored++;
     } catch (e) {
-      await removeByPtyId(entry.ptyId); // never loop-retry a failing spawn every boot
+      await removeByPtyId(entry.ptyId, entry.startedAt); // never loop-retry a failing spawn every boot
       log(`spawn failed for ${entry.ptyId} (${entry.sessionId}): ${e instanceof Error ? e.message : e}`);
     }
   }
