@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { NIStatus } from './needs-input';
 import type { LeadRequest } from './bridge/lead-socket';
 import { canLead, listLeads, type Lead } from './leads';
+import { canFix } from './run-stages';
 import { getPlan, proposePlan } from './plans';
 import { notChecked } from './script-coverage';
 import { getProviders, type checkModel } from './providers/types';
@@ -120,6 +121,10 @@ export function createLeadTools(deps: LeadToolDeps) {
       throw new Error(`You already have ${open.length} unfinished agents. The limit is ${MAX_WORKERS}.`);
     }
     const run = await deps.activeRun?.(projectId);
+    // It would do work that the stage does itself, and the lead would hold the run for it.
+    if (run?.status === 'lead' && canFix(run) && !run.asking.length) {
+      throw new Error('The run waits for decide_stage, so do not start an agent now. Put the change in fix there: the agent that owns the file makes it, and it is checked and read again. If the fix is already done, go on.');
+    }
     const { goal, checks = [], files = [], after = [] } = params;
     // In a run the approved plan decides which agent and model build things, not the lead.
     const { provider, model } = run?.spec.models.builder ?? {

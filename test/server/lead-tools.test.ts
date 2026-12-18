@@ -207,6 +207,15 @@ describe('lead tools', () => {
       await expect(call('start_agent', { goal: 'x', files: ['src/more/a.ts'] })).rejects.toThrow(/not finished/);
     });
 
+    it('starts no extra agent for what belongs in fix, while the run waits for the decision', async () => {
+      await updateTask(api, { state: 'done' });
+      const start = () => call('start_agent', { goal: 'x', files: ['src/api/x.ts'] });
+      run!.stage = 'review';
+      await expect(start()).rejects.toThrow(/waits for decide_stage[^]*in fix/);
+      Object.assign(run!, { status: 'ready', stage: 'ready' });
+      await start();
+    });
+
     it('it may not take files of an unfinished agent, or ever of the foundation', async () => {
       for (const path of ['src/api/x.ts', 'SRC/API', 'src//api', 'src/./api', 'src']) {
         await expect(call('start_agent', { goal: 'x', files: [path], after: [api] }), path).rejects.toThrow(/belongs to/);
