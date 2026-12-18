@@ -35,6 +35,7 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 | --- | --- |
 | `run-engine.ts` | The only writer of run state: ticks, jobs, following a changed plan, and what the user and the lead may do |
 | `run-agents.ts` | One agent of a run: start, report, review, merge, and work sent back to it |
+| `run-head.ts` | Where the shared branch must be, and the question when someone else moved it |
 | `run-stages.ts` | The gates: when a stage is finished, repairs, and which decisions the lead may take |
 | `runs.ts` | The `Run` type and `runs.json`, one run per project |
 | `run-spec.ts` | The structured part of a plan: reading and validating it |
@@ -42,6 +43,7 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 | `run-report.ts` | Reading `.seshmux/report.json`, which each run agent writes |
 | `run-folder.ts` | Which folders a run uses: any session opened there follows the plan, and their worktrees can't be finished |
 | `run-prompts.ts` | Every prompt of a run, and reading the reviewers' replies |
+| `sole-server.ts` | Which server acts on runs when two use one config folder: the one that holds `lead.sock` |
 | `agent-slots.ts` | The limit across projects, and who is next |
 | `plans.ts` | The contract file, approval, the shared branch, and merging into it |
 | `tasks.ts`, `task-start.ts` | Saved tasks, and starting an agent for one |
@@ -53,11 +55,13 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 
 **A run.** `harness -> foundation -> build -> integrate -> review -> ready`. Stages the plan does not use are skipped. A tick runs every 5 seconds, and after each job and each action on a run. It moves each run at most one step, then saves it. Slow work (starting an agent, a review, the checks) is a job outside the tick. Its result is dropped if the run was paused or its plan changed meanwhile, except when its effect is already out there (an agent was started or told something). Jobs live in memory: after a restart the saved state asks for the same job again, so each must be safe to repeat.
 
-Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`, `paused`, `blocked`, `exhausted`, `ready` or `stopped`. After harness, foundation, build, integrate and review it waits for the lead's `decide_stage`. The lead is asked twice, then the user is told. `ready` needs every check passed, or accepted by the user, on the current commit. If the branch moves after that, the checks run again. Findings of the extra reviewers get 2 rounds of fixes (`REVIEW_ROUNDS` in `run-stages.ts`).
+Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`, `paused`, `blocked`, `exhausted`, `ready` or `stopped`. After harness, foundation, build, integrate and review it waits for the lead's `decide_stage`. The lead is asked twice, then the user is told. `ready` needs every check passed, or accepted by the user, on the current commit. The user accepts failures one at a time. Findings of the extra reviewers get 2 rounds of fixes (`REVIEW_ROUNDS` in `run-stages.ts`).
+
+**The shared branch** may only move by the engine's own merges of work that passed its review. On any other commit, or when its folder is on another branch, the run stops and asks the user. They keep the commits or stop the run. Putting the branch back also lets the run go on. Kept commits make every check and every reviewer in the plan run again.
 
 **An agent in a run** goes `todo -> working -> review -> merging -> merged`, or `blocked`. Its report decides, never the fact that it went quiet, and a report for another commit does not count. One missing report gets one reminder. A blocked agent gets one answer from the lead, then the user is asked. After 3 reviews with problems it is stuck and needs the user.
 
-**Checks.** A result counts only for the commit the shared branch is on now, so every merge makes all checks run again. Approval covers the commands, the setup command and the harness's files, both committed and on disk. The user approves the hash they read (`commandsOffered`), so a change while they read is refused. So is anything the approval can't cover: links, ignored files, files git is told to hide. A check without a command is judged by a reviewer, and the user is asked when the reviewer can't confirm it.
+**Checks.** A result counts only for the commit the shared branch is on now, so every merge makes all checks run again. Approval covers the commands, the setup command and the harness's files, both committed and on disk. The user approves the hash they read (`commandsOffered`), so a change while they read is refused. So is anything the approval can't cover: links, ignored files, files git is told to hide. The user can also send a harness's commands back with a reason. A check without a command is judged by a reviewer, and the user is asked when the reviewer can't confirm it.
 
 **Plans.** The contract is `<repo>/.seshmux/contract.md`. Approval is a hash in `plans.json`: of the contract alone when the plan has no agents, else of contract, branch and spec. A caller that leaves out the spec of a plan that has one is refused, so agents are never dropped or approved unseen. An agent that has started keeps its role, files and model. The shared branch has its own worktree, so merges never touch the user's checkout.
 
@@ -95,11 +99,16 @@ Runs:
 - Plan with agents also closes the chat's side shells, and takes at least 2.5 seconds, because the resumed chat must stay open that long to count.
 - Reopening a closed lead does not check that it stays open. Leads saved before their folder was recorded are resumed from the project folder.
 - Run worktrees are kept until the user removes them.
+- Plans with agents need git 2.38 or newer, for `git merge-tree --write-tree`. An older git is refused when the run starts.
+- Only one server per config folder acts on runs, reviews and queued tasks. Another one, such as a dev server beside the installed app, refuses plans and run actions with a message, and takes over when the first one stops.
+- If the user keeps outside commits and the plan has no reviewers, nobody reviews them. The question says so. A git hook that changes what a merge contains also causes this question.
 - The lead can have at most 10 unfinished agents that it suggested (`MAX_WORKERS` in `lead-tools.ts`).
 
 Tasks and sessions:
 
 - The review loop of a task outside a run lives in memory, so a server restart ends it. Its reviewer is read-only, so a check such as "tests pass" usually stays unverified and needs the user's Merge.
+- A session that ends with an error is reopened at the next server start, not at once. Any exit code other than 0 counts as a crash.
+- Closing a tab, and the cleanup at shutdown (`server/index.ts`), forget sessions by terminal id alone. A crashed session that had the same id is forgotten too, and is not reopened.
 - Two Codex agents started in one folder can be swapped if the older one is prompted first.
 - After `/clear`, a tab stays on the old session until reload. Reload doesn't fix it if another Claude agent shares the folder. A newer session is only followed if it began after the tab's own went quiet, so an agent in a plain terminal in the same folder is normally not mistaken for it.
 - `createCodexLineParser` doesn't read the `item_completed` records Codex 0.174 writes.
@@ -110,7 +119,7 @@ Tasks and sessions:
 
 - Run tests use real git repos and the real store, but fake agents and reviewers. Plan with agents is tested with fake terminals only. So green tests say nothing about how a real agent follows the prompts.
 - A global install can be a separate copy, not a link to the repo. Then a repo build does not change it. Check with `ls -la "$(npm root -g)/seshmux"`. To try a branch, stop the installed app and run `npm run build && node bin/seshmux.js` from the repo.
-- Every test file gets its own config dir (`test/isolate-config-dir.ts`). Before #76, tests wrote to the real `~/.config/seshmux`.
+- Every test file gets its own config dir and its own tmux server (`test/isolate-config-dir.ts`). Before #76, tests wrote to the real `~/.config/seshmux`.
 - Running tests from a terminal inside seshmux fails 3 cases in `bridge-registry.test.ts`, because `SESHMUX_BIN` is set there. Use `env -u SESHMUX_BIN npx vitest run …`.
 - Known flake: `routes-env.test.ts` can time out under full load. macOS CI jobs also get cancelled when GitHub has no runner; rerun those.
 
