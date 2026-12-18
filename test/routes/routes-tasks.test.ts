@@ -144,7 +144,7 @@ describe('/api/tasks', () => {
     const entry = { ptyId: 'pty-1', tmuxName: null, provider: 'claude' as const, cwd: '/repo', startedAt: 1, sessionId: 's' };
     await addEntry({ ...entry, endedAt: 2 });
     live = [{ ptyId: 'pty-1', cwd: '/other' }];
-    expect((await app()('GET', '')).body.leads).toEqual([]);
+    expect((await app()('GET', '')).body.leads.map((l: object) => ['closed' in l, 'ptyId' in l])).toEqual([[true, false]]);
     _resetLedgerForTest();
   });
 
@@ -327,7 +327,10 @@ describe('/api/tasks', () => {
 
   it('reopens a closed lead on its own session, folder and model, and shows it with its model', async () => {
     _resetLedgerForTest();
-    const call = app(true, { listRuns: async () => [{ id: 'r' }] as never });
+    const call = app(true, {
+      listRuns: async () => [{ id: 'r' }] as never,
+      promote: { terminals: { list: async () => [], kill: async () => {} } },
+    });
     const resume = () => call('POST', '/api/leads', { projectId: 'p', resume: true });
     expect(await resume()).toMatchObject({ code: 409, body: { error: expect.stringMatching(/no lead/) } });
     await saveLead({ token: 't', projectId: 'p', sessionId: 's', model: 'haiku', provider: 'claude', cwd: dir });
@@ -353,7 +356,7 @@ describe('/api/tasks', () => {
   describe('a closed lead', () => {
     let ptys: { ptyId: string; cwd: string; alive: boolean; args?: string[] }[] | null;
     let run: { id: string; status: string } | null;
-    let written: string[]; // sessions with a transcript
+    let written: string[] | null; // sessions with a transcript, null = can't be read
     const lead = { token: 't', projectId: 'p', sessionId: 's', model: 'haiku', provider: 'claude' as const };
     const entry = { ptyId: 'l', tmuxName: null, provider: 'claude' as const, startedAt: 1, sessionId: 's' };
     const shown = { projectId: 'p', provider: 'claude', model: 'haiku', closed: true };
@@ -378,7 +381,10 @@ describe('/api/tasks', () => {
       run = null;
       written = ['s'];
       const claude = (await getProviders()).find((p) => p.id === 'claude')!;
-      vi.spyOn(claude as Required<typeof claude>, 'allSessionIds').mockImplementation(async () => new Set(written));
+      vi.spyOn(claude as Required<typeof claude>, 'allSessionIds').mockImplementation(async () => {
+        if (!written) throw new Error('unreadable');
+        return new Set(written);
+      });
       await saveLead({ ...lead, cwd: dir });
     });
     afterEach(() => {
@@ -395,20 +401,38 @@ describe('/api/tasks', () => {
       expect(await list()).toEqual([{ projectId: 'p', ptyId: 'l2', provider: 'claude', model: 'haiku' }]);
     });
 
-    it('is not listed when it can’t be reopened, or may still run', async () => {
+    it('says when it can’t be reopened, or when nobody can tell', async () => {
+      const no = [{ ...shown, reopen: 'no' }];
+      const unknown = [{ ...shown, reopen: 'unknown' }];
       written = []; // it was never sent a message
-      expect(await list()).toEqual([]);
-      written = ['s'];
-      ptys = null;
-      expect(await list()).toEqual([]);
-      ptys = [{ ptyId: 'l', cwd: dir, alive: true, args: ['claude', '--resume', 's'] }];
-      expect(await list()).toEqual([]);
+      expect(await list()).toEqual(no);
+      ptys = null; // so it may even be running
+      expect(await list()).toEqual(unknown);
       ptys = [];
+      written = null;
+      expect(await list()).toEqual(unknown);
+      written = ['s'];
+      ptys = [{ ptyId: 'l', cwd: dir, alive: true, args: ['claude', '--resume', 's'] }];
+      expect(await list()).toEqual(unknown);
+      ptys = [];
+      await saveLead({ ...lead, provider: 'codex', cwd: dir });
+      expect(await list()).toEqual([{ ...no[0], provider: 'codex' }]);
       await saveLead({ ...lead, cwd: join(dir, 'gone') });
-      expect(await list()).toEqual([]);
+      expect(await list()).toEqual(no);
       await saveLead({ ...lead, cwd: dir });
       await saveLead({ ...lead, projectId: 'gone', cwd: dir });
-      expect(await list()).toEqual([shown]); // only p, whose folder is known
+      expect(await list()).toEqual([shown, { ...no[0], projectId: 'gone' }]);
+    });
+
+    it('is not reopened while its conversation is open in a terminal, or may be', async () => {
+      const reopen = async () => app(true, over())('POST', '/api/leads', { projectId: 'p', resume: true });
+      ptys = [{ ptyId: 'l', cwd: dir, alive: true, args: ['claude', '--resume', 's'] }]; // after a /clear
+      expect(await reopen()).toMatchObject({ code: 409, body: { error: expect.stringMatching(/still open/) } });
+      ptys = null;
+      expect((await reopen()).code).toBe(503);
+      expect(start).not.toHaveBeenCalled();
+      ptys = [];
+      expect((await reopen()).code).toBe(200);
     });
 
     it('is forgotten only when it is closed and no run needs it', async () => {

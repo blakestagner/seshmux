@@ -1,6 +1,7 @@
 // GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans, runs }
 //                              ptyId = its live agent. A lead has a ptyId while it runs, or
-//                              closed: true when it is not running and can be reopened
+//                              closed: true while it does not, with reopen: 'no' | 'unknown'
+//                              unless it can be reopened
 // GET    /api/models           -> { models: { [provider]: ModelOption[] }, canLead: provider[] }
 // POST   /api/tasks            { projectId, goal, checks, provider, model? }
 // PATCH  /api/tasks/:id        { goal?, checks?, provider?, model? ('' = default), owns?, after?, queued?: false, state?: 'done' | 'open' }
@@ -22,7 +23,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
-import type { ProviderId } from '../lib/providers/types';
+import type { AgentProvider, ProviderId } from '../lib/providers/types';
 import { runBrief } from '../lib/run-prompts';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
@@ -166,24 +167,27 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return ptys.some((p) => p.alive && (ids.has(p.ptyId) || p.args?.some((a) => a.includes(sessionId))));
   }
   const terminals = deps.promote?.terminals ?? daemonTerminals;
-  /** The saved leads that are not running and can be opened again. */
-  async function closedLeads(running: { projectId: string }[]): Promise<{ projectId: string; provider: ProviderId; model?: string; closed: true }[]> {
+  /** Whether a lead that is not running can be opened again. Undefined = yes. */
+  async function reopenOf(lead: Lead, provider: AgentProvider | undefined, ptys: Terminal[] | null): Promise<'no' | 'unknown' | undefined> {
+    if (!ptys || (await isOpen(lead, ptys))) return 'unknown'; // it may still run
+    if (!provider || (lead.cwd && !existsSync(lead.cwd)) || !(await resolveRepo(lead.projectId))) return 'no';
+    const ids = await provider.allSessionIds?.().catch(() => undefined);
+    if (!ids) return 'unknown';
+    return ids.has(lead.sessionId) ? undefined : 'no'; // without a message it has no transcript to go on from
+  }
+  /** Every saved lead that is not running. */
+  async function closedLeads(running: { projectId: string }[]) {
     const saved = (await listLeads()).filter((l) => !running.some((r) => r.projectId === l.projectId));
     if (!saved.length) return [];
     const ptys = await terminals.list().catch(() => null);
-    if (!ptys) return []; // nobody knows whether they run
     const providers = (await getProviders()).filter(canLead);
-    const shown = await Promise.all(
+    return Promise.all(
       saved.map(async (lead) => {
-        const { projectId, sessionId, model, cwd } = lead;
         const provider = providers.find((p) => !lead.provider || p.id === lead.provider);
-        if (!provider || (cwd && !existsSync(cwd)) || !(await resolveRepo(projectId)) || (await isOpen(lead, ptys))) return [];
-        // A session that was never sent a message has no transcript, and can't be resumed.
-        const ids = await provider.allSessionIds?.().catch(() => undefined);
-        return ids?.has(sessionId) ? [{ projectId, provider: provider.id, model, closed: true as const }] : [];
+        const { projectId, model } = lead;
+        return { projectId, provider: lead.provider ?? provider?.id, model, closed: true, reopen: await reopenOf(lead, provider, ptys) };
       }),
     );
-    return shown.flat();
   }
   const IN_RUN = 'This agent is part of a run, so its task cannot be changed here. Change the plan instead, or stop the run first.';
   /** The active run `task` is part of. The engine works from the task, so nobody else may change it. */
@@ -360,6 +364,13 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       if (resume === true && !saved) return reply.code(409).send({ error: 'This project has no lead agent to reopen' });
       if (saved?.cwd && !existsSync(saved.cwd)) {
         return reply.code(409).send({ error: `The lead agent can't be reopened, because its folder is gone: ${saved.cwd}` });
+      }
+      if (saved) {
+        const ptys = await terminals.list().catch(() => null);
+        if (!ptys) return reply.code(503).send({ error: 'seshmux could not check whether the lead agent is still running. Try again.' });
+        if (await isOpen(saved, ptys)) {
+          return reply.code(409).send({ error: "The lead agent's conversation is still open in a terminal. Close that one first." });
+        }
       }
       const provider = (await getProviders()).find(
         (p) => canLead(p) && (!saved?.provider || p.id === saved.provider),
