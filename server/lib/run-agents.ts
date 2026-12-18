@@ -4,7 +4,8 @@
 
 import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
-import { conflictPrompt, defaultBase, defaultChanged, fixPrompt, MAX_ATTEMPTS, readHead, reviewWork } from './review';
+import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, readHead, reviewWork } from './review';
+import { followMerge, isAncestor, isUnmoved } from './run-head';
 import { decisionsText, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
 import { readReport, type AgentReport } from './run-report';
 import type { RunModel, RunRole } from './run-spec';
@@ -15,7 +16,6 @@ import * as store from './tasks';
 import type { Task } from './tasks';
 import type { NIStatus } from './needs-input';
 import type { ProviderId } from './providers/types';
-import { git } from './workspaces';
 
 /** Changes a run once a job is done. */
 export type Apply = (run: Run) => void | Promise<void>;
@@ -88,13 +88,13 @@ export function createAgentSteps(deps: AgentStepDeps) {
       // The server stopped between starting it and saving that. Whether it got its goal is unknown.
       const text = recoveredPrompt(store.taskPrompt(task, (await getPlan(run.projectId))?.contract, await runBrief(task)));
       await store.updateTask(task.id, { state: 'started', promptSent: true });
-      return (now) => void Object.assign(now.agents[key], { phase: 'working', message: text });
+      return (now) => void Object.assign(now.agents[key], { phase: 'working', message: text, base: run.head });
     }
     spoken.set(task.id, Date.now());
     await deps.startTask(task.id);
     return (now) => {
       const state = now.agents[key];
-      if (state.phase === 'todo') state.phase = 'working';
+      if (state.phase === 'todo') Object.assign(state, { phase: 'working', base: run.head });
       state.relaunch = undefined;
     };
   }
@@ -139,24 +139,22 @@ export function createAgentSteps(deps: AgentStepDeps) {
     Object.assign(state, { report, handled: print, reminded: undefined });
     if (report!.status === 'blocked') state.phase = 'blocked';
     else if (!(await isMerged(run, commit))) state.phase = 'review';
-    else if (task.merged || task.review?.commit === commit) state.phase = 'merged'; // it says nothing needs to change
+    else if (task.review?.commit === commit && task.review.verdict === 'pass') state.phase = 'merged';
+    // Being in the branch proves nothing: the user may have kept commits that no review passed.
+    else if (!run.heads.includes(commit) && !(await isAncestor(run.dir, commit, startOf(run, state)))) state.phase = 'review';
+    else if (task.merged) state.phase = 'merged'; // it says nothing needs to change
     else Object.assign(state, { stuck: 'It says it is done, but there are no commits' });
     if (state.phase === 'merged') await store.updateTask(task.id, { state: 'done', merged: true });
     if (report!.commands && report!.status === 'done' && roleOf(run, key) === 'harness') setCommands(run, report!.commands);
   }
 
-  const isMerged = (run: Run, commit: string) =>
-    git(run.dir, ['merge-base', '--is-ancestor', commit, run.branch]).then(
-      () => true,
-      (e: { code?: unknown }) => {
-        if (e.code === 1) return false;
-        throw e;
-      },
-    );
+  const isMerged = (run: Run, commit: string) => isAncestor(run.dir, commit, run.head);
+  const startOf = (run: Run, state: AgentState) => state.base ?? run.startCommit;
 
   async function reviewAgent(run: Run, key: string, task: Task, contract: string): Promise<Apply> {
     const commit = run.agents[key].report!.commit;
-    const from = await defaultBase(task.dir!, task.base);
+    const ref = (await isMerged(run, commit)) ? startOf(run, run.agents[key]) : run.head;
+    const from = await forkPoint(task.dir!, ref, commit);
     const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
     const review = await reviewWork(
       task,
@@ -184,6 +182,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
   async function mergeAgent(run: Run, key: string, task: Task): Promise<void> {
     const state = run.agents[key];
     const commit = task.review!.commit;
+    if (!(await isUnmoved(run))) return; // the next step asks about it
     // Already in the branch: the server stopped after the merge and before saving it.
     if (await isMerged(run, commit)) await store.updateTask(task.id, { state: 'done', merged: true, reviewNote: undefined });
     else {
@@ -192,6 +191,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
         backToWork(state, conflictPrompt(run.branch, conflicts) + '\n\nThen write .seshmux/report.json again with the new commit.');
         return;
       }
+      await followMerge(run, commit);
     }
     Object.assign(state, { phase: 'merged', attempts: 0, retried: undefined });
     deps.onMerged?.();
@@ -206,7 +206,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
     switch (state.phase) {
       case 'todo':
         if (task.state === 'started') {
-          state.phase = 'working';
+          Object.assign(state, { phase: 'working', base: run.head });
           return null;
         }
         if (!run.spec.agents.some((a) => a.key === key)) return null; // the user starts it
@@ -244,7 +244,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
       // An agent the lead added and the user started.
       if (t.runId === run.id && t.state === 'started' && !Object.values(run.taskIds).includes(t.id)) {
         run.taskIds[t.id] = t.id;
-        run.agents[t.id] = { ...newAgent(), phase: 'working' };
+        run.agents[t.id] = { ...newAgent(), phase: 'working', base: run.head };
       }
     }
     // One role at a time: while the foundation is being changed, nobody builds on it.

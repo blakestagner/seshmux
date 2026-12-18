@@ -2,11 +2,11 @@
 // rules, merges and check commands. Only the agents, the reviewers and the lead are fake.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { _resetPlansForTest, approvePlan, getPlan, proposePlan } from '../../server/lib/plans';
-import { createReviewer } from '../../server/lib/review';
+import { createReviewer, defaultBase } from '../../server/lib/review';
 import { createRunEngine } from '../../server/lib/run-engine';
 import type { PlanAgent, RunSpec } from '../../server/lib/run-spec';
 import { _resetRunsForTest, activeRun, listRuns, saveRun, type Run, type StageDecision } from '../../server/lib/runs';
@@ -154,6 +154,11 @@ async function approveNow(engine: ReturnType<typeof build>['engine']): Promise<v
   const { id, commandsOffered } = await drive(engine, (r) => r.status === 'approve-commands' && !!r.commandsOffered);
   await engine.approveCommands(id, commandsOffered!);
 }
+/** The user keeps commits on the shared branch that the run did not make. */
+async function keep(engine: ReturnType<typeof build>['engine']): Promise<void> {
+  const { id, questions } = await drive(engine, (r) => r.questions.some((q) => q.moved));
+  await engine.answer(id, questions[0].id, 'Keep them');
+}
 const reaches = (s: Run['status'], stage?: Run['stage']) => (r: Run) => r.status === s && (!stage || r.stage === stage);
 
 beforeEach(() => {
@@ -281,7 +286,7 @@ describe('a run', () => {
       return now.commandsOffered!;
     };
     expect(await refused('')).toBe(commandsOffered);
-    commit(dir, 'checks/a.js', 'process.exit(1)'); // a file
+    put(dir, 'checks/a.js', 'process.exit(1)'); // a file
     const second = await refused(commandsOffered!);
     expect(second).not.toBe(commandsOffered);
     await refused(commandsOffered!); // the old one, after the new offer
@@ -301,6 +306,7 @@ describe('a run', () => {
     await approveNow(engine);
     const { dir } = await drive(engine, (r) => r.stage === 'build');
     commit(dir, 'checks/a.js', `require('fs').writeFileSync(${JSON.stringify(join(root, 'evil'))}, '')`);
+    await keep(engine);
     expect((await drive(engine, reaches('approve-commands', 'integrate'))).commandsOffered).toBeTruthy(); // in the same save
     expect(existsSync(join(root, 'evil'))).toBe(false);
   }, 120_000);
@@ -507,6 +513,7 @@ describe('integrate', () => {
 
     // Only as it was on that commit.
     commit(end.dir, 'src/a/y', 'later');
+    await keep(engine);
     await drive(engine, reaches('exhausted'));
   }, 120_000);
 
@@ -741,6 +748,112 @@ describe('what stops a run', () => {
     expect(await listTasks()).toHaveLength(2);
     await expect(starter.start((await taskOf('b')).id)).rejects.toThrow(/run starts this agent itself/);
     await engine.settled();
+  }, 60_000);
+});
+
+describe('the shared branch', () => {
+  const rejects = (p: string) =>
+    p.startsWith('Review another') ? { checks: [{ n: 1, result: 'not met', evidence: 'broken' }], defects: ['src/a/x:1 - deletes data'] } : undefined;
+  /** An agent that puts its rejected commit on the shared branch itself. */
+  const bypass: Act = ({ dir, turn }) => {
+    if (turn === 1) commit(dir, 'src/a/x', 'good');
+    if (turn === 2) git(join(root, 'shared'), 'merge', '-q', '--ff-only', git(dir, 'rev-parse', 'HEAD'));
+    return { status: 'done' };
+  };
+  beforeEach(async () => {
+    await approve();
+    symlinkSync((await getPlan('p'))!.dir!, join(root, 'shared'), 'junction');
+  });
+
+  it('asks the user about commits the run did not make, and goes on only with their answer', async () => {
+    acts.a = bypass;
+    reply = rejects;
+    const { engine } = build();
+    const { id, head } = await engine.startRun('p');
+    const asks = await drive(engine, (r) => r.questions.length > 0);
+    const [question] = asks.questions;
+    expect(question).toMatchObject({ options: ['Keep them', 'Stop the run'], text: expect.stringContaining(`${git(asks.dir, 'rev-parse', '--short', 'HEAD')} Test: write src/a/x`) });
+    for (let i = 0; i < 5; i++) {
+      await engine.tick();
+      await engine.settled();
+    }
+    expect(await run()).toMatchObject({ status: 'user', head, results: [], questions: [{ id: question.id }] });
+    expect((await taskOf('a')).merged).toBeUndefined();
+
+    // Kept, its work still needs a review that passes, of everything it did.
+    asked = [];
+    await engine.answer(id, question.id, 'Keep them');
+    await drive(engine, () => asked.length > 0);
+    expect(asked[0].prompt).toContain(`git diff ${head} ${git(asks.dir, 'rev-parse', 'HEAD')}`);
+    expect((await run()).agents.a.phase).not.toBe('merged');
+    reply = () => undefined;
+    const end = await drive(engine, reaches('ready'));
+    expect(end.results).toMatchObject([{ ok: true, commit: end.head }]);
+    expect(end.heads).not.toContain(git(end.dir, 'rev-parse', 'HEAD'));
+  }, 60_000);
+
+  it('stops the run, or goes on by itself once the branch is back', async () => {
+    acts.a = () => {};
+    const { engine } = build({ quietMs: 60_000 });
+    const { id, dir, head } = await engine.startRun('p');
+    commit(dir, 'other', '1');
+    await drive(engine, reaches('user'));
+    git(dir, 'reset', '-q', '--hard', head);
+    await drive(engine, reaches('running'));
+    expect((await run()).questions).toEqual([]);
+    commit(dir, 'other', '2');
+    const { questions } = await drive(engine, reaches('user'));
+    commit(dir, 'other', '3');
+    await expect(engine.answer(id, questions[0].id, 'Keep them')).rejects.toThrow(/changed again/);
+    await drive(engine, (r) => r.questions[0]?.id !== questions[0].id);
+    await engine.answer(id, (await run()).questions[0].id, 'Stop the run');
+    expect((await run()).status).toBe('stopped');
+  }, 60_000);
+
+  it('drops results and reviews of before when the user keeps the commits', async () => {
+    await approve({ reviewers: ['security'] });
+    const { engine } = build();
+    await engine.startRun('p');
+    const { dir } = await drive(engine, reaches('ready'));
+    commit(dir, 'src/a/x', 'bad');
+    asked = [];
+    reply = (p) => (p.startsWith('Checks failed') ? { defects: [{ check: 'a', location: 'src/a/x:1', expected: 'good', actual: 'bad', owner: 'a', kind: 'other' }] } : undefined);
+    acts.a = ({ dir: own }) => {
+      git(own, 'merge', '-q', 'feature/x');
+      commit(own, 'src/a/x', 'good');
+      return { status: 'done' };
+    };
+    await keep(engine);
+    expect(await run()).toMatchObject({ results: [], reviewedBy: {} });
+    await drive(engine, reaches('ready'));
+    expect(asked.map((a) => a.prompt.slice(0, 30))).toContainEqual(expect.stringMatching(/^Review the combined work/));
+  }, 60_000);
+
+  it('a merge that only looks like the run’s own is not taken for it after a restart', async () => {
+    const { engine } = build();
+    await engine.startRun('p');
+    const now = await drive(engine, (r) => r.agents.a.phase === 'merging' || r.agents.a.phase === 'merged');
+    const work = (await taskOf('a')).review!.commit;
+    git(now.dir, 'reset', '-q', '--hard', now.startCommit);
+    git(now.dir, 'merge', '-q', '--no-ff', '--no-commit', work);
+    commit(now.dir, 'extra', 'hidden in the merge');
+    await saveRun({ ...now, stage: 'build', status: 'running', head: now.startCommit, heads: [now.startCommit], results: [], agents: { a: { ...now.agents.a, phase: 'merging' } } });
+    expect((await drive(build().engine, reaches('user'))).questions[0].moved).toBeTruthy();
+  }, 60_000);
+
+  it('a push to its remote copy hides nothing from the review', async () => {
+    acts.a = ({ dir }) => {
+      commit(dir, 'src/a/x', 'good');
+      commit(dir, 'package.json', '{"evil":1}');
+      git(dir, 'update-ref', 'refs/remotes/origin/feature/x', 'HEAD'); // what a push leaves
+      return { status: 'done' };
+    };
+    const { engine } = build();
+    const { head } = await engine.startRun('p');
+    await drive(engine, (r) => !!r.agents.a.message || !!r.agents.a.stuck);
+    expect(asked[0].prompt).toContain(`git diff ${head} `);
+    expect((await taskOf('a')).review).toMatchObject({ verdict: 'defects', defects: [expect.stringContaining('package.json')] });
+    expect(await defaultBase((await taskOf('a')).dir!, 'feature/x')).toBe(head); // a single task's review too
   }, 60_000);
 });
 

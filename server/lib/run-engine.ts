@@ -18,6 +18,7 @@ import type { ProviderId } from './providers/types';
 import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
 import { ApprovalChanged, commandsHash, runChecks } from './run-checks';
+import { checkHead, isUnmoved } from './run-head';
 import { addLessons, answerPrompt, leadPrompt, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
@@ -247,6 +248,8 @@ export function createRunEngine(deps: RunEngineDeps) {
     }
     if (!AGENTS_GO_ON.has(run.status)) return [];
 
+    if (!(await checkHead(run, tasks))) return [];
+
     const wants = await agents.stepAgents(run, tasks, ptys, plan.contract);
     const states = Object.entries(run.agents);
     const working = states.some(([key]) => agents.isOpen(run, key)) || [...jobs.values()].some((j) => j.run === run.id);
@@ -308,6 +311,7 @@ export function createRunEngine(deps: RunEngineDeps) {
   const approvalHash = (run: Run) => commandsHash(run.dir, run.spec, run.commands, harnessOwns(run));
 
   async function checksJob(run: Run): Promise<Apply> {
+    if (!(await isUnmoved(run))) return () => {}; // the next tick asks about it
     try {
       const { results, setupError } = await runChecks(run.dir, {
         setup: run.spec.setup,
@@ -448,9 +452,9 @@ export function createRunEngine(deps: RunEngineDeps) {
         if (problem) throw new Error(problem);
         const active = await activeRun(projectId);
         if (active && active.dir === dir) return active.id; // the tick sees that its plan changed
+        const startCommit = (await git(dir, ['rev-parse', 'HEAD'])).trim();
         const run: Run = {
-          id: randomUUID(), projectId, spec, planKey: '', branch, dir,
-          startCommit: (await git(dir, ['rev-parse', 'HEAD'])).trim(),
+          id: randomUUID(), projectId, spec, planKey: '', branch, dir, startCommit, head: startCommit, heads: [startCommit],
           stage: STAGES[Math.min(...spec.agents.map((a) => ORDER.indexOf(a.role)))], status: 'running', round: 0, reviewRounds: 0, extraRounds: 0,
           taskIds: {}, tasksMade: false, agents: {}, commands: [], results: [], accepted: [], defects: [], seen: [],
           reviewedBy: {}, decisions: [], questions: [], asking: [], instructions: '', startedAt: Date.now(),
@@ -479,15 +483,15 @@ export function createRunEngine(deps: RunEngineDeps) {
 
     async answer(id: string, questionId: string, text: string): Promise<void> {
       let projectId = '';
-      await change(id, ['user'], (run) => {
+      await change(id, ['user'], async (run) => {
         const question = run.questions.find((q) => q.id === questionId);
         if (!question) throw new Error('That question was already answered');
         const answer = required(text, 'The answer');
         projectId = run.projectId;
         run.questions = run.questions.filter((q) => q !== question);
         run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now() });
-        stages.useAnswer(run, question, answer, answerPrompt);
-        if (!run.questions.length) run.status = 'running';
+        await stages.useAnswer(run, question, answer, answerPrompt);
+        if (run.status === 'user' && !run.questions.length) run.status = 'running';
       });
       await copyDecisions(projectId);
     },

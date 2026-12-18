@@ -51,6 +51,7 @@ export interface RunQuestion {
   recommendation: string;
   agent?: string; // the answer goes to this agent
   check?: { id: string; commit: string }; // the answer is this check's result
+  moved?: string; // the shared branch was moved to here by someone else (run-head.ts)
 }
 
 /** What the lead decides between two stages, or about agents that are blocked. */
@@ -69,6 +70,7 @@ export interface AgentState {
   report?: AgentReport; // the last one that counted
   handled?: string; // its fingerprint, so that it is not taken for the answer to a later message
   message?: string; // to be typed once it is idle
+  base?: string; // the shared branch when it got this work
   attempts: number; // reviews that found something, since the user last stepped in
   reminded?: boolean;
   retried?: boolean; // it was blocked and got the lead's answer
@@ -84,6 +86,8 @@ export interface Run {
   branch: string; // the shared branch, its worktree, and where it started
   dir: string;
   startCommit: string;
+  head: string; // where the shared branch must be: anything else is not the engine's doing
+  heads: string[]; // every head the engine itself made, so all of it was reviewed
   stage: Stage;
   status: RunStatus;
   held?: RunStatus; // what it was when it was paused

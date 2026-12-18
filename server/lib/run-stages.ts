@@ -10,6 +10,7 @@ import type { CheckResult } from './run-checks';
 import type { AgentReport } from './run-report';
 import { judgePrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
 import type { Apply } from './run-agents';
+import { settleHead } from './run-head';
 import { STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
 import { git } from './workspaces';
 
@@ -39,7 +40,7 @@ function exhausted(run: Run, note: string): void {
 
 /** Gives an agent whose work was merged something to do again. */
 function reopen(run: Run, key: string, message: string): void {
-  Object.assign(run.agents[key], { phase: 'working', message, attempts: 0, reminded: undefined, retried: undefined });
+  Object.assign(run.agents[key], { phase: 'working', message, base: run.head, attempts: 0, reminded: undefined, retried: undefined });
 }
 
 function nextStage(run: Run): void {
@@ -300,11 +301,14 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run) => stri
   }
 }
 
-export function useAnswer(run: Run, question: RunQuestion, answer: string, text: (run: Run) => string): void {
+export async function useAnswer(run: Run, question: RunQuestion, answer: string, text: (run: Run) => string): Promise<void> {
+  // The chosen option is the first line; a note may follow.
+  const choice = answer.split('\n')[0].trim();
+  if ((question.check || question.moved) && !question.options.includes(choice)) {
+    throw new Error(`Choose one of: ${question.options.join(', ')}`);
+  }
+  if (question.moved) await settleHead(run, question, choice);
   if (question.check) {
-    // The chosen option is the first line; a note may follow.
-    const choice = answer.split('\n')[0].trim();
-    if (!question.options.includes(choice)) throw new Error(`Choose one of: ${question.options.join(', ')}`);
     const ok = choice === 'Yes';
     setResult(run, { checkId: question.check.id, commit: question.check.commit, ok, output: answer, at: Date.now(), by: 'user' });
   }
