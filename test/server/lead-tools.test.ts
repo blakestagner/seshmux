@@ -1,6 +1,6 @@
 // The lead agent's tools, through the real socket and MCP server.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configDir } from '../../server/daemon-client';
 import { startLeadListener, requestLead, type LeadRequest } from '../../server/lib/bridge/lead-socket';
@@ -103,6 +103,21 @@ describe('lead tools', () => {
     await expect(call('start_agent', { goal: 'b', after: ['nope'] })).rejects.toThrow(/no task/);
     await updateTask(id, { state: 'done' });
     await call('start_agent', { goal: 'b', files: ['src/api/x.ts'] });
+  });
+  it('hears which scripts of the project its plan does not run', async () => {
+    await mkdir(repo, { recursive: true });
+    const propose = (command: string) =>
+      call('propose_plan', { contract: 'Goal: x', shared_branch: 'feature/s', spec: { ...spec(), checks: [{ ...spec().checks[0], command }] } });
+    const file = join(repo, 'package.json');
+    try {
+      await writeFile(file, JSON.stringify({ scripts: { build: 'next build', test: 'vitest run' } }));
+      expect(await propose('npm test')).toMatch(/^Saved[\s\S]*these scripts of the project: npm run build\. /);
+      expect(await propose('npm test && npm run build')).not.toMatch(/scripts of the project/);
+    } finally {
+      await rm(file);
+    }
+    expect(await propose('npm test')).not.toMatch(/scripts of the project/); // nothing is known
+    await call('propose_plan', { contract: 'Goal: x', spec: null });
   });
   it('its plan is only a proposal, and a wait ends when the user approves it', async () => {
     await mkdir(repo, { recursive: true });

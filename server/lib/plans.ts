@@ -15,6 +15,7 @@ import { checkSeshmuxFolder, readSeshmuxFile, replaceSeshmuxFile } from './git-s
 import { createJsonStore, type JsonStore } from './json-store';
 import { checkModel } from './providers/types';
 import { parseSpec, specProblem, type RunSpec } from './run-spec';
+import { notChecked } from './script-coverage';
 import { clean } from './task-agents';
 import * as tasks from './tasks';
 import * as workspaces from './workspaces';
@@ -36,6 +37,7 @@ export interface Plan {
   branch?: string;
   dir?: string;
   spec?: RunSpec;
+  notChecked?: string[]; // see script-coverage.ts; only in listPlans
 }
 
 /** What plans need to know of a run: which agents it has, and the plan it is working from. */
@@ -100,7 +102,12 @@ export async function getPlan(projectId: string): Promise<Plan | null> {
 }
 
 export async function listPlans(): Promise<Plan[]> {
-  const all = await Promise.all(plansOf(await getStore().read()).map((p) => getPlan(p.projectId)));
+  const all = await Promise.all(
+    plansOf(await getStore().read()).map(async ({ projectId, repo }) => {
+      const plan = await getPlan(projectId);
+      return plan?.spec ? { ...plan, notChecked: await notChecked(plan.dir ?? repo, plan.spec.checks) } : plan;
+    }),
+  );
   return all.filter((p): p is Plan => p !== null);
 }
 

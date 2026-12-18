@@ -4,6 +4,8 @@
 //                              ptyId = its live agent. A lead has a ptyId while it runs, or
 //                              closed: true while it does not, with reopen: 'no' | 'unknown'
 //                              unless it can be reopened
+//                              plans and runs have notChecked: the project's own build, lint and
+//                              test scripts that no check command runs (script-coverage.ts)
 // GET    /api/models           -> { models: { [provider]: ModelOption[] }, canLead: provider[] }
 // POST   /api/tasks            { projectId, goal, checks, provider, model? }
 // PATCH  /api/tasks/:id        { goal?, checks?, provider?, model? ('' = default), owns?, after?, queued?: false, state?: 'done' | 'open' }
@@ -40,6 +42,7 @@ import { canLead, listLeads, newLeadToken, removeLead, saveLead, type Lead } fro
 import { daemonTerminals, promoteLead, PromoteError, type PromoteDeps, type Terminal } from '../lib/lead-promote';
 import { readEntries } from '../lib/live-ledger';
 import { listRuns } from '../lib/runs';
+import { notChecked } from '../lib/script-coverage';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 import { defaultResolveSessionForCwd } from './term';
 
@@ -221,7 +224,10 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       const key = run && Object.keys(run.taskIds ?? {}).find((k) => run.taskIds[k] === t.id);
       return { ...t, acceptReview: run && key ? acceptance(run, key, t.review, !!t.reviewStale) : undefined };
     });
-    return { tasks: withAcceptance, leads, plans, runs };
+    const withScripts = runs.map(async (r) =>
+      r.status === 'stopped' ? r : { ...r, notChecked: await notChecked(r.dir, r.commands ?? []) },
+    );
+    return { tasks: withAcceptance, leads, plans, runs: await Promise.all(withScripts) };
   });
 
   f.get('/api/models', async () => {

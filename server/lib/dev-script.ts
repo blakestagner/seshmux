@@ -162,7 +162,7 @@ function withinRoot(root: string, subdir: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-async function readPkg(dir: string): Promise<Record<string, unknown> | null> {
+export async function readPkg(dir: string): Promise<Record<string, unknown> | null> {
   try {
     const raw = await readFile(path.join(dir, 'package.json'), 'utf8');
     const parsed: unknown = JSON.parse(raw);
@@ -184,6 +184,17 @@ async function groupFor(root: string, subdir: string): Promise<ScriptGroup | nul
   return { subdir, manager: detectManager(files), scripts };
 }
 
+/** The folders of a repo's workspace packages, in declaration order. */
+export async function workspaceDirs(root: string, rootPkg: Record<string, unknown>): Promise<string[]> {
+  const subdirs: string[] = [];
+  for (const pattern of workspacePatterns(rootPkg)) {
+    for (const d of await expandPattern(root, pattern)) {
+      if (!subdirs.includes(d) && withinRoot(root, d)) subdirs.push(d);
+    }
+  }
+  return subdirs;
+}
+
 /**
  * Dev scripts for a repo: the root package, plus each workspace that has one.
  *
@@ -200,13 +211,7 @@ export async function findScriptGroups(root: string): Promise<ScriptGroup[]> {
   if (rootGroup) groups.push(rootGroup);
   if (!rootPkg) return groups;
 
-  const subdirs: string[] = [];
-  for (const pattern of workspacePatterns(rootPkg)) {
-    for (const d of await expandPattern(root, pattern)) {
-      if (!subdirs.includes(d) && withinRoot(root, d)) subdirs.push(d);
-    }
-  }
-  for (const subdir of subdirs) {
+  for (const subdir of await workspaceDirs(root, rootPkg)) {
     if (groups.length >= MAX_GROUPS) break; // cap the ANSWER, not the search
     const g = await groupFor(root, subdir);
     if (g) groups.push(g);

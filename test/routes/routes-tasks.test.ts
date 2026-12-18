@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Fastify from 'fastify';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
@@ -11,7 +11,7 @@ import type { PromoteDeps } from '../../server/lib/lead-promote';
 import { getProviders } from '../../server/lib/providers/types';
 import { _resetLeadsForTest, listLeads, saveLead } from '../../server/lib/leads';
 import { _resetLedgerForTest, addEntry, readEntries, updateEntry, removeByPtyId } from '../../server/lib/live-ledger';
-import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
+import { _resetPlansForTest, approvePlan, proposePlan } from '../../server/lib/plans';
 import { _resetRunsForTest, saveRun, type Run } from '../../server/lib/runs';
 import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
 
@@ -304,6 +304,25 @@ describe('/api/tasks', () => {
       expect(written[0]).toBe(`\u001b[200~${firstPrompt}\u001b[201~`);
       for (const part of ['Goal: the run', 'c1: login works', 'Use port 1']) expect(firstPrompt.includes(part)).toBe(!!runId);
     }
+  });
+
+  it('lists for a plan and its run which scripts of the project no check runs', async () => {
+    const models = { builder: { provider: 'claude', model: 'haiku' }, reviewer: { provider: 'claude', model: 'haiku' } };
+    const agents = [{ key: 'a', role: 'builder', name: 'A', goal: 'g', checks: [], owns: ['src'], after: [] }];
+    const checks = [{ id: 'c', name: 'c', proves: 'x', command: 'npm run lint' }];
+    const spec = { why: 'one part', models, checks, agents, reviewers: [], atOnce: 1, repairRounds: 2 };
+    await proposePlan('p', dir, { contract: 'Goal: x', branch: 'feature/x', spec }, { checkModel: async () => {} });
+    let status = 'ready';
+    const runs = async () => [{ id: 'r', status, dir, commands: [{ ...checks[0], command: 'npm run build' }] }] as unknown as Run[];
+    const shown = async () => {
+      const { plans, runs: all } = (await app(true, { listRuns: runs })('GET', '')).body;
+      return [plans[0].notChecked, all[0].notChecked];
+    };
+    expect(await shown()).toEqual([undefined, undefined]); // no package.json: nothing is known
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { build: 'next build', lint: 'eslint' } }));
+    expect(await shown()).toEqual([['npm run build'], ['npm run lint']]);
+    status = 'stopped';
+    expect(await shown()).toEqual([['npm run build'], undefined]);
   });
 
   it('says for an agent that is out of reviews whether its findings can be accepted, and why not', async () => {

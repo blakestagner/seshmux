@@ -13,6 +13,7 @@ const INSTRUCTIONS = `You are the lead agent for this project in seshmux. The us
 - First choose the size. When one agent can do the work, use start_agent once and write no plan. Otherwise use propose_plan with a spec.
 - In a spec, use one builder per part that has its own files and can be checked alone, and no more. Parts that share files or wait for each other do not get faster with more agents. Say in why how the work led to that number.
 - Add a harness agent only when the checks need scripts that do not exist yet, a foundation agent only when several builders need the same new shared code, and reviewers only where the risk calls for them.
+- The checks of a plan must run the project's own build, lint, typecheck and test scripts, as far as package.json or its equivalent has them. Passing tests do not show that the project builds. If you leave one out, say in why why. propose_plan answers with the ones that no check runs: correct the plan then, before the user reads it.
 - Write each goal as a brief: the result wanted and why, not how to do it. An agent knows only its goal, its checks and the contract, so make them complete.
 - For a large or unfamiliar change, first start read-only agents that each answer one question. Check their most surprising claims yourself before you repeat them.
 - The user approves the plan on the Agents board. That starts its agents. seshmux then runs the stages, reviews, merges, checks and repairs, so do not do those yourself.
@@ -49,7 +50,7 @@ const spec = z.object({
         expect: z.enum(['pass', 'fail']).optional().describe('What it does on the starting code.'),
       }),
     )
-    .describe('What must be true of the combined result. At least one.'),
+    .describe("What must be true of the combined result. Include the project's own build, lint, typecheck and test scripts, each as a command such as npm run build. At least one."),
   agents: z.array(
     z.object({
       key: z.string().describe('A short id, such as api.'),
@@ -88,7 +89,7 @@ export function createLeadMcpServer(
     'propose_plan',
     {
       description:
-        "Write or replace the project's plan. The user must approve it before your agents can start, and again after a change.",
+        "Write or replace the project's plan. The user must approve it before your agents can start, and again after a change. The checks of a spec must include the project's own build, lint, typecheck and test scripts where they exist, or its why says why not. The answer lists those that no check command runs.",
       inputSchema: {
         contract: z
           .string()

@@ -8,6 +8,7 @@ import type { NIStatus } from './needs-input';
 import type { LeadRequest } from './bridge/lead-socket';
 import { canLead, listLeads, type Lead } from './leads';
 import { getPlan, proposePlan } from './plans';
+import { notChecked } from './script-coverage';
 import { getProviders, type checkModel } from './providers/types';
 import type { Run, StageDecision } from './runs';
 import { agentPtys, clean, tell, type ListLivePtys, type WritePty } from './task-agents';
@@ -234,9 +235,17 @@ export function createLeadTools(deps: LeadToolDeps) {
     if (!repo) throw new Error('project not found');
     await proposePlan(projectId, repo, { contract: params.contract, branch: params.shared_branch, spec: params.spec }, deps);
     deps.onChanged();
-    return (await getPlan(projectId))?.approved
-      ? 'Saved. The user already approved this plan.'
-      : 'Saved. The user must read and approve it on the Agents board before your agents can start.';
+    const plan = await getPlan(projectId);
+    const missing = plan?.spec ? await notChecked(plan.dir ?? repo, plan.spec.checks) : undefined;
+    return [
+      plan?.approved
+        ? 'Saved. The user already approved this plan.'
+        : 'Saved. The user must read and approve it on the Agents board before your agents can start.',
+      missing?.length &&
+        `No check command of this plan runs these scripts of the project: ${missing.join(', ')}. The user sees this list. Add a check for each and propose the plan again, or say in why why it is left out. A check counts when its command runs the script itself, without extra arguments, pipes or ";".`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   async function decide(projectId: string, params: Record<string, unknown>) {

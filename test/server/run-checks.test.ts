@@ -155,6 +155,14 @@ describe('runChecks', () => {
     await expect(run([check('ok'), check('edit')])).rejects.toThrow(/not committed: src\/a\.js/);
   });
 
+  it('a build may write files, as long as git ignores them', async () => {
+    script('build', `require('fs').mkdirSync('.next', { recursive: true }); require('fs').writeFileSync('.next/out', String(Date.now()));`);
+    commit('.gitignore', '/.next/\n');
+    for (const _ of [1, 2]) expect((await run([check('build'), check('ok')])).results).toMatchObject([{ ok: true }, { ok: true }]);
+    put('dist/out', 'x');
+    await expect(run([check('ok')])).rejects.toThrow(/not committed: dist/); // says which files, so that it can be solved
+  });
+
   it('runs setup first, and again only when a lockfile changes', async () => {
     script('setup', note('setup'));
     const go = () => run([check('ok')], { setup: 'node checks/setup.js' });
