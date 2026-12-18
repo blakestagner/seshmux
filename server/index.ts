@@ -329,9 +329,39 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     statusOf: (ptyId: string) => hub.getStatusExplain(ptyId)?.status,
     onChanged: () => hub.emit({ event: 'tasks' }),
   };
-  const starter = createStarter({ ...agentDeps, resolveRepo: defaultResolveRepo });
-  const reviewer = createReviewer({ ...agentDeps, onMerged: () => void starter.advance() });
-  await f.register(taskRoutes, { onChanged: agentDeps.onChanged, reviewer, starter });
+  const { activeRun } = await import('./lib/runs');
+  const { createRunEngine } = await import('./lib/run-engine');
+  const { agentLimit } = await import('./lib/agent-slots');
+  const { listLeads } = await import('./lib/leads');
+  const starter = createStarter({ ...agentDeps, resolveRepo: defaultResolveRepo, activeRun });
+  const reviewer = createReviewer({ ...agentDeps, activeRun, onMerged: () => void starter.advance() });
+  const engine = createRunEngine({
+    ...agentDeps,
+    resolveRepo: defaultResolveRepo,
+    startTask: (id) => starter.start(id, true),
+    onMerged: () => void starter.advance(),
+    agentLimit: async () => agentLimit((await readConfig()).settings),
+    leadPty: async (projectId) => {
+      const lead = (await listLeads()).find((l) => l.projectId === projectId);
+      if (!lead) return null;
+      const [entries, live] = await Promise.all([readEntries(), defaultListLivePtys()]);
+      const at = entries.find((e) => e.sessionId === lead.sessionId && live.some((p) => p.ptyId === e.ptyId));
+      return at ? { ptyId: at.ptyId, token: lead.token } : null;
+    },
+  });
+  await f.register(taskRoutes, {
+    onChanged: agentDeps.onChanged,
+    statusOf: agentDeps.statusOf,
+    reviewer,
+    starter,
+    activeRun,
+    onPlanApproved: async (projectId: string) => void (await engine.startRun(projectId)),
+  });
+  await f.register((await import('./routes/runs')).default, { engine, onChanged: agentDeps.onChanged });
+  // Agents go idle, close and write reports without telling anyone, so runs look for that.
+  void engine.tick();
+  const runTimer = setInterval(() => void engine.tick(), 5000);
+  f.addHook('onClose', async () => clearInterval(runTimer));
   void starter.advance(); // a task may have come free just as the last server stopped
   try {
     const { startLeadListener } = await import('./lib/bridge/lead-socket');
@@ -346,6 +376,8 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
         resolveRepo: defaultResolveRepo,
         review: (task) => reviewer.start(task),
         reviewing: (id) => reviewer.phaseOf(id),
+        activeRun,
+        decide: (projectId, decision) => engine.decide(projectId, decision),
         lastMessage: async (task, ptyId) => {
           const sessionId = (await readEntries()).find((e) => e.ptyId === ptyId)?.sessionId;
           const provider = (await getProviders()).find((p) => p.id === task.provider);
