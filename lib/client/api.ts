@@ -567,6 +567,19 @@ export function startLead(projectId: string, model: string): Promise<{ ptyId: st
   return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId, model }) });
 }
 
+/** Opens the project's closed lead again: the same conversation on the same model. */
+export function reopenLead(projectId: string): Promise<{ ptyId: string; tabMeta: TabMeta }> {
+  return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId, resume: true }) });
+}
+
+export function runAction(
+  id: string,
+  action: 'approve-commands' | 'answer' | 'accept' | 'retry' | 'pause' | 'resume' | 'stop',
+  body?: object,
+): Promise<{ ok: boolean }> {
+  return req(`/api/runs/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: body && JSON.stringify(body) });
+}
+
 /** Makes an idle chat the lead. Its session moves to a new terminal. `error` = it was reopened,
  *  but as an ordinary chat. */
 export function promoteLead(

@@ -21,7 +21,7 @@ function app(over: Partial<RunActions> = {}) {
 describe('/api/runs/:id', () => {
   it('passes each action to the engine and reports the change', async () => {
     const { engine, onChanged, post } = app();
-    expect(await post('approve-commands', { shown: 'abc' })).toEqual({ code: 200, body: { ok: true } });
+    expect(await post('approve-commands', { hash: 'abc' })).toEqual({ code: 200, body: { ok: true } });
     await post('answer', { questionId: 'q1', text: ' keep them ' });
     await post('accept', { reason: ' known issue ' });
     for (const action of ['retry', 'pause', 'resume', 'stop']) expect((await post(action)).code).toBe(200);
@@ -47,7 +47,7 @@ describe('/api/runs/:id', () => {
   it('never approves commands, accepts a failure or answers without saying what', async () => {
     const { engine, post } = app();
     const bad: [string, object?][] = [
-      ['approve-commands'], ['approve-commands', { shown: '' }], ['accept'], ['accept', { reason: '  ' }],
+      ['approve-commands'], ['approve-commands', { hash: '' }], ['accept'], ['accept', { reason: '  ' }],
       ['accept', { reason: 'x'.repeat(4001) }], ['answer', { questionId: 'q1' }], ['answer', { text: 'yes' }],
     ];
     for (const [action, body] of bad) {

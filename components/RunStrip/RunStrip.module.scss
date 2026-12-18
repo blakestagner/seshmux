@@ -1,0 +1,166 @@
+@use '../../styles/typography' as *;
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 4px 12px;
+}
+
+.stages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.stage {
+  @include t-row;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  cursor: pointer;
+
+  &:hover,
+  &[aria-expanded='true'] {
+    border-color: var(--accent);
+  }
+}
+
+.now {
+  background: var(--accent-soft);
+  border-color: var(--border-bright);
+}
+
+.later {
+  color: var(--text-faint);
+}
+
+.controls {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 900px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.row {
+  @include t-row;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.dim {
+  @include t-sub;
+  overflow-wrap: anywhere;
+}
+
+.good {
+  color: var(--live);
+}
+
+.bad {
+  color: var(--hot);
+}
+
+.warn {
+  color: var(--waiting);
+}
+
+.summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.output {
+  @include t-mono-micro;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg);
+  border-radius: var(--radius-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.body {
+  @include t-row;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.heading {
+  @include t-section;
+  margin: 0;
+}
+
+.prose {
+  @include t-body;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.warning {
+  @include t-row;
+  padding: 8px 10px;
+  border-left: 3px solid var(--waiting);
+  background: var(--bg-panel);
+}
+
+.option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.error {
+  @include t-mono-micro;
+  color: var(--hot);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

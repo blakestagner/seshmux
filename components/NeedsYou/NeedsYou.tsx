@@ -15,10 +15,19 @@ export type NeedsYouProps = {
   onShowAll: () => void;
 };
 
+const ACTION: Partial<Record<Need['kind'], string>> = {
+  plan: 'Review',
+  commands: 'Review',
+  question: 'Answer',
+  unverified: 'Decide',
+  exhausted: 'Decide',
+  lead: 'Reopen it',
+  ready: 'Read',
+  waiting: 'Send goal',
+};
+
 function actionFor(need: Need): string {
-  if (need.kind === 'plan') return 'Review';
-  if (need.ptyId) return 'Open';
-  return need.kind === 'waiting' ? 'Send goal' : 'Show';
+  return need.ptyId ? 'Open' : (ACTION[need.kind] ?? 'Show');
 }
 
 export default function NeedsYou({ needs, elsewhere, projectName, busy, onAct, onShowAll }: NeedsYouProps) {

@@ -1,6 +1,7 @@
 // What needs the user, across projects. Pure: no store or react imports.
 
-import type { Plan } from './api';
+import type { Lead, Plan } from './api';
+import { checkName, runAgents, taskName, type Run } from './runs';
 import type { BoardItem } from './task-board';
 
 export type NeedKind = 'plan' | 'commands' | 'question' | 'waiting' | 'blocked' | 'exhausted' | 'lead' | 'unverified' | 'ready';
@@ -15,10 +16,11 @@ export interface Need {
   ptyId?: string;
   taskId?: string;
   runId?: string;
+  questionId?: string;
 }
 
 function needOf({ id, projectId = '', task, agent, column }: BoardItem): Need | null {
-  const name = task ? `"${task.goal.split('\n')[0].slice(0, 80)}"` : column === 'lead' ? 'The lead agent' : `"${agent?.title}"`;
+  const name = task ? `"${taskName(task)}"` : column === 'lead' ? 'The lead agent' : `"${agent?.title}"`;
   // First: until it is answered, the agent can take neither a goal nor a fix.
   if (agent?.bucket === 'waiting') {
     return { id, projectId, kind: 'waiting', text: `${name} is waiting in its terminal`, ptyId: agent.ptyId, taskId: task?.id };
@@ -33,12 +35,47 @@ function needOf({ id, projectId = '', task, agent, column }: BoardItem): Need | 
   return null;
 }
 
+function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
+  const { id: runId, projectId, status } = run;
+  if (status === 'paused' || status === 'stopped') return [];
+  const need = (kind: NeedKind, text: string, more: Partial<Need> = {}): Need => ({
+    id: `${runId}-${more.questionId ?? more.taskId ?? kind}`, projectId, kind, text, runId, ...more,
+  });
+  const tasks = items.flatMap((i) => i.task ?? []);
+  const out = runAgents(run, tasks)
+    .filter((a) => a.state?.stuck)
+    .map((a) => need('blocked', `"${a.name}" is stuck: ${a.state!.stuck}`, { taskId: run.taskIds[a.key], ptyId: a.task?.ptyId }));
+  if (status === 'approve-commands') {
+    const n = run.commands.filter((c) => c.command).length;
+    out.push(need('commands', `Approve ${n} check command${n === 1 ? '' : 's'}`));
+  } else if (status === 'user') {
+    for (const q of run.questions) {
+      out.push(
+        q.check
+          ? need('unverified', `Nobody could confirm: ${checkName(run, q.check.id)}`, { questionId: q.id })
+          : need('question', `Question: ${q.text}`, { questionId: q.id }),
+      );
+    }
+  } else if (status === 'lead' && !leads.some((l) => l.projectId === projectId)) {
+    out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
+  } else if (status === 'blocked') {
+    out.push(need('blocked', run.note ?? 'The run stopped and needs you'));
+  } else if (status === 'exhausted') {
+    out.push(need('exhausted', run.note ?? 'Checks still fail, and the repair rounds are used up'));
+  } else if (status === 'ready') {
+    out.push(need('ready', 'The run is finished. Read the results.'));
+  }
+  return out;
+}
+
 /** At most one need per card, so each agent or task asks for one thing at a time. */
-export function needsYou(items: BoardItem[], plans: Plan[]): Need[] {
+export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], leads: Lead[] = []): Need[] {
   const unapproved = plans
     .filter((p) => !p.approved)
     .map(({ projectId }): Need => ({ id: `plan-${projectId}`, projectId, kind: 'plan', text: 'Read and approve the plan' }));
-  return [...unapproved, ...items.map(needOf).filter((n) => n !== null)];
+  const ofRuns = runs.flatMap((run) => needsOfRun(run, items, leads));
+  const ofItems = items.map(needOf).filter((n) => n !== null);
+  return [...unapproved, ...ofRuns, ...ofItems.filter((n) => !n.taskId || !ofRuns.some((r) => r.taskId === n.taskId))];
 }
 
 /** `projectId` '' = all projects. */

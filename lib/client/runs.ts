@@ -1,6 +1,8 @@
-// A staged run of several agents. Mirrors server/lib/runs.ts.
+// A staged run of several agents, and what the board shows of it. Pure: no react imports.
+// The types mirror server/lib/runs.ts.
 
-import type { PlanCheck, RunSpec } from './run-plan';
+import type { Plan, Task } from './api';
+import type { PlanCheck, RunRole, RunSpec } from './run-plan';
 
 export type Stage = 'harness' | 'foundation' | 'build' | 'integrate' | 'review' | 'ready';
 export type RunStatus =
@@ -16,34 +18,156 @@ export interface CheckResult {
 }
 export interface Defect {
   id: string;
-  check: string;
+  check: string; // the id of a check, or the kind of reviewer that found it
   location: string;
   expected: string;
   actual: string;
-  owner: string;
+  owner: string; // the key of an agent
   kind: 'data' | 'security' | 'other';
   failedCheck?: boolean;
   repeat?: boolean;
   accepted?: { by: 'lead' | 'user'; reason: string };
 }
-export interface Question {
+export interface RunQuestion {
   id: string;
   text: string;
   options: string[];
   recommendation: string;
+  agent?: string;
+  check?: { id: string; commit: string }; // the answer is this check's result
+}
+export interface AgentState {
+  phase: 'todo' | 'working' | 'review' | 'merging' | 'blocked' | 'merged';
+  report?: { status: 'done' | 'blocked'; commit: string; summary: string; notTested: string[]; questions: string[] };
+  attempts: number; // reviews that found something
+  stuck?: string; // why it needs the user
 }
 export interface Run {
   id: string;
   projectId: string;
   spec: RunSpec;
+  branch: string;
   stage: Stage;
   status: RunStatus;
   note?: string;
-  round: number;
-  taskIds: Record<string, string>; // agent key -> task id
+  round: number; // repair rounds used for checks
+  reviewRounds: number;
+  taskIds: Record<string, string>; // agent key -> task id. An agent added later has its task id as key.
+  agents: Record<string, AgentState>;
+  commandsOffered?: string; // fingerprint of the commands waiting for approval
   commands: PlanCheck[];
   results: CheckResult[];
+  accepted: { checkId: string; commit: string; reason: string }[];
   defects: Defect[];
-  questions: Question[];
+  questions: RunQuestion[];
   startedAt: number;
+}
+
+const STAGES: Stage[] = ['harness', 'foundation', 'build', 'integrate', 'review', 'ready'];
+const LABEL: Record<Stage, string> = {
+  harness: 'Harness', foundation: 'Foundation', build: 'Build', integrate: 'Integrate', review: 'Review', ready: 'Ready',
+};
+
+/** Runs still going on: not stopped, and their shared branch is not finished yet. */
+export function currentRuns(runs: Run[], plans: Plan[]): Run[] {
+  return runs.filter(
+    (r) => r.status !== 'stopped' && plans.some((p) => p.projectId === r.projectId && p.dir && p.branch === r.branch),
+  );
+}
+
+/** The run starts, reviews and merges this task by itself. */
+export function isManaged(runs: Run[], task: Pick<Task, 'id'>): boolean {
+  return runs.some((r) => Object.values(r.taskIds).includes(task.id));
+}
+
+export interface RunAgent {
+  key: string;
+  name: string;
+  role: RunRole;
+  task?: Task;
+  state?: AgentState;
+}
+
+export const taskName = (task: Pick<Task, 'name' | 'goal'>): string => task.name ?? task.goal.split('\n')[0].slice(0, 80);
+
+/** The plan's agents, then those added later. */
+export function runAgents(run: Run, tasks: Task[]): RunAgent[] {
+  const keys = [...new Set([...run.spec.agents.map((a) => a.key), ...Object.keys(run.taskIds)])];
+  return keys.map((key) => {
+    const planned = run.spec.agents.find((a) => a.key === key);
+    const task = tasks.find((t) => t.id === run.taskIds[key]);
+    return {
+      key,
+      name: planned?.name ?? (task ? taskName(task) : key),
+      role: planned?.role ?? 'builder',
+      task,
+      state: run.agents[key],
+    };
+  });
+}
+
+export interface StageView {
+  stage: Stage;
+  label: string;
+  state: 'done' | 'now' | 'later';
+  detail?: string;
+}
+
+const repairs = (n: number) => (n ? `(${n} repair${n === 1 ? '' : 's'})` : undefined);
+
+/** The stages this plan uses, in order. */
+export function stagesOf(run: Run): StageView[] {
+  const agents = runAgents(run, []);
+  const now = STAGES.indexOf(run.stage);
+  const builders = agents.filter((a) => a.role === 'builder');
+  const ofRole = (role: RunRole) => agents.find((a) => a.role === role);
+  return STAGES.filter((stage) => {
+    if (stage === 'harness' || stage === 'foundation') return !!ofRole(stage);
+    return stage === 'review' ? run.spec.reviewers.length > 0 : stage !== 'ready';
+  }).map((stage) => {
+    const at = STAGES.indexOf(stage);
+    const state = at < now ? 'done' : at === now ? 'now' : 'later';
+    let detail: string | undefined;
+    if (stage === 'harness' || stage === 'foundation') detail = repairs(ofRole(stage)?.state?.attempts ?? 0);
+    else if (stage === 'integrate') detail = repairs(run.round);
+    else if (stage === 'review') detail = repairs(run.reviewRounds);
+    else if (state === 'now') detail = `${builders.filter((a) => a.state?.phase === 'merged').length}/${builders.length}`;
+    return { stage, label: LABEL[stage], state, detail };
+  });
+}
+
+export interface CheckRow {
+  check: PlanCheck;
+  state: 'passed' | 'failed' | 'accepted' | 'not run';
+  result?: CheckResult;
+  reason?: string; // why the user accepted its failure
+}
+
+/** Each check with its newest result on the combined work. */
+export function checkRows(run: Run): CheckRow[] {
+  const checks = run.commands.length ? run.commands : run.spec.checks;
+  // Before that stage, a result is only the trial on the starting code, where failing can be right.
+  const combined = STAGES.indexOf(run.stage) >= STAGES.indexOf('integrate');
+  return checks.map((check) => {
+    const result = combined
+      ? run.results.filter((r) => r.checkId === check.id).reduce<CheckResult | undefined>((a, b) => (a && a.at > b.at ? a : b), undefined)
+      : undefined;
+    if (!result) return { check, state: 'not run' };
+    if (result.ok) return { check, state: 'passed', result };
+    const accepted = run.accepted.find((a) => a.checkId === check.id && a.commit === result.commit);
+    return accepted ? { check, state: 'accepted', result, reason: accepted.reason } : { check, state: 'failed', result };
+  });
+}
+
+export function checkName(run: Run, id: string): string {
+  return [...run.commands, ...run.spec.checks].find((c) => c.id === id)?.name ?? id;
+}
+
+export function notTested(run: Run, tasks: Task[]): { name: string; text: string }[] {
+  return runAgents(run, tasks).flatMap((a) => (a.state?.report?.notTested ?? []).map((text) => ({ name: a.name, text })));
+}
+
+/** The engine reads the first line as the chosen option. */
+export function answerText(option: string, note: string): string {
+  return [option, note.trim()].filter(Boolean).join('\n');
 }

@@ -1,0 +1,72 @@
+import { describe, it, expect } from 'vitest';
+import { answerText, checkRows, currentRuns, isManaged, notTested, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import type { PlanAgent } from '../../lib/client/run-plan';
+import type { Plan, Task } from '../../lib/client/api';
+
+const agent = (key: string, role: PlanAgent['role'] = 'builder'): PlanAgent => ({
+  key, role, name: 'Agent ' + key, goal: 'g', checks: [], owns: [key], after: [],
+});
+const haiku = { provider: 'claude' as const, model: 'haiku' };
+const run = (over: Partial<Run> = {}): Run => ({
+  id: 'r', projectId: 'p', branch: 'f', stage: 'build', status: 'running', round: 0, reviewRounds: 0,
+  spec: {
+    why: '', models: { builder: haiku, reviewer: haiku }, checks: [], reviewers: ['security'], atOnce: 2, repairRounds: 2,
+    agents: [agent('h', 'harness'), agent('f', 'foundation'), agent('a'), agent('b')],
+  },
+  taskIds: { h: 'th', f: 'tf', a: 'ta', b: 'tb' },
+  agents: { h: { phase: 'merged', attempts: 0 }, f: { phase: 'merged', attempts: 1 }, a: { phase: 'merged', attempts: 0 }, b: { phase: 'working', attempts: 0 } },
+  commands: [], results: [], accepted: [], defects: [], questions: [], startedAt: 1, ...over,
+});
+const strip = (r: Run) => stagesOf(r).map((s) => [s.label, s.state, s.detail].filter(Boolean).join(' '));
+
+describe('stagesOf', () => {
+  it('shows what is done, what is running and how far', () => {
+    expect(strip(run())).toEqual(['Harness done', 'Foundation done (1 repair)', 'Build now 1/2', 'Integrate later', 'Review later']);
+    expect(strip(run({ stage: 'integrate', round: 2 }))[3]).toBe('Integrate now (2 repairs)');
+    expect(strip(run({ stage: 'ready', status: 'ready' })).every((s) => s.includes('done'))).toBe(true);
+  });
+  it('leaves out stages the plan does not use, and counts agents added later', () => {
+    const r = run();
+    const spec = { ...r.spec, reviewers: [], agents: [agent('a')] };
+    const added = run({ spec, taskIds: { a: 'ta', tx: 'tx' }, agents: { a: { phase: 'merged', attempts: 0 }, tx: { phase: 'working', attempts: 0 } } });
+    expect(strip(added)).toEqual(['Build now 1/2', 'Integrate later']);
+    expect(runAgents(added, [{ id: 'tx', goal: 'Fix the footer\nmore' } as Task])[1]).toMatchObject({ key: 'tx', name: 'Fix the footer', role: 'builder' });
+  });
+});
+
+describe('checkRows', () => {
+  const check = (id: string) => ({ id, name: id, proves: 'p' });
+  const result = (checkId: string, ok: boolean, at: number, commit = 'c2') => ({ checkId, ok, at, commit, output: '', by: 'command' as const });
+  it('uses the newest result, and an acceptance only for the commit it was given on', () => {
+    const r = run({
+      stage: 'integrate',
+      commands: ['a', 'b', 'c', 'd', 'e'].map(check),
+      results: [result('a', false, 1, 'c1'), result('a', true, 2), result('b', false, 3), result('c', false, 3), result('e', false, 3)],
+      accepted: [{ checkId: 'b', commit: 'c2', reason: 'known' }, { checkId: 'c', commit: 'c1', reason: 'old' }],
+    });
+    expect(checkRows(r).map((x) => [x.check.id, x.state, x.reason])).toEqual([
+      ['a', 'passed', undefined], ['b', 'accepted', 'known'], ['c', 'failed', undefined], ['d', 'not run', undefined], ['e', 'failed', undefined],
+    ]);
+  });
+  it('does not show the trial on the starting code as a result', () => {
+    expect(checkRows(run({ commands: [check('a')], results: [result('a', false, 1)] }))[0].state).toBe('not run');
+  });
+});
+
+it('a run is over once it is stopped or its branch is finished', () => {
+  const plan = (over: Partial<Plan>): Plan => ({ projectId: 'p', contract: '', approved: true, branch: 'f', dir: '/wt', ...over });
+  expect(currentRuns([run()], [plan({})])).toHaveLength(1);
+  expect(currentRuns([run({ status: 'ready' })], [plan({ dir: undefined, branch: undefined })])).toEqual([]);
+  expect(currentRuns([run({ status: 'ready' })], [plan({ branch: 'other' })])).toEqual([]);
+  expect(currentRuns([run({ status: 'stopped' })], [plan({})])).toEqual([]);
+});
+
+it('collects what agents did not test, knows its own tasks, and puts the chosen option on the first line', () => {
+  const r = run();
+  r.agents.a.report = { status: 'done', commit: 'c', summary: '', notTested: ['Safari'], questions: [] };
+  expect(notTested(r, [])).toEqual([{ name: 'Agent a', text: 'Safari' }]);
+  expect(isManaged([r], { id: 'ta' })).toBe(true);
+  expect(isManaged([r], { id: 'zz' })).toBe(false);
+  expect(answerText('Confirm', ' looked at it ')).toBe('Confirm\nlooked at it');
+  expect(answerText('', 'free')).toBe('free');
+});

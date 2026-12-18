@@ -1,6 +1,6 @@
 // What the user can tell a run to do (run-engine.ts). Runs are read through GET /api/tasks.
 //
-// POST /api/runs/:id/approve-commands { shown }   shown = the fingerprint of the commands the user read
+// POST /api/runs/:id/approve-commands { hash }     the run's commandsOffered, as the user read it
 // POST /api/runs/:id/answer { questionId, text }  the user's answer to a question
 // POST /api/runs/:id/accept { reason }            accept what still fails
 // POST /api/runs/:id/retry                        one more repair round
@@ -13,7 +13,7 @@ import { clean } from '../lib/task-agents';
 
 /** The part of the run engine the user reaches. Each throws a message meant for the user. */
 export interface RunActions {
-  approveCommands(id: string, shown: string): Promise<unknown>;
+  approveCommands(id: string, hash: string): Promise<unknown>;
   answer(id: string, questionId: string, text: string): Promise<unknown>;
   acceptFailure(id: string, reason: string): Promise<unknown>;
   oneMoreRound(id: string): Promise<unknown>;
@@ -42,8 +42,8 @@ type Body = Record<string, unknown>;
 
 export default async function runRoutes(f: FastifyInstance, { engine, onChanged }: RunRouteDeps) {
   const actions: Record<string, (id: string, body: Body) => Promise<unknown>> = {
-    'approve-commands': async (id, { shown }) =>
-      engine.approveCommands(id, text(shown, 'Open the commands and read them before approving')),
+    'approve-commands': async (id, { hash }) =>
+      engine.approveCommands(id, text(hash, 'Open the commands and read them before approving')),
     answer: async (id, body) =>
       engine.answer(id, text(body.questionId, 'Which question is this for?'), text(body.text, 'Write an answer')),
     accept: async (id, { reason }) => engine.acceptFailure(id, text(reason, 'Say why this failure is acceptable')),

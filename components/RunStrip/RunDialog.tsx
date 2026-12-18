@@ -1,0 +1,240 @@
+'use client';
+// Everything a run asks the user: approve its commands, answer a question, confirm a check,
+// decide about what still fails, read the results, or stop it.
+
+import { useId, useState } from 'react';
+import { runAction, type Task } from '../../lib/client/api';
+import { answerText, checkName, checkRows, notTested, runAgents, type Run } from '../../lib/client/runs';
+import CheckCommand, { Command, RUNS_AGENT_CODE } from '../PlanModal/CheckCommand';
+import Button from '../ui/Button/Button';
+import Modal from '../ui/Modal/Modal';
+import TextInput from '../ui/TextInput/TextInput';
+import { CheckResults, Defects } from './RunResults';
+import styles from './RunStrip.module.scss';
+
+export type RunAsk = { runId: string; kind: 'commands' | 'question' | 'blocked' | 'exhausted' | 'ready' | 'stop'; questionId?: string };
+
+export type RunDialogProps = {
+  ask: RunAsk;
+  run: Run;
+  tasks: Task[];
+  onAsk: (ask: RunAsk) => void;
+  onFinishBranch: () => void;
+  onRefresh: () => void; // fetch the run again
+  onClose: () => void;
+};
+
+const TITLE = {
+  commands: 'Approve the check commands',
+  question: 'The run has a question',
+  blocked: 'The run is blocked',
+  exhausted: 'Checks still fail',
+  ready: 'The run is finished',
+  stop: 'Stop this run?',
+};
+
+export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
+  const radio = useId();
+  // The commands as they were when this opened: they may not change under the reader's eyes, and
+  // their fingerprint is what gets approved.
+  const [read, setRead] = useState(run);
+  const [option, setOption] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function send(action: Parameters<typeof runAction>[1], body?: object) {
+    setBusy(true);
+    setError(null);
+    try {
+      await runAction(run.id, action, body);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'something went wrong');
+      setBusy(false);
+    }
+    onRefresh();
+  }
+
+  const question = run.questions.find((q) => q.id === ask.questionId);
+  const changed = ask.kind === 'commands' && run.commandsOffered !== read.commandsOffered;
+  const commands = read.commands.filter((c) => c.command);
+  const judged = read.commands.length - commands.length;
+  const untested = notTested(run, tasks);
+  const agentName = question?.agent ? runAgents(run, tasks).find((a) => a.key === question.agent)?.name : undefined;
+  const stop = (
+    <Button disabled={busy} onClick={() => onAsk({ runId: run.id, kind: 'stop' })}>
+      Stop the run
+    </Button>
+  );
+
+  return (
+    <Modal open title={TITLE[ask.kind]} onClose={onClose}>
+      <div className={styles.body}>
+        {ask.kind === 'commands' ? (
+          <>
+            <div className={styles.warning}>{RUNS_AGENT_CODE}</div>
+            {read.spec.setup ? (
+              <div className={styles.row}>
+                <div>Setup, before the checks in a fresh copy of the project:</div>
+                <Command text={read.spec.setup} />
+              </div>
+            ) : null}
+            <ul className={styles.list}>
+              {commands.map((c) => (
+                <li key={c.id} className={styles.row}>
+                  <CheckCommand check={c} />
+                </li>
+              ))}
+            </ul>
+            {judged ? <div className={styles.dim}>{judged} more without a command. A reviewer judges those.</div> : null}
+            <div className={styles.dim}>
+              If a command or one of the harness agent&apos;s files changes later, you are asked again.
+            </div>
+            {changed ? (
+              <div className={styles.warning} role="alert">
+                The commands changed while you were reading.{' '}
+                <Button
+                  variant="link"
+                  onClick={() => {
+                    setRead(run);
+                    setError(null);
+                  }}
+                >
+                  Show the current ones
+                </Button>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+
+        {ask.kind === 'question' && question ? (
+          <>
+            {question.check ? <div>{checkName(run, question.check.id)}</div> : null}
+            {agentName ? <div className={styles.dim}>From {agentName}</div> : null}
+            <div className={styles.prose}>{question.text}</div>
+            {question.recommendation ? <div className={styles.prose}>Recommended: {question.recommendation}</div> : null}
+            {question.options.length ? (
+              <div className={styles.list} role="radiogroup" aria-label="Answer">
+                {question.options.map((o) => (
+                  <label key={o} className={styles.option}>
+                    <input type="radio" name={radio} checked={option === o} onChange={() => setOption(o)} />
+                    <span>{o}</span>
+                  </label>
+                ))}
+              </div>
+            ) : null}
+            <label className={styles.field}>
+              <span className={styles.dim}>
+                {question.check ? 'Note (optional)' : question.options.length ? 'Or answer in your own words, or add to it' : 'Answer'}
+              </span>
+              <TextInput value={note} onChange={setNote} multiline={3} />
+            </label>
+          </>
+        ) : null}
+        {ask.kind === 'question' && !question ? <div>This question has been answered.</div> : null}
+
+        {ask.kind === 'blocked' ? (
+          <>
+            <div className={styles.prose}>{run.note ?? 'The run stopped and needs you.'}</div>
+            <div className={styles.dim}>Put right what went wrong, then try again. The run goes on from the same step.</div>
+          </>
+        ) : null}
+
+        {ask.kind === 'exhausted' ? (
+          <>
+            {run.note ? <div className={styles.prose}>{run.note}</div> : null}
+            <CheckResults rows={checkRows(run).filter((r) => r.state === 'failed')} />
+            <Defects run={run} tasks={tasks} defects={run.defects.filter((d) => !d.accepted)} />
+            <label className={styles.field}>
+              <span className={styles.dim}>To accept this as it is, say why. The reason is kept with the results.</span>
+              <TextInput value={note} onChange={setNote} multiline={2} />
+            </label>
+          </>
+        ) : null}
+
+        {ask.kind === 'ready' ? (
+          <>
+            <h4 className={styles.heading}>Checks</h4>
+            <CheckResults rows={checkRows(run)} />
+            <h4 className={styles.heading}>Open risks and accepted findings</h4>
+            {run.defects.length ? <Defects run={run} tasks={tasks} defects={run.defects} /> : <div>None</div>}
+            <h4 className={styles.heading}>Not tested</h4>
+            {untested.length ? (
+              <ul className={styles.list}>
+                {untested.map((u, i) => (
+                  <li key={i} className={styles.row}>
+                    {u.text} <span className={styles.dim}>{u.name}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div>The agents reported nothing.</div>
+            )}
+          </>
+        ) : null}
+
+        {ask.kind === 'stop' ? (
+          <div className={styles.prose}>
+            No more agents start, and nothing more is checked or merged. Terminals stay open and nothing is deleted: the
+            shared branch and every agent&apos;s work stay where they are. A stopped run cannot be resumed.
+          </div>
+        ) : null}
+
+        {error ? (
+          <div className={styles.error} role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        <div className={styles.actions}>
+          <Button onClick={onClose}>{ask.kind === 'ready' ? 'Close' : 'Cancel'}</Button>
+          {ask.kind === 'blocked' || ask.kind === 'exhausted' ? stop : null}
+          {ask.kind === 'commands' ? (
+            <Button
+              variant="primary"
+              disabled={busy || changed || !read.commandsOffered}
+              onClick={() => void send('approve-commands', { hash: read.commandsOffered })}
+            >
+              Approve and run
+            </Button>
+          ) : null}
+          {ask.kind === 'question' && question ? (
+            <Button
+              variant="primary"
+              disabled={busy || (question.check ? !option : !answerText(option, note))}
+              onClick={() => void send('answer', { questionId: question.id, text: answerText(option, note) })}
+            >
+              Send answer
+            </Button>
+          ) : null}
+          {ask.kind === 'blocked' ? (
+            <Button variant="primary" disabled={busy} onClick={() => void send('resume')}>
+              Try again
+            </Button>
+          ) : null}
+          {ask.kind === 'exhausted' ? (
+            <>
+              <Button disabled={busy || !note.trim()} onClick={() => void send('accept', { reason: note.trim() })}>
+                Accept the failure
+              </Button>
+              <Button variant="primary" disabled={busy} onClick={() => void send('retry')}>
+                One more round
+              </Button>
+            </>
+          ) : null}
+          {ask.kind === 'ready' ? (
+            <Button variant="primary" onClick={onFinishBranch}>
+              Finish branch
+            </Button>
+          ) : null}
+          {ask.kind === 'stop' ? (
+            <Button variant="primary" disabled={busy} onClick={() => void send('stop')}>
+              Stop the run
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </Modal>
+  );
+}

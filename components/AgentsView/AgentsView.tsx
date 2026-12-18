@@ -22,7 +22,9 @@ import {
   getTasks,
   listWorkspaces,
   mergeTask,
+  reopenLead,
   reviewTask,
+  runAction,
   sendTaskGoal,
   startLead,
   startTask,
@@ -31,17 +33,22 @@ import {
   type Lead,
   type LiveSession,
   type Plan,
+  type TabMeta,
   type Task,
   type WorkspaceFinishMode,
 } from '../../lib/client/api';
 import { useFlip } from '../../lib/client/use-flip';
 import type { ProviderId, SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
+import { currentRuns, isManaged, type Run } from '../../lib/client/runs';
 import { modelLabel, useModels } from '../../lib/client/models';
+import { rolesInUse } from '../../lib/client/run-plan';
 import { unmetTasks } from '../../lib/client/task-form';
 import ModelSelect from '../ModelSelect/ModelSelect';
 import NeedsYou from '../NeedsYou/NeedsYou';
 import ReviewResult from '../ReviewResult/ReviewResult';
+import RunDialog, { type RunAsk } from '../RunStrip/RunDialog';
+import RunStrip from '../RunStrip/RunStrip';
 import PlanModal from '../PlanModal/PlanModal';
 import TaskModal from '../TaskModal/TaskModal';
 import WorkspaceFinishPrompt from '../WorkspaceFinishPrompt/WorkspaceFinishPrompt';
@@ -155,6 +162,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const [tasks, setTasks] = useState<Task[] | null>(null); // null = not loaded yet
   const [leads, setLeads] = useState<Lead[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
+  const [allRuns, setAllRuns] = useState<Run[]>([]);
+  const [refetch, setRefetch] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const agentKey = cards.map((c) => c.ptyId + c.bucket).join(',');
   useEffect(() => {
@@ -165,12 +174,14 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         setTasks(r.tasks);
         setLeads(r.leads);
         setPlans(r.plans);
+        setAllRuns(r.runs);
       })
       .catch((e: Error) => !cancelled && setError(e.message));
     return () => {
       cancelled = true;
     };
-  }, [taskPing, agentKey]);
+  }, [taskPing, agentKey, refetch]);
+  const runs = currentRuns(allRuns, plans);
 
   const openAgent = (task: Task, ptyId: string, branch?: string, provider = task.provider) => {
     const name = state.projects.find((p) => p.id === task.projectId)?.name ?? task.projectId;
@@ -187,6 +198,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks, state.tabs]);
 
+  const [ask, setAsk] = useState<RunAsk | null>(null);
   const [planFor, setPlanFor] = useState<{ id: string; name: string } | null>(null);
   // Finishing a shared branch: the same prompt and route as any other workspace.
   const [finish, setFinish] = useState<{ plan: Plan; filesChanged: number; busy?: boolean; error?: string } | null>(null);
@@ -247,7 +259,9 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   }
 
   async function lead(project: { id: string; name: string }) {
-    const { ptyId, tabMeta } = await startLead(project.id, leadModel);
+    showLead(project, await startLead(project.id, leadModel));
+  }
+  function showLead(project: { id: string; name: string }, { ptyId, tabMeta }: { ptyId: string; tabMeta: TabMeta }) {
     setLeads((cur) => [...cur.filter((l) => l.projectId !== project.id), { projectId: project.id, ptyId }]);
     dispatch({
       type: 'openTerm',
@@ -315,7 +329,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
 
   const items = boardItems(cards, tasks ?? [], leads);
   const colors = botColors(items.map((i) => i.id), BOT_COLORS);
-  const needs = needsYou(items, plans);
+  const needs = needsYou(items, plans, runs, leads);
   const allBoards = boardsByProject(items, state.projects);
 
   const [savedProject, setSavedProject] = useState(() => localStorage.getItem(PROJECT_KEY) ?? '');
@@ -341,11 +355,14 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     else return;
     dispatch({ type: 'setView', view: 'tabs' });
   }
-  function resolveNeed({ id, kind, projectId, ptyId, taskId }: Need) {
-    if (kind === 'plan') setPlanFor({ id: projectId, name: projectName(projectId) });
+  function resolveNeed({ id, kind, projectId, ptyId, taskId, runId, questionId }: Need) {
+    const project = { id: projectId, name: projectName(projectId) };
+    if (kind === 'plan') setPlanFor(project);
     else if (ptyId) openCard(ptyId);
+    else if (kind === 'lead') void act(project, async () => showLead(project, await reopenLead(projectId)));
+    else if (runId && !taskId) setAsk({ runId, questionId, kind: questionId ? 'question' : (kind as RunAsk['kind']) });
     else if (kind === 'waiting' && taskId) void act({ id: taskId }, () => sendTaskGoal(taskId));
-    else boardRef.current?.querySelector<HTMLElement>(`[data-flip-id="${CSS.escape(id)}"]`)?.focus();
+    else boardRef.current?.querySelector<HTMLElement>(`[data-flip-id="${CSS.escape(taskId ?? id)}"]`)?.focus();
   }
 
   if (cards.length === 0 && !tasks?.length && !needs.length) {
@@ -380,11 +397,13 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     const unmet = task.state === 'todo' ? unmetTasks(task.after, tasks ?? []) : [];
     const mergeable = task.base && task.review?.verdict === 'pass' && !task.reviewStale;
     const off = busy.has(task.id);
+    const managed = isManaged(runs, task);
     const setCheck = (i: number, done: boolean) =>
       updateTask(task.id, { checks: task.checks.map((c, j) => (j === i ? { ...c, done } : c)) });
     return (
       <div className={styles.task}>
-        {task.fromLead && task.state === 'todo' && !task.queued ? (
+        {managed && task.state === 'todo' ? <span className={styles.owns}>The run starts it when it is its turn.</span> : null}
+        {task.fromLead && task.state === 'todo' && !task.queued && !managed ? (
           <span className={styles.suggested}>Suggested by the lead agent. Start it to approve.</span>
         ) : null}
         {unmet.length ? (
@@ -415,7 +434,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             >
               Don’t start
             </Button>
-          ) : task.ptyId ? null : (
+          ) : task.ptyId || (managed && task.state === 'todo') ? null : (
             <Button variant="chip" disabled={off} onClick={() => void act(task, () => start(task))}>
               {task.state !== 'todo' ? 'Start again' : unmet.length ? 'Start when ready' : 'Start'}
             </Button>
@@ -430,7 +449,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               Send goal
             </Button>
           ) : null}
-          {column === 'review' && !task.reviewing ? (
+          {column === 'review' && !managed && !task.reviewing ? (
             <Button
               variant="chip"
               disabled={off}
@@ -440,7 +459,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               {task.review ? 'Review again' : 'Review'}
             </Button>
           ) : null}
-          {column === 'review' && mergeable && !task.reviewing ? (
+          {column === 'review' && !managed && mergeable && !task.reviewing ? (
             <Button
               variant="chip"
               disabled={off}
@@ -450,19 +469,39 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               Merge into {task.base}
             </Button>
           ) : null}
-          {column === 'review' ? (
+          {column === 'review' && !managed ? (
             <Button variant="chip" disabled={off} onClick={() => void act(task, () => updateTask(task.id, { state: 'done' }))}>
               Mark done
             </Button>
           ) : null}
-          {task.state === 'todo' ? (
+          {task.state === 'todo' && !managed ? (
             <Button variant="link" disabled={off} onClick={() => setModal({ task })}>
               Edit
             </Button>
           ) : null}
-          {task.ptyId ? null : renderDelete(task)}
+          {task.ptyId || managed ? null : renderDelete(task)}
         </div>
       </div>
+    );
+  };
+
+  const askedRun = runs.find((r) => r.id === ask?.runId);
+  const renderRun = (run: Run) => {
+    const used = rolesInUse(run.spec).flatMap((role) => run.spec.models[role] ?? []);
+    const control = (action: 'pause' | 'resume') => () => void act(run, () => runAction(run.id, action));
+    return (
+      <RunStrip
+        key={run.id}
+        run={run}
+        tasks={tasks ?? []}
+        models={[...new Set(used.map((m) => modelLabel(models[m.provider], m.model)))].join(', ')}
+        working={items.filter((i) => i.task && isManaged([run], i.task) && i.agent?.bucket === 'working').length}
+        busy={busy.has(run.id)}
+        onPause={control('pause')}
+        onResume={control('resume')}
+        onStop={() => setAsk({ runId: run.id, kind: 'stop' })}
+        onOpenTerminal={openCard}
+      />
     );
   };
 
@@ -507,11 +546,12 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         <div className={styles.cardMain}>
           <span className={styles.cardTop}>
             <AgentBot provider={task.provider} color={colors.get(id)!} />
-            <span className={styles.goal}>{task.goal}</span>
+            <span className={styles.goal}>{task.name ?? task.goal}</span>
           </span>
-          {task.branch || task.model ? (
+          {task.branch || task.model || task.role ? (
             <span className={styles.cardMeta}>
               {task.branch ? <BranchLabel branch={task.branch} /> : null}
+              {task.role ? <span>{task.role}</span> : null}
               {task.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
             </span>
           ) : null}
@@ -563,6 +603,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     const thought = items.filter((i) => i.kind !== 'tool').pop();
     const last = items[items.length - 1];
     const open = expanded.has(card.ptyId);
+    const leadOf = leads.find((l) => l.ptyId === card.ptyId);
     const quietMs = card.bucket === 'working' && last ? now - last.ts : 0;
     return (
       <>
@@ -582,7 +623,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               <StatusDot status={DOT[column]} size={7} />
             )}
             {column === 'lead' ? <span className={styles.leadTag}>Lead</span> : null}
-            <span className={task ? styles.goal : styles.cardTitle}>{task?.goal ?? card.title}</span>
+            <span className={task ? styles.goal : styles.cardTitle}>{task ? (task.name ?? task.goal) : card.title}</span>
           </span>
           <span className={styles.cardMeta}>
             {card.branch ? (
@@ -591,7 +632,11 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                 <BranchLabel branch={card.branch} />
               </span>
             ) : null}
+            {task?.role ? <span>{task.role}</span> : null}
             {task?.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
+            {column === 'lead' && leadOf?.model ? (
+              <span>{modelLabel(models[leadOf.provider ?? LEAD_PROVIDER], leadOf.model)}</span>
+            ) : null}
             {column === 'lead' ? <span>{LEAD_STATUS[card.bucket]}</span> : null}
             {ago(card.lastActivityTs, now) ? <span>{ago(card.lastActivityTs, now)}</span> : null}
             {dur(card, now) ? <span>{dur(card, now)}</span> : null}
@@ -638,7 +683,23 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     <div className={styles.boards} ref={boardRef}>
       {taskModal}
       {planFor ? (
-        <PlanModal project={planFor} plan={plans.find((p) => p.projectId === planFor.id)} onClose={() => setPlanFor(null)} />
+        <PlanModal project={planFor} plan={plans.find((p) => p.projectId === planFor.id)} running={runs.some((r) => r.projectId === planFor.id)} onClose={() => setPlanFor(null)} />
+      ) : null}
+      {ask && askedRun ? (
+        <RunDialog
+          key={`${ask.runId} ${ask.kind} ${ask.questionId}`}
+          ask={ask}
+          run={askedRun}
+          tasks={tasks ?? []}
+          onAsk={setAsk}
+          onFinishBranch={() => {
+            setAsk(null);
+            const plan = plans.find((p) => p.projectId === askedRun.projectId);
+            if (plan) void act({ id: plan.projectId }, () => openFinish(plan));
+          }}
+          onRefresh={() => setRefetch((n) => n + 1)}
+          onClose={() => setAsk(null)}
+        />
       ) : null}
       {finish ? (
         <WorkspaceFinishPrompt
@@ -690,6 +751,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             ) : null}
             {projects.some((p) => p.id === board.id) ? renderPlan(board) : null}
           </div>
+          {runs.filter((r) => r.projectId === board.id).map(renderRun)}
           <div className={styles.lead}>{board.cards.filter((c) => c.column === 'lead').map(renderItem)}</div>
           <div className={styles.board}>
             {COLUMNS.map((col) => {

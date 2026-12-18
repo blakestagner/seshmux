@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { needsYou, splitNeeds } from '../../lib/client/needs-you';
 import { boardItems } from '../../lib/client/task-board';
+import type { Run } from '../../lib/client/runs';
 import type { Lead, Plan, Task } from '../../lib/client/api';
 import { rollup, type AgentCardData } from '../../lib/client/status-rollup';
 
@@ -60,4 +61,44 @@ it('a project filter keeps its needs and counts the others', () => {
   expect(splitNeeds(all, 'A').here.map((n) => n.projectId)).toEqual(['A', 'A']);
   expect(splitNeeds(all, 'A').elsewhere).toBe(2);
   expect(splitNeeds(all, '')).toEqual({ here: all, elsewhere: 0 });
+});
+
+describe('needsYou for runs', () => {
+  const run = (over: Partial<Run>): Run => ({
+    id: 'r', projectId: 'p', branch: 'f', stage: 'build', status: 'running', round: 0, reviewRounds: 0,
+    spec: { why: '', models: {} as never, checks: [], agents: [], reviewers: [], atOnce: 1, repairRounds: 2 },
+    taskIds: {}, agents: {}, commands: [], results: [], accepted: [], defects: [], questions: [], startedAt: 1, ...over,
+  });
+  const of = (over: Partial<Run>, leads: Lead[] = [], tasks: Task[] = [], agents: AgentCardData[] = []) =>
+    needsYou(boardItems(agents, tasks, leads), [], [run(over)], leads).map((n) => [n.kind, n.text]);
+  const check = (id: string, command?: string) => ({ id, name: 'Check ' + id, proves: 'p', command });
+
+  it('asks nothing while it runs, is paused or the lead is deciding', () => {
+    expect(of({})).toEqual([]);
+    expect(of({ status: 'paused', questions: [{ id: 'q', text: 'x', options: [], recommendation: '' }] })).toEqual([]);
+    expect(of({ status: 'lead' }, [{ projectId: 'p', ptyId: 'l' }])).toEqual([]);
+  });
+
+  it('has one need for each thing only the user can do', () => {
+    expect(of({ status: 'approve-commands', commands: [check('a', 'npm test'), check('b')] })).toEqual([['commands', 'Approve 1 check command']]);
+    expect(of({ status: 'lead' }, [{ projectId: 'q', ptyId: 'l' }])).toEqual([['lead', 'The run is waiting for its lead agent, which is closed']]);
+    expect(of({ status: 'blocked', note: 'Setup failed' })).toEqual([['blocked', 'Setup failed']]);
+    expect(of({ status: 'exhausted' })[0][0]).toBe('exhausted');
+    expect(of({ status: 'ready' })[0][0]).toBe('ready');
+  });
+
+  it('lists each question, and a check nobody could confirm', () => {
+    const q = { options: [], recommendation: '' };
+    expect(
+      of({ status: 'user', commands: [check('a')], questions: [{ id: '1', text: 'Keep the URLs?', ...q }, { id: '2', text: 't', check: { id: 'a', commit: 'c' }, ...q }] }),
+    ).toEqual([['question', 'Question: Keep the URLs?'], ['unverified', 'Nobody could confirm: Check a']]);
+  });
+
+  it('links a stuck agent to its terminal, once', () => {
+    const stuck = { taskIds: { a: 't' }, agents: { a: { phase: 'working' as const, attempts: 0, stuck: 'no report' } } };
+    const t = task('t', { ptyId: 'x', name: 'Admin' });
+    const leads: Lead[] = [];
+    const list = needsYou(boardItems([agent('x', 'waiting')], [t], leads), [], [run(stuck)], leads);
+    expect(list).toMatchObject([{ kind: 'blocked', text: '"Admin" is stuck: no report', ptyId: 'x', taskId: 't' }]);
+  });
 });
