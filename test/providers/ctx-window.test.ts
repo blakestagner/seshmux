@@ -9,6 +9,10 @@ describe('windowForModel', () => {
     expect(windowForModel('claude-opus-5')).toBe(1_000_000);
   });
 
+  it('gives haiku 5.5 the 400k that Claude Code shows for it', () => {
+    expect(windowForModel('claude-haiku-5-5')).toBe(400_000);
+  });
+
   it('defaults everything else to 200k', () => {
     expect(windowForModel('claude-sonnet-5')).toBe(200_000); // sonnet stays 200k, matches Claude Code TUI
     expect(windowForModel('claude-sonnet-4-6')).toBe(200_000);

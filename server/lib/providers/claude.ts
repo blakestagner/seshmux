@@ -71,7 +71,9 @@ const WINDOW_1M_PREFIXES = ['opus-4-5', 'opus-4-6', 'opus-4-7', 'opus-4-8', 'opu
 export function windowForModel(model: string): number {
   const m = model.toLowerCase();
   if (WINDOW_1M_PREFIXES.some((p) => m.includes(p))) return 1_000_000;
-  // Sonnet/haiku/unknown all default to 200k. Claude Code's TUI reports sonnet against its
+  // The model has 1M, but Claude Code gives it 400k: a real session showed 54% at 216k tokens.
+  if (m.includes('haiku-5-5')) return 400_000;
+  // Sonnet/older haiku/unknown all default to 200k. Claude Code's TUI reports sonnet against its
   // 200k default deployment window (1M sonnet is opt-in beta) and this meter must match the
   // TUI — empirically confirmed: a real Sonnet 4.6 session shows 62k/200k=31% in both. Do
   // NOT map sonnet to 1M.
