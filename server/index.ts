@@ -329,6 +329,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     write: defaultWrite,
     statusOf: (ptyId: string) => hub.getStatusExplain(ptyId)?.status,
     onChanged: () => hub.emit({ event: 'tasks' }),
+    whyNot: (): string | null => sole.whyNot(),
   };
   const { activeRun } = await import('./lib/runs');
   const { createRunEngine } = await import('./lib/run-engine');
@@ -356,41 +357,45 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     reviewer,
     starter,
     activeRun,
+    whyNot: agentDeps.whyNot,
     onPlanApproved: async (projectId: string) => void (await engine.startRun(projectId)),
   });
   await f.register((await import('./routes/runs')).default, { engine, onChanged: agentDeps.onChanged });
-  // Agents go idle, close and write reports without telling anyone, so runs look for that.
-  void engine.tick();
-  const runTimer = setInterval(() => void engine.tick(), 5000);
-  f.addHook('onClose', async () => clearInterval(runTimer));
-  void starter.advance(); // a task may have come free just as the last server stopped
-  try {
-    const { startLeadListener } = await import('./lib/bridge/lead-socket');
-    const { createLeadTools } = await import('./lib/lead-tools');
-    const { join } = await import('node:path');
-    const { configDir } = await import('./daemon-client');
-    await startLeadListener({
-      socketPath: join(configDir(), 'lead.sock'),
-      onRequest: createLeadTools({
-        ...agentDeps,
-        parseTask,
-        resolveRepo: defaultResolveRepo,
-        review: (task) => reviewer.start(task),
-        reviewing: (id) => reviewer.phaseOf(id),
-        activeRun,
-        decide: (projectId, decision) => engine.decide(projectId, decision),
-        lastMessage: async (task, ptyId) => {
-          const sessionId = (await readEntries()).find((e) => e.ptyId === ptyId)?.sessionId;
-          const provider = (await getProviders()).find((p) => p.id === task.provider);
-          if (!sessionId || !provider) return undefined;
-          const items = await provider.activity(task.projectId, sessionId);
-          return items.filter((i) => i.kind === 'message').pop()?.text;
-        },
-      }),
-    });
-  } catch (e) {
-    console.error('[seshmux] lead agent tools unavailable:', (e as Error).message);
-  }
+  // Agents go idle, close and write reports without telling anyone, so runs look for that. Queued
+  // tasks too: another server on this config folder can change them.
+  const lookAgain = () => {
+    void engine.tick();
+    void starter.advance();
+  };
+  const { createLeadTools } = await import('./lib/lead-tools');
+  const { createSoleServer } = await import('./lib/sole-server');
+  const { join } = await import('node:path');
+  const { configDir } = await import('./daemon-client');
+  const sole = createSoleServer({
+    socketPath: join(configDir(), 'lead.sock'),
+    onOwned: lookAgain,
+    onRequest: createLeadTools({
+      ...agentDeps,
+      parseTask,
+      resolveRepo: defaultResolveRepo,
+      review: (task) => reviewer.start(task),
+      reviewing: (id) => reviewer.phaseOf(id),
+      activeRun,
+      decide: (projectId, decision) => engine.decide(projectId, decision),
+      lastMessage: async (task, ptyId) => {
+        const sessionId = (await readEntries()).find((e) => e.ptyId === ptyId)?.sessionId;
+        const provider = (await getProviders()).find((p) => p.id === task.provider);
+        if (!sessionId || !provider) return undefined;
+        const items = await provider.activity(task.projectId, sessionId);
+        return items.filter((i) => i.kind === 'message').pop()?.text;
+      },
+    }),
+  });
+  const runTimer = setInterval(lookAgain, 5000);
+  f.addHook('onClose', async () => {
+    clearInterval(runTimer);
+    sole.close();
+  });
   // Read-only subagent-transcript viewer. onOpen starts the lazy per-session chokidar
   // watch → {event:'subagents'} pings drive live-refetch.
   await f.register((await import('./routes/subagents')).default, {

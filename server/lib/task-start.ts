@@ -13,6 +13,7 @@ export interface StarterDeps {
   resolveRepo: (projectId: string) => Promise<string | null>;
   listLivePtys: ListLivePtys;
   onChanged: () => void;
+  whyNot?: () => string | null; // why this server may not start queued tasks (sole-server.ts)
   activeRun?: (projectId: string) => Promise<{ id: string; taskIds?: Record<string, string> } | null>;
   // Injectable for tests.
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
@@ -107,6 +108,7 @@ export function createStarter(deps: StarterDeps) {
 
   /** Starts every queued task that no longer waits for anything. Never throws. */
   async function advance(): Promise<void> {
+    if (deps.whyNot?.()) return;
     try {
       const tasks = await store.listTasks();
       for (const task of tasks) {

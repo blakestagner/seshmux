@@ -320,6 +320,16 @@ describe('/api/tasks', () => {
     _resetLedgerForTest();
   });
 
+  it('approves no plan while another server manages the runs', async () => {
+    const onPlanApproved = vi.fn(async () => {});
+    const f = Fastify();
+    await f.register(taskRoutes, { resolveRepo: async () => dir, whyNot: () => 'Another server', onPlanApproved });
+    const r = await f.inject({ method: 'PUT', url: '/api/plans', payload: { projectId: 'p', contract: 'x' } });
+    expect([r.statusCode, r.json()]).toEqual([409, { error: 'Another server' }]);
+    expect((await f.inject({ url: '/api/tasks' })).json().plans).toEqual([]);
+    expect(onPlanApproved).not.toHaveBeenCalled();
+  });
+
   it('approving a plan with agents starts its run once, also on a double click', async () => {
     const repo = join(dir, 'repo');
     execFileSync('git', ['init', '-q', '-b', 'main', repo]);

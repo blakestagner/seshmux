@@ -44,6 +44,7 @@ export interface TaskRouteDeps {
   isProvider?: (id: string) => Promise<boolean>;
   checkModel?: ModelCheck;
   activeRun?: PlanDeps['activeRun'];
+  whyNot?: () => string | null; // why this server may not carry out plans (sole-server.ts)
   /** The user approved a plan with agents: start its run, or let it go on. */
   onPlanApproved?: (projectId: string) => Promise<void>;
   statusOf?: PromoteDeps['statusOf']; // without it no chat counts as idle, so none can be promoted
@@ -292,6 +293,8 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const { projectId, contract, branch, spec } = req.body ?? {};
     const repo = typeof projectId === 'string' && projectId ? await resolveRepo(projectId) : null;
     if (typeof projectId !== 'string' || !repo) return reply.code(404).send({ error: 'project not found' });
+    const why = deps.whyNot?.();
+    if (why) return reply.code(409).send({ error: why });
     const key = `plan ${projectId}`;
     if (starting.has(key)) return reply.code(409).send({ error: 'The plan is already being saved' });
     starting.add(key);

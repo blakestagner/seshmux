@@ -30,6 +30,7 @@ export interface ReviewDeps {
   onChanged: () => void;
   onMerged?: () => void;
   activeRun?: (projectId: string) => Promise<{ id: string; branch?: string } | null>;
+  whyNot?: () => string | null; // why this server may not review or merge (sole-server.ts)
   // Injectable for tests.
   head?: (dir: string) => Promise<{ commit: string; dirty: boolean }>;
   base?: (dir: string, branch?: string) => Promise<string>;
@@ -252,7 +253,9 @@ export function createReviewer(deps: ReviewDeps) {
   }
 
   /** A run reviews and merges its own agents, and nothing else may reach its shared branch. */
-  async function refuseInRun(task: Task, reviewing = false): Promise<void> {
+  async function refuse(task: Task, reviewing = false): Promise<void> {
+    const why = deps.whyNot?.();
+    if (why) throw new Error(why);
     const run = await deps.activeRun?.(task.projectId);
     if (!run) return;
     if (task.runId === run.id) throw new Error('This agent is part of the run, which reviews and merges its work itself');
@@ -282,7 +285,7 @@ export function createReviewer(deps: ReviewDeps) {
             `Not merged: the reviewer could not confirm ${open} check${open === 1 ? '' : 's'}. Confirm yourself, then press Merge.`,
           );
         }
-        await refuseInRun(task);
+        await refuse(task);
         const conflicts = await merge(id, commit);
         if (!conflicts.length) {
           deps.onMerged?.();
@@ -307,7 +310,7 @@ export function createReviewer(deps: ReviewDeps) {
     async merge(task: Task): Promise<void> {
       if (running.has(task.id)) throw new Error('This task is being reviewed');
       if (!task.dir || !task.base || task.state !== 'started') throw new Error('This task has nothing to merge');
-      await refuseInRun(task);
+      await refuse(task);
       running.set(task.id, 'reviewing');
       try {
         if (task.review?.verdict !== 'pass' || (await ready(task)) !== task.review.commit) {
@@ -329,7 +332,7 @@ export function createReviewer(deps: ReviewDeps) {
     async start(task: Task): Promise<void> {
       if (running.has(task.id)) throw new Error('This task is already being reviewed');
       if (!task.dir || task.state !== 'started') throw new Error('There is no work to review yet');
-      await refuseInRun(task, true);
+      await refuse(task, true);
       running.set(task.id, 'reviewing');
       try {
         const ptyId = await ptyOf(task.dir);
