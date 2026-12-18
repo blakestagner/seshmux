@@ -11,6 +11,7 @@ import type { PromoteDeps } from '../../server/lib/lead-promote';
 import { _resetLeadsForTest, listLeads, saveLead } from '../../server/lib/leads';
 import { _resetLedgerForTest, addEntry, updateEntry } from '../../server/lib/live-ledger';
 import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
+import { _resetRunsForTest, saveRun, type Run } from '../../server/lib/runs';
 import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
 
 let dir: string;
@@ -57,6 +58,7 @@ beforeEach(() => {
   prev = process.env.SESHMUX_CONFIG_DIR;
   process.env.SESHMUX_CONFIG_DIR = dir;
   _resetTasksForTest();
+  _resetRunsForTest();
   _resetScratchStoreForTest();
   _resetLeadsForTest();
   _resetPlansForTest();
@@ -67,6 +69,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   _resetTasksForTest();
+  _resetRunsForTest();
   _resetScratchStoreForTest();
   _resetLeadsForTest();
   _resetPlansForTest();
@@ -218,15 +221,19 @@ describe('/api/tasks', () => {
     const activeRun = (async () => ({ id: 'r', taskIds: {}, spec: { agents: [] } })) as unknown as TaskRouteDeps['activeRun'];
     const call = app(false, { activeRun });
     await approvePlan('p', dir, { contract: 'Goal: the run' });
+    await saveRun({
+      id: 'r', projectId: 'p', status: 'running', instructions: 'Use port 1',
+      commands: [{ id: 'c1', name: 'login works', proves: 'x' }], decisions: [],
+    } as unknown as Run);
     for (const runId of [undefined, 'r']) {
       const { id } = (await call('POST', '', { ...NEW, model: 'haiku' })).body;
-      await updateTask(id, { runId });
+      await updateTask(id, { runId, role: runId ? 'harness' : undefined });
       await call('POST', `/${id}/start`);
       written = [];
       await call('POST', `/${id}/send`);
       const { firstPrompt } = start.mock.lastCall![0];
       expect(written[0]).toBe(`\u001b[200~${firstPrompt}\u001b[201~`);
-      expect(firstPrompt.includes('Goal: the run')).toBe(!!runId);
+      for (const part of ['Goal: the run', 'c1: login works', 'Use port 1']) expect(firstPrompt.includes(part)).toBe(!!runId);
     }
   });
 

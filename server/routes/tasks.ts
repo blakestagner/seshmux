@@ -21,6 +21,7 @@ import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
+import { runBrief } from '../lib/run-prompts';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
 import type * as workspaces from '../lib/workspaces';
@@ -239,7 +240,8 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const task = await find(req.params.id);
     const ptyId = task?.dir ? (await agentPtys()).get(task.dir) : undefined;
     if (!task || !ptyId) return reply.code(409).send({ error: 'This task has no running agent' });
-    await tell(write, ptyId, store.taskPrompt(task, task.standalone ? '' : await approvedContract(task.projectId)));
+    const contract = task.standalone ? '' : await approvedContract(task.projectId);
+    await tell(write, ptyId, store.taskPrompt(task, contract, await runBrief(task)));
     await store.updateTask(task.id, { promptSent: true });
     changed();
     return { ok: true };
