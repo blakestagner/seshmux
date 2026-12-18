@@ -389,6 +389,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
       reviewing: (id) => reviewer.phaseOf(id),
       activeRun,
       decide: (projectId, decision) => engine.decide(projectId, decision),
+      leadTooOld: (projectId) => engine.leadTooOld(projectId),
       lastMessage: async (task, ptyId) => {
         const sessionId = (await readEntries()).find((e) => !e.endedAt && e.ptyId === ptyId)?.sessionId;
         const provider = (await getProviders()).find((p) => p.id === task.provider);

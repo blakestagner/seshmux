@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configDir } from '../../server/daemon-client';
-import { startLeadListener, requestLead, type LeadRequest } from '../../server/lib/bridge/lead-socket';
+import { LEAD_TOOLS, startLeadListener, requestLead, type LeadRequest } from '../../server/lib/bridge/lead-socket';
 import { createLeadTools, MAX_WORKERS } from '../../server/lib/lead-tools';
 import { approvePlan } from '../../server/lib/plans';
 import { saveLead } from '../../server/lib/leads';
@@ -18,11 +18,12 @@ let reviewed: string[];
 const repo = join(configDir(), 'repo');
 let run: Run | null;
 let decided: StageDecision[];
+let tooOld: string[];
 let close: () => Promise<void>;
 const live = [{ ptyId: 'a', cwd: '/wt' }];
 const sock = () => join(configDir(), 'lead.sock');
-const call = (method: LeadRequest['method'], params = {}, token = 'tok') =>
-  requestLead(sock(), { token, method, params }, 5000) as Promise<any>;
+const call = (method: LeadRequest['method'], params = {}, token = 'tok', tools: number | undefined = LEAD_TOOLS) =>
+  requestLead(sock(), { token, tools, method, params }, 5000) as Promise<any>;
 
 beforeEach(async () => {
   for (const t of await listTasks()) await removeTask(t.id);
@@ -32,6 +33,7 @@ beforeEach(async () => {
   reviewed = [];
   run = null;
   decided = [];
+  tooOld = [];
   const onRequest = createLeadTools({
     listLivePtys: async () => live,
     write: async (_p, d) => void written.push(d),
@@ -44,6 +46,7 @@ beforeEach(async () => {
     reviewing: () => undefined,
     activeRun: async () => run,
     decide: async (_p, d) => void decided.push(d),
+    leadTooOld: async (p) => void tooOld.push(p),
     pollMs: 5,
   });
   ({ close } = await startLeadListener({ socketPath: sock(), onRequest }));
@@ -205,6 +208,16 @@ describe('lead tools', () => {
       });
       run!.taskIds[id] = id; // how the engine keeps extra agents
       await expect(call('start_agent', { goal: 'x', files: ['src/more/a.ts'] })).rejects.toThrow(/not finished/);
+    });
+
+    it('a lead from before an update decides nothing, and the user is told', async () => {
+      const old = requestLead(sock(), { token: 'tok', method: 'decide_stage', params: { proceed: true } }, 5000);
+      await expect(old).rejects.toThrow(/opened before seshmux was updated[^]*close this lead, reopen it/);
+      await expect(call('decide_stage', { proceed: true }, 'tok', LEAD_TOOLS - 1)).rejects.toThrow(/updated/);
+      expect([decided, tooOld]).toEqual([[], ['p', 'p']]);
+      await call('decide_stage', { proceed: true });
+      expect(decided).toHaveLength(1);
+      await call('list_agents', {}, 'tok', 0); // the rest still works
     });
 
     it('files of the run stay with their owner until it is ready, and the refusal says what to do instead', async () => {

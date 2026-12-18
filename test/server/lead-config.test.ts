@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
+import { LEAD_TOOLS } from '../../server/lib/bridge/lead-socket';
 import { LEAD_SERVER, writeLeadConfig } from '../../server/lib/leads';
 
 it('gives a lead the tools of this checkout when no seshmux launched the server', async () => {
@@ -26,6 +27,16 @@ it('gives a lead the tools of this checkout when no seshmux launched the server'
       send({ id: 2, method: 'tools/list' });
     }).finally(() => child.kill());
     for (const name of ['propose_plan', 'decide_stage', 'start_agent']) expect(tools).toContain(`"name":"${name}"`);
+    const listed = tools.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 2).result.tools;
+    const fields = listed.find((t: { name: string }) => t.name === 'decide_stage').inputSchema.properties;
+    const of = (key: string) => Object.keys(fields[key].items.properties).sort().join(' ');
+    // Does the server count on a new field? Then raise LEAD_TOOLS, or leads that are open now are asked for what they don't have.
+    expect({ version: LEAD_TOOLS, fields: Object.keys(fields).sort().join(' '), fix: of('fix'), forUser: of('forUser') }).toEqual({
+      version: 1,
+      fields: 'accept answers fix forUser instructions lessons noWork proceed sendTo',
+      fix: 'agent answer expected location problem',
+      forUser: 'finding options question recommendation',
+    });
   } finally {
     if (bin !== undefined) process.env.SESHMUX_BIN = bin;
   }

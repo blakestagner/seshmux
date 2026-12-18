@@ -399,13 +399,15 @@ export function applyDecision(run: Run, d: StageDecision): void {
   }
   run.note = undefined;
   // It may wait for something that is done, or that nobody started. Its no still counts: the second one stops the run.
-  const nothingOpen = back && !sendTo && !run.asking.length && run.stage !== 'harness' && !open.length && !questions.length;
-  if (nothingOpen && run.refused?.head !== run.head) {
+  // The same when it leaves out what follows from the user's answer.
+  const forgot = unused.length > 0 && !d.noWork;
+  const forNothing = back && !sendTo && !run.asking.length && run.stage !== 'harness' && !questions.length && (!open.length || forgot);
+  if (forNothing && run.refused?.head !== run.head) {
     run.refused = { head: run.head, why: d.instructions };
     return askLead(run);
   }
-  run.refused = undefined;
-  run.answered = unused.length && d.forUser.length && !sendTo && !d.noWork ? unused : undefined;
+  if (!forNothing) run.refused = undefined;
+  run.answered = forgot && !sendTo && (d.forUser.length || forNothing) ? unused : undefined; // kept for after Try again
   run.instructions = d.instructions;
   run.sendTo = sendTo;
   run.decided = back ? 'back' : fixes.length ? undefined : 'proceed'; // with a fix the stage goes on, and the lead is asked again after it
@@ -428,8 +430,8 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: st
     }
     Object.assign(state, { phase: 'working', message: answer(run, key), retried: true });
   }
-  // What it decided was before it knew the answer.
-  if (!asking.length && run.answered?.length && (decided === 'proceed' || canFix(run))) return askLead(run);
+  // What it decided was before it knew the answer. Unless it has been told, and said no again.
+  if (!asking.length && !run.refused && run.answered?.length && (decided === 'proceed' || canFix(run))) return askLead(run);
   if (decided === 'proceed') {
     if (!asking.length) nextStage(run);
     return;

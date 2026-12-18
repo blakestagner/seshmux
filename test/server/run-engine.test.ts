@@ -1308,7 +1308,10 @@ describe('the review stage', () => {
       expect(now.defects[0].accepted).toBeUndefined();
       await expect(engine.decide('p', decision({ noWork: 'later' }))).rejects.toThrow(new RegExp(`still open: ${d.id}`));
       // It does not go round for ever when the lead only says no again.
-      await engine.decide('p', decision({ proceed: false, instructions: 'the user decides' }));
+      const no = decision({ proceed: false, instructions: 'the user decides' });
+      await engine.decide('p', no);
+      expect((await run()).status).toBe('lead'); // told once that it left out the answer
+      await engine.decide('p', no);
       await drive(engine, reaches('exhausted'));
     }, 120_000);
   });
@@ -1338,6 +1341,48 @@ describe('the review stage', () => {
     await engine.decide('p', decision());
     await drive(engine, reaches('ready'));
     expect(turns.a).toBe(2);
+  }, 120_000);
+
+  it('a no that leaves out what the user answered is refused once, and keeps the answer', async () => {
+    const { engine, id, q } = await askedUser({ reviewers: ['security'] });
+    await engine.answer(id, q.id, 'Yes, include plurals');
+    await drive(engine, reaches('lead'));
+    const no = decision({ proceed: false, instructions: 'Foundation: add the plurals' });
+    told = [];
+    await engine.decide('p', no);
+    await drive(engine, (r) => r.status === 'lead' && told.some((t) => t.to === 'lead'));
+    expect(told.at(-1)!.text).toMatch(/"Foundation: add the plurals" That was not carried out[^]*Missing is fix[^]*The user answered: "Yes, include plurals"/);
+    await engine.decide('p', no);
+    await drive(engine, reaches('blocked'));
+
+    told = [];
+    await engine.resume(id);
+    await drive(engine, (r) => r.status === 'lead' && told.some((t) => /The user answered: "Yes, include plurals"/.test(t.text)));
+    await engine.decide('p', decision({ fix: [{ ...FIX, answer: 1 }] }));
+    lead = () => ({});
+    const end = await drive(engine, reaches('ready'));
+    expect([turns.a, end.refused]).toEqual([2, undefined]);
+  }, 120_000);
+
+  it.each(['after a stage', 'about a blocked agent'])('a lead with old tools stops the run with what to do, and nothing is lost (%s)', async (when) => {
+    const stuck = when !== 'after a stage';
+    acts.a = ({ dir, turn }) => (stuck && turn === 1 ? { status: 'blocked', questions: ['which colour?'] } : (commit(dir, 'src/a/x', 'good'), { status: 'done' }));
+    lead = () => null;
+    await approve({ agents: [agent('a')] });
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    const at = await drive(engine, reaches('lead'));
+    expect(at.asking).toEqual(stuck ? ['a'] : []);
+    await engine.leadTooOld('p');
+    const stopped = await run();
+    expect([stopped.status, stopped.note]).toEqual(['blocked', expect.stringMatching(/before seshmux was updated[^]*Close the lead and reopen it/)]);
+    await expect(engine.leadTooOld('p')).rejects.toThrow(/does not wait/);
+    await engine.resume(id);
+    const again = await drive(engine, reaches('lead'));
+    expect([again.asking, again.stage, again.note]).toEqual([at.asking, at.stage, undefined]);
+    lead = () => ({ answers: stuck ? [{ question: 'which colour?', answer: 'red', why: '' }] : [] });
+    await engine.decide('p', decision(lead(again) as Partial<StageDecision>));
+    await drive(engine, reaches('ready'));
   }, 120_000);
 
   it('tells the lead what was merged after an answer it has not settled', async () => {

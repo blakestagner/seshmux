@@ -351,6 +351,8 @@ export function createRunEngine(deps: RunEngineDeps) {
   const LEAD_GONE = 'The lead agent is closed. Reopen it, so that it can decide how the run goes on.';
   const LEAD_SILENT = 'The lead agent was asked twice and has not decided. Open its terminal.';
 
+  const LEAD_OLD = 'The lead agent was opened before seshmux was updated, so it lacks what it needs to decide. Close the lead and reopen it, and then choose Try again.';
+
   const leadIdleSince = new Map<string, number>(); // by its token
   const leadIdle = (token: string): number => {
     if (!leadIdleSince.has(token)) leadIdleSince.set(token, Date.now());
@@ -622,6 +624,13 @@ export function createRunEngine(deps: RunEngineDeps) {
       if (active?.status !== 'lead') throw new Error('The run does not wait for your decision now');
       await change(active.id, ['lead'], (run) => stages.applyDecision(run, decision));
       await copyDecisions(projectId, decision.lessons);
+    },
+
+    /** The lead decided with tools from before an update. The user has to reopen it; nothing it said is used. */
+    async leadTooOld(projectId: string): Promise<void> {
+      const active = await activeRun(projectId);
+      if (active?.status !== 'lead') throw new Error('The run does not wait for your decision now');
+      await change(active.id, ['lead'], (run) => block(run, LEAD_OLD));
     },
   };
 }

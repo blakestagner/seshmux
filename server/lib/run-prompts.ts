@@ -317,6 +317,13 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = [], {
     `${head} Call decide_stage.`,
     !run.asking.length &&
       run.refused &&
+      !!run.answered?.length &&
+      `You said not to go on: ${quoted(cut(run.refused.why, 1000))} That was not carried out. Nobody gets instructions without a field that says who, so the user's answer below still has no effect. Missing is ${
+        afterChecks ? 'fix, with proceed true, for each change that follows from it' : 'sendTo, with the key of the agent that must make the change'
+      }, or noWork if nothing has to change. If you say proceed false without these again, the run stops and the user has to decide.`,
+    !run.asking.length &&
+      run.refused &&
+      !run.answered?.length &&
       `You said not to go on: ${quoted(cut(run.refused.why, 1000))} But the run waits for nothing: no finding is open, no question to the user is open${
         afterChecks ? `, and every check passed on ${run.head.slice(0, 12)} or was accepted by the user` : ''
       }. Merged last: ${merged.slice(0, 5).map(quoted).join(', ') || 'nothing'}. If everything is done, use proceed true. If something must still change, ${

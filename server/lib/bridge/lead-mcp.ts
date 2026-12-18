@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { configDir } from '../../daemon-client';
-import { requestLead, type LeadRequest } from './lead-socket';
+import { LEAD_TOOLS, requestLead, type LeadRequest } from './lead-socket';
 
 // Sent by the server itself rather than as a first prompt, so a resumed lead has them too.
 const INSTRUCTIONS = `You are the lead agent for this project in seshmux. The user tells you what they want; you hand the work to other agents and keep track of it.
@@ -74,7 +74,7 @@ type Ask = (method: LeadRequest['method'], params: Record<string, unknown>, time
 export function createLeadMcpServer(
   token: string,
   ask: Ask = (method, params, timeoutMs) =>
-    requestLead(join(configDir(), 'lead.sock'), { token, method, params }, timeoutMs),
+    requestLead(join(configDir(), 'lead.sock'), { token, tools: LEAD_TOOLS, method, params }, timeoutMs),
 ): McpServer {
   const server = new McpServer({ name: 'seshmux-lead', version: '1.0.0' }, { instructions: INSTRUCTIONS });
   const run = async (method: LeadRequest['method'], params: Record<string, unknown>, timeoutMs = 30_000) => {

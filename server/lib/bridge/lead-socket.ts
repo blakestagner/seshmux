@@ -9,8 +9,13 @@ import { createServer, createConnection } from 'node:net';
 import { listenWithStaleRecovery } from './socket-listen';
 import { ipcPath } from '../ipc';
 
+/** Raise it when decide_stage gets a field that the server counts on. A lead keeps the tools it was opened
+ *  with, also when seshmux is updated meanwhile, and then it can't use the new field. */
+export const LEAD_TOOLS = 1;
+
 export interface LeadRequest {
   token: string;
+  tools?: number; // the LEAD_TOOLS it was opened with. Missing = from before there was one
   method: 'propose_plan' | 'start_agent' | 'list_agents' | 'message_agent' | 'review_agent' | 'decide_stage';
   params: Record<string, unknown>;
 }

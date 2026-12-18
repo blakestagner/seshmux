@@ -5,7 +5,7 @@
 
 import { z } from 'zod';
 import type { NIStatus } from './needs-input';
-import type { LeadRequest } from './bridge/lead-socket';
+import { LEAD_TOOLS, type LeadRequest } from './bridge/lead-socket';
 import { canLead, listLeads, type Lead } from './leads';
 import { canFix } from './run-stages';
 import { getPlan, proposePlan } from './plans';
@@ -35,6 +35,7 @@ export interface LeadToolDeps {
   onChanged: () => void;
   activeRun?: (projectId: string) => Promise<Run | null>;
   decide?: (projectId: string, decision: StageDecision) => Promise<void>;
+  leadTooOld?: (projectId: string) => Promise<void>; // it decided with tools from before an update
   checkModel?: typeof checkModel;
   pollMs?: number;
 }
@@ -276,7 +277,14 @@ export function createLeadTools(deps: LeadToolDeps) {
     if (!lead) throw new Error('This session is no longer the lead for its project.');
     const params = req.params && typeof req.params === 'object' ? req.params : {};
     if (req.method === 'propose_plan') return propose(lead.projectId, params);
-    if (req.method === 'decide_stage') return decide(lead.projectId, params);
+    if (req.method === 'decide_stage') {
+      if (!(Number(req.tools) >= LEAD_TOOLS)) {
+        await deps.leadTooOld?.(lead.projectId);
+        deps.onChanged();
+        throw new Error('Not used: this lead was opened before seshmux was updated, so its decide_stage lacks fields the run needs. Do not call it again. Tell the user to close this lead, reopen it, and then choose Try again at the run on the Agents board.');
+      }
+      return decide(lead.projectId, params);
+    }
     if (req.method === 'review_agent') return review(lead.projectId, params.id);
     if (req.method === 'start_agent') return start(lead, params);
     if (req.method === 'list_agents') return list(lead.token, lead.projectId, params.waitSec);
