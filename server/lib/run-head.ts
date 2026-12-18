@@ -32,21 +32,29 @@ export async function isUnmoved(run: Run): Promise<boolean> {
   return branch === run.head && folder === run.head;
 }
 
+/** The content git gives a merge. Anything else in it came from somewhere else, such as a hook. */
+const mergedTree = async (dir: string, into: string, commit: string) =>
+  (await git(dir, ['merge-tree', '--write-tree', into, commit])).split('\n')[0];
+
+/** Without this, every merge would look like someone else's. */
+export async function checkGit(dir: string): Promise<void> {
+  await mergedTree(dir, 'HEAD', 'HEAD').catch(() => {
+    throw new Error('Plans with agents need git 2.38 or newer');
+  });
+}
+
 /** After the engine's own merge of `commit`. Any other result is left for `checkHead` to find. */
 export async function followMerge(run: Run, commit: string): Promise<void> {
-  const [to, ...parents] = (await git(run.dir, ['rev-list', '--parents', '-n', '1', 'HEAD'])).trim().split(' ');
-  if (parents.join(' ') === `${run.head} ${commit}`) moveTo(run, to);
+  const to = (await git(run.dir, ['rev-parse', 'HEAD'])).trim();
+  if (await isOurs(run, to, [commit])) moveTo(run, to);
 }
 
 function moveTo(run: Run, head: string): void {
+  if (run.heads.includes(run.head)) run.heads.push(head); // not on top of kept commits, which nobody reviewed
   run.head = head;
-  run.heads.push(head);
 }
 
-/**
- * True when everything up to `to` is merges the engine made before a restart lost the save: of
- * exactly the commits that passed review, with exactly the content git gives such a merge.
- */
+/** True when everything up to `to` is merges as the engine makes them, of exactly the `passed` commits. */
 async function isOurs(run: Run, to: string, passed: string[]): Promise<boolean> {
   try {
     const list = (await git(run.dir, ['rev-list', '--first-parent', '--parents', `${run.head}..${to}`])).trim();
@@ -54,8 +62,7 @@ async function isOurs(run: Run, to: string, passed: string[]): Promise<boolean> 
     for (const line of list.split('\n').filter(Boolean).reverse()) {
       const [commit, first, second, ...more] = line.split(' ');
       if (first !== at || !passed.includes(second) || more.length) return false;
-      const [tree] = (await git(run.dir, ['merge-tree', '--write-tree', first, second])).split('\n');
-      if (tree !== (await git(run.dir, ['rev-parse', `${commit}^{tree}`])).trim()) return false;
+      if ((await mergedTree(run.dir, first, second)) !== (await git(run.dir, ['rev-parse', `${commit}^{tree}`])).trim()) return false;
       at = commit;
     }
     return at === to;

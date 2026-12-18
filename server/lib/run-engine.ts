@@ -18,7 +18,7 @@ import type { ProviderId } from './providers/types';
 import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
 import { ApprovalChanged, commandsHash, runChecks } from './run-checks';
-import { checkHead, isUnmoved } from './run-head';
+import { checkGit, checkHead, isUnmoved } from './run-head';
 import { addLessons, answerPrompt, leadPrompt, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
@@ -38,6 +38,7 @@ export interface RunEngineDeps {
   agentLimit: () => Promise<number>;
   onChanged: () => void;
   onMerged?: () => void;
+  whyNot?: () => string | null; // why this server may not act now (sole-server.ts)
   // Injectable for tests.
   ask?: (dir: string, prompt: string, model: RunModel) => Promise<{ provider: ProviderId; text: string }>;
   quietMs?: number; // how long an agent must be idle before it counts as stopped
@@ -100,6 +101,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     const apply = async (change: Apply) =>
       inTurn(async () => {
         try {
+          if (deps.whyNot?.()) return; // another server has the runs now, and does this again
           const now = (await listRuns()).find((r) => r.id === run.id);
           if (!now) return;
           const before = JSON.stringify(now);
@@ -389,6 +391,7 @@ export function createRunEngine(deps: RunEngineDeps) {
 
   /** Never throws. One at a time: a call during a tick makes it look once more. */
   function tick(): Promise<void> {
+    if (deps.whyNot?.()) return Promise.resolve();
     if (ticking) {
       again = true;
       return ticking;
@@ -404,9 +407,15 @@ export function createRunEngine(deps: RunEngineDeps) {
 
   // ---- the user and the lead
 
+  function mustAct(): void {
+    const why = deps.whyNot?.();
+    if (why) throw new Error(why);
+  }
+
   /** Changes the run `id` in its turn. Throws a message for the user, and then nothing is saved. */
   async function change(id: string, allowed: Run['status'][] | null, fn: (run: Run) => void | Promise<void>): Promise<void> {
     await inTurn(async () => {
+      mustAct();
       const run = (await listRuns()).find((r) => r.id === id);
       if (!run || run.status === 'stopped') throw new Error('This run has ended');
       if (allowed && !allowed.includes(run.status)) throw new Error('The run does not wait for that now. Look at it again.');
@@ -444,6 +453,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     /** Starts the project's approved plan, or lets its run go on with the plan as it is now. */
     async startRun(projectId: string): Promise<Run> {
       const id = await inTurn(async () => {
+        mustAct();
         const plan = await getPlan(projectId);
         if (!plan?.approved) throw new Error('Approve the plan first');
         const { spec, dir, branch } = plan;
@@ -452,6 +462,7 @@ export function createRunEngine(deps: RunEngineDeps) {
         if (problem) throw new Error(problem);
         const active = await activeRun(projectId);
         if (active && active.dir === dir) return active.id; // the tick sees that its plan changed
+        await checkGit(dir);
         const startCommit = (await git(dir, ['rev-parse', 'HEAD'])).trim();
         const run: Run = {
           id: randomUUID(), projectId, spec, planKey: '', branch, dir, startCommit, head: startCommit, heads: [startCommit],

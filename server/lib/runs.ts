@@ -87,7 +87,7 @@ export interface Run {
   dir: string;
   startCommit: string;
   head: string; // where the shared branch must be: anything else is not the engine's doing
-  heads: string[]; // every head the engine itself made, so all of it was reviewed
+  heads: string[]; // every head of which all content was reviewed
   stage: Stage;
   status: RunStatus;
   held?: RunStatus; // what it was when it was paused

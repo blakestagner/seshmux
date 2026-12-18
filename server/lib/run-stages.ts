@@ -225,6 +225,7 @@ async function reviewStage(run: Run, head: string, asks: Asks, contract: string)
     });
     return;
   }
+  if (!open.length && !run.heads.includes(head)) run.heads.push(head); // also what the user had kept was read
   if (!open.length || run.reviewRounds >= REVIEW_ROUNDS + run.extraRounds) return askLead(run);
   run.reviewRounds += 1;
   sendDefects(run, open);

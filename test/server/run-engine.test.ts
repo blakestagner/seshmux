@@ -857,6 +857,30 @@ describe('the shared branch', () => {
     expect(end.heads).not.toContain(git(end.dir, 'rev-parse', 'HEAD'));
   }, 60_000);
 
+  it('reviews all of an agent’s work when it adds a commit on top of kept work', async () => {
+    acts.a = ({ dir, turn, text }) => {
+      if (turn > 2) commit(dir, 'src/a/note', String(turn));
+      return bypass({ dir, turn, text });
+    };
+    reply = rejects;
+    const { engine } = build();
+    const { head } = await engine.startRun('p');
+    await keep(engine);
+    asked = [];
+    await drive(engine, () => asked.length > 1); // the kept commit, and then the one on top of it
+    for (const { prompt } of asked) expect(prompt).toContain(`git diff ${head} `);
+    expect((await taskOf('a')).merged).toBeUndefined();
+  }, 60_000);
+
+  it.skipIf(process.platform === 'win32')('asks when a hook put something else into the run’s own merge', async () => {
+    writeFileSync(join(repo, '.git/hooks/post-merge'), '#!/bin/sh\necho x > extra && git add extra && git update-ref HEAD $(git commit-tree $(git write-tree) -p HEAD^1 -p HEAD^2 -m merge)\n', { mode: 0o755 });
+    const { engine } = build();
+    const { head } = await engine.startRun('p');
+    const now = await drive(engine, (r) => r.questions.length > 0);
+    expect(git(now.dir, 'show', 'HEAD:extra')).toBe('x');
+    expect(now).toMatchObject({ status: 'user', head, heads: [head], questions: [{ moved: expect.any(String) }] });
+  }, 60_000);
+
   it('stops the run, or goes on by itself once the branch is back', async () => {
     acts.a = () => {};
     const { engine } = build({ quietMs: 60_000 });
@@ -892,6 +916,8 @@ describe('the shared branch', () => {
     expect(await run()).toMatchObject({ results: [], reviewedBy: {} });
     await drive(engine, reaches('ready'));
     expect(asked.map((a) => a.prompt.slice(0, 30))).toContainEqual(expect.stringMatching(/^Review the combined work/));
+    const end = await run();
+    expect(end.heads).toContain(end.head); // the reviewers read what was kept
   }, 60_000);
 
   it('a merge that only looks like the run’s own is not taken for it after a restart', async () => {

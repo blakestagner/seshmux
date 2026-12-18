@@ -153,7 +153,8 @@ export function createAgentSteps(deps: AgentStepDeps) {
 
   async function reviewAgent(run: Run, key: string, task: Task, contract: string): Promise<Apply> {
     const commit = run.agents[key].report!.commit;
-    const ref = (await isMerged(run, commit)) ? startOf(run, run.agents[key]) : run.head;
+    // Commits the user kept may be this agent's own, and then they are part of what is reviewed.
+    const ref = (await isMerged(run, commit)) || !run.heads.includes(run.head) ? startOf(run, run.agents[key]) : run.head;
     const from = await forkPoint(task.dir!, ref, commit);
     const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
     const review = await reviewWork(
