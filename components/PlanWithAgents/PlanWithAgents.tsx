@@ -59,7 +59,7 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
             until you approve it.
           </p>
           <p className={styles.text}>
-            The lead plans and hands out work. It can&apos;t edit files itself, so every change is made by an agent and
+            The lead plans and hands out work. Its editing tools are turned off, so changes are made by agents and then
             reviewed.
           </p>
           <p className={styles.text}>
