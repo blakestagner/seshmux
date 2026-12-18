@@ -335,11 +335,13 @@ function questionsOf(run: Run, asked: StageDecision['forUser'], open: Defect[]):
     if (about.length > 1) throw new Error(`Ask about one finding in each question. This one names ${about.map((d) => d.id).join(', ')}.`);
     const no = options.find((o) => LEAVES.test(o.trim()));
     if (no) throw new Error(`seshmux adds "${LEAVE}" to a question about a finding. Give only ways to fix it as options, so not "${no}".`);
+    const [d] = about;
     return {
       ...plain,
-      finding: about[0].id,
+      finding: d.id,
       options: [...(options.length ? options : ['Fix it now']), LEAVE],
-      text: `${question}\n\n"${LEAVE}" accepts this finding. Every other option starts the repair at once. Your own words go to the lead first.`,
+      // First what the reviewer found: the user must not accept more than the lead tells them.
+      text: `A reviewer found this (${d.kind}) in ${d.location}: ${d.actual.replace(/\.$/, '')}. Expected: ${d.expected.replace(/\.$/, '')}.\n\nThe lead asks: ${question}\n\n"${LEAVE}" accepts this finding. Every other option starts the repair at once. Your own words go to the lead first.`,
     };
   });
 }

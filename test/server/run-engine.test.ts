@@ -1269,7 +1269,7 @@ describe('the review stage', () => {
       await expect(engine.decide('p', decision({ forUser: [{ ...question, finding: 'nope' }] }))).rejects.toThrow(/no open finding nope/);
       await engine.decide('p', decision({ proceed: false, instructions: 'Hold until the user answers', forUser: [{ ...question, ...over }] }));
       const { id, questions } = await drive(engine, reaches('user'));
-      expect(questions).toMatchObject([{ finding: d.id, options: ['Rule A', 'Rule B', 'Leave it as it is'], text: expect.stringMatching(/Every other option starts the repair at once/) }]);
+      expect(questions).toMatchObject([{ finding: d.id, options: ['Rule A', 'Rule B', 'Leave it as it is'], text: expect.stringMatching(/^A reviewer found this \(data\) in src\/a\/x:1: unsafe\. Expected: safe\.\n\nThe lead asks: Finding [^]*Every other option starts the repair at once/) }]);
       [told, asked] = [[], []];
       return { engine, id, q: questions[0], d };
     };
