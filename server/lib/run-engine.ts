@@ -67,7 +67,19 @@ export function createRunEngine(deps: RunEngineDeps) {
     return result;
   }
 
+  /** In the same save as the status: what the user is asked to approve, as it is right now. */
+  async function offer(run: Run): Promise<void> {
+    run.commandsOffered = undefined;
+    if (run.status !== 'approve-commands') return;
+    try {
+      run.commandsOffered = await approvalHash(run);
+    } catch (e) {
+      block(run, errorText(e));
+    }
+  }
+
   async function save(run: Run, before?: string): Promise<void> {
+    await offer(run);
     if (JSON.stringify(run) === before) return;
     await saveRun(run);
     deps.onChanged();
@@ -244,7 +256,6 @@ export function createRunEngine(deps: RunEngineDeps) {
       return wants;
     }
     if (run.status === 'lead') await tellLead(run);
-    if (run.status === 'approve-commands') run.commandsOffered = await approvalHash(run);
     if (run.status !== 'running') return wants;
 
     if (run.questions.length) {
@@ -279,7 +290,17 @@ export function createRunEngine(deps: RunEngineDeps) {
           run,
           job: () => job(async (prompt) => (await ask(run.dir, prompt, run.spec.models.reviewer)).text),
         }),
-      checks: () => launch({ id: `${run.id}:checks`, run, job: () => checksJob(run), fails: block }, false),
+      checks: () => {
+        // They read the files in this folder, so nobody may be changing those meanwhile.
+        const ptyId = ptys.get(run.dir);
+        const status = ptyId && deps.statusOf(ptyId);
+        if (status === 'working' || status === 'waiting') {
+          run.note = CHECKS_WAIT;
+          return;
+        }
+        if (run.note === CHECKS_WAIT) run.note = undefined;
+        launch({ id: `${run.id}:checks`, run, job: () => checksJob(run), fails: block }, false);
+      },
     }, plan.contract);
     return wants;
   }
@@ -305,6 +326,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     }
   }
 
+  const CHECKS_WAIT = 'The checks wait for the agent that is working in the folder of the shared branch.';
   const LEAD_GONE = 'The lead agent is closed. Reopen it, so that it can decide how the run goes on.';
   const LEAD_SILENT = 'The lead agent was asked twice and has not decided. Open its terminal.';
 
@@ -444,16 +466,17 @@ export function createRunEngine(deps: RunEngineDeps) {
     },
 
     /** `hash` is the run's commandsOffered as the user read it, so nothing newer gets approved by it. */
-    approveCommands: (id: string, hash: string) =>
-      change(id, ['approve-commands'], async (run) => {
-        if (!hash || hash !== (await approvalHash(run))) {
-          throw new Error('The commands or their files changed after you opened them. Read them again.');
-        }
+    async approveCommands(id: string, hash: string): Promise<void> {
+      let same = false;
+      await change(id, ['approve-commands'], async (run) => {
+        same = !!hash && hash === run.commandsOffered && hash === (await approvalHash(run));
+        if (!same) return; // saving offers what is there now
         run.commandsApproved = hash;
-        run.commandsOffered = undefined;
         run.status = 'running';
         run.note = undefined;
-      }),
+      });
+      if (!same) throw new Error('The commands or their files changed while you were reading. Look at them again.');
+    },
 
     async answer(id: string, questionId: string, text: string): Promise<void> {
       let projectId = '';
@@ -470,11 +493,12 @@ export function createRunEngine(deps: RunEngineDeps) {
       await copyDecisions(projectId);
     },
 
-    async acceptFailure(id: string, reason: string): Promise<void> {
+    /** One failed check or finding, or without `target` everything that is open now. */
+    async acceptFailure(id: string, reason: string, target?: { checkId?: string; defectId?: string }): Promise<void> {
       let projectId = '';
       await change(id, ['exhausted'], async (run) => {
         projectId = run.projectId;
-        await stages.acceptAll(run, required(reason, 'The reason'));
+        if (!(await stages.accept(run, required(reason, 'The reason'), target))) return; // more is open
         run.status = 'running';
         run.note = undefined;
       });

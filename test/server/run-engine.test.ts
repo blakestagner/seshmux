@@ -272,11 +272,26 @@ describe('a run', () => {
     const { engine } = build();
     await engine.startRun('p');
     const { id, dir, commandsOffered } = await drive(engine, (r) => !!r.commandsOffered);
-    await expect(engine.approveCommands(id, '')).rejects.toThrow(/changed/);
-    commit(dir, 'checks/a.js', 'process.exit(1)');
-    await expect(engine.approveCommands(id, commandsOffered!)).rejects.toThrow(/Read them again/);
-    expect((await run()).commandsApproved).toBeUndefined();
-    await drive(engine, (r) => !!r.commandsOffered && r.commandsOffered !== commandsOffered);
+    const refused = async (hash: string) => {
+      await expect(engine.approveCommands(id, hash)).rejects.toThrow(/Look at them again/);
+      await engine.settled();
+      const now = await run();
+      expect(now).toMatchObject({ status: 'approve-commands', results: [] });
+      expect(now.commandsApproved).toBeUndefined();
+      return now.commandsOffered!;
+    };
+    expect(await refused('')).toBe(commandsOffered);
+    commit(dir, 'checks/a.js', 'process.exit(1)'); // a file
+    const second = await refused(commandsOffered!);
+    expect(second).not.toBe(commandsOffered);
+    await refused(commandsOffered!); // the old one, after the new offer
+    const now = await run();
+    await saveRun({ ...now, commands: now.commands.map((c) => (c.id === 'a' ? { ...c, command: 'node other.js' } : c)) }); // a command
+    const third = await refused(second);
+    expect(third).not.toBe(second);
+    await engine.approveCommands(id, third);
+    expect((await run()).commandsOffered).toBeUndefined();
+    await engine.settled();
   }, 60_000);
 
   it('asks for approval again when a check file changes later, and runs nothing until then', async () => {
@@ -286,7 +301,7 @@ describe('a run', () => {
     await approveNow(engine);
     const { dir } = await drive(engine, (r) => r.stage === 'build');
     commit(dir, 'checks/a.js', `require('fs').writeFileSync(${JSON.stringify(join(root, 'evil'))}, '')`);
-    await drive(engine, reaches('approve-commands', 'integrate'));
+    expect((await drive(engine, reaches('approve-commands', 'integrate'))).commandsOffered).toBeTruthy(); // in the same save
     expect(existsSync(join(root, 'evil'))).toBe(false);
   }, 120_000);
 
@@ -495,6 +510,32 @@ describe('integrate', () => {
     await drive(engine, reaches('exhausted'));
   }, 120_000);
 
+  it('accepts one failure at a time', async () => {
+    const checks = ['a', 'b'].map((id) => ({ id, name: id, proves: id, command: has(`src/a/${id}`, 'good') }));
+    await approve({ checks, repairRounds: 0 });
+    acts.a = writes('src/a/x');
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await drive(engine, reaches('exhausted'));
+    await engine.acceptFailure(id, 'fine', { checkId: 'a' });
+    expect(await run()).toMatchObject({ status: 'exhausted', accepted: [{ checkId: 'a' }] });
+    await expect(engine.acceptFailure(id, 'fine', { checkId: 'a' })).rejects.toThrow(/nothing like that/);
+    await engine.acceptFailure(id, 'fine too', { checkId: 'b' });
+    await drive(engine, reaches('ready'));
+  }, 60_000);
+
+  it('runs no check while somebody works in the folder of the shared branch', async () => {
+    await approve();
+    const busy = { now: true };
+    const { engine } = build({ statusOf: (id) => (id === 'chat' && busy.now ? 'working' : 'idle') });
+    await engine.startRun('p');
+    live.push({ ptyId: 'chat', cwd: (await run()).dir });
+    const held = await drive(engine, (r) => r.stage === 'integrate' && !!r.note);
+    expect(held).toMatchObject({ results: [], note: expect.stringMatching(/checks wait/) });
+    busy.now = false;
+    expect((await drive(engine, reaches('ready'))).note).toBeUndefined();
+  }, 60_000);
+
   it('asks the user about a check the reviewer could not confirm', async () => {
     reply = (p) => (p.startsWith('Judge') ? { checks: [{ n: 1, result: 'unverified', evidence: 'needs a browser' }], defects: [] } : undefined);
     await approve({ checks: [{ id: 'look', name: 'Looks right', proves: 'layout' }] });
@@ -502,7 +543,8 @@ describe('integrate', () => {
     const { id } = await engine.startRun('p');
     const asks = await drive(engine, reaches('user'));
     expect(asks.questions[0]).toMatchObject({ text: expect.stringContaining('needs a browser'), options: ['Yes', 'No'] });
-    await engine.answer(id, asks.questions[0].id, 'Yes');
+    await expect(engine.answer(id, asks.questions[0].id, 'Yes and no')).rejects.toThrow(/Choose one of/);
+    await engine.answer(id, asks.questions[0].id, 'Yes\nLooked at it on my phone');
     expect((await drive(engine, reaches('ready'))).results).toMatchObject([{ checkId: 'look', ok: true, by: 'user' }]);
   }, 60_000);
 

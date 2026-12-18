@@ -42,7 +42,7 @@ function harnessText(checks: PlanCheck[]): string {
     '\n\nAdd them to your report as "commands":[{"checkId":"<id>","command":"<one line of shell>","expect":"pass" or "fail"}]. ' +
     'expect is what the command does on the code as it is now: "fail" when the feature does not exist yet. Exit code 0 means pass. ' +
     'Do not leave a check out only because it is hard; leave it out only when a person or a reviewer must judge it. ' +
-    'The user approves the commands and the exact content of your files, so a command may not change a file in the project or write anything into your folders: send output to a temporary folder, and keep installed packages and caches out of your folders.'
+    'The user approves the commands and the exact content of your files, so a command may not change a committed file or leave a new one behind. Keep node_modules, caches and output out of the check folders, and send output to a temporary folder. Packages are installed by the setup command of the plan, in the way of npm ci, which changes no committed file.'
   );
 }
 

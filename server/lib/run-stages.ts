@@ -302,23 +302,40 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run) => stri
 
 export function useAnswer(run: Run, question: RunQuestion, answer: string, text: (run: Run) => string): void {
   if (question.check) {
-    const ok = /^yes\b/i.test(answer);
+    // The chosen option is the first line; a note may follow.
+    const choice = answer.split('\n')[0].trim();
+    if (!question.options.includes(choice)) throw new Error(`Choose one of: ${question.options.join(', ')}`);
+    const ok = choice === 'Yes';
     setResult(run, { checkId: question.check.id, commit: question.check.commit, ok, output: answer, at: Date.now(), by: 'user' });
   }
   const agent = question.agent && run.agents[question.agent];
   if (agent && agent.phase === 'blocked') Object.assign(agent, { phase: 'working', message: text(run) });
 }
 
-/** The user accepts everything that is wrong now, and only as it is on this commit. */
-export async function acceptAll(run: Run, reason: string): Promise<void> {
+/**
+ * The user accepts a failed check or a finding as it is on this commit, or without `target` all
+ * that is open. True when nothing is open any more.
+ */
+export async function accept(run: Run, reason: string, target?: { checkId?: string; defectId?: string }): Promise<boolean> {
   const commit = await headOf(run);
-  const failed = run.results.filter((r) => r.commit === commit && !r.ok && !isAccepted(run, r.checkId, commit));
-  if (run.stage === 'harness') run.baseline = true;
-  else for (const r of failed) run.accepted.push({ checkId: r.checkId, commit, reason });
+  const harness = run.stage === 'harness'; // there a "failure" is a command that does not do what it said
+  const failed = harness ? [] : run.results.filter((r) => r.commit === commit && !r.ok && !isAccepted(run, r.checkId, commit));
+  const open = harness ? run.defects.filter((d) => !d.accepted) : findings(run);
+  const checks = failed.filter((r) => !target || r.checkId === target.checkId);
+  const defects = open.filter((d) => !target || d.id === target.defectId || (harness && d.check === target.checkId));
+  if (!checks.length && !defects.length) throw new Error('There is nothing like that to accept. Look at the run again.');
+
+  for (const r of checks) {
+    run.accepted.push({ checkId: r.checkId, commit, reason });
+    for (const d of run.defects) if (d.failedCheck && d.check === r.checkId) d.accepted ??= { by: 'user', reason };
+  }
+  for (const d of defects) d.accepted = { by: 'user', reason };
   const names = [
-    ...(run.stage === 'harness' ? ['the result of the check commands on the starting code'] : failed.map((r) => run.commands.find((c) => c.id === r.checkId)?.name ?? r.checkId)),
-    ...findings(run).map((d) => `${d.location}, ${d.actual}`),
+    ...checks.map((r) => run.commands.find((c) => c.id === r.checkId)?.name ?? r.checkId),
+    ...defects.map((d) => `${d.location}, ${d.actual}`),
   ];
-  for (const d of run.defects) d.accepted ??= { by: 'user', reason };
   run.decisions.push({ from: run.stage, question: `Accepted: ${names.join('; ')}`, answer: 'Left as it is.', why: reason, by: 'user', at: Date.now() });
+  const done = checks.length === failed.length && defects.length === open.length;
+  if (done && harness) run.baseline = true;
+  return done;
 }
