@@ -140,7 +140,7 @@ export async function promoteLead(
   const token = newLeadToken();
   const undo = () => (previous ? saveLead(previous) : removeLead(token));
   // Saved first: if seshmux stops half way, opening the chat from the list still gives it the tools.
-  await saveLead({ token, projectId, sessionId, model });
+  await saveLead({ token, projectId, sessionId, model, provider: entry.provider, cwd });
 
   // Asked again at the last moment, because the checks above took time.
   if (deps.statusOf(ptyId) !== 'idle') {

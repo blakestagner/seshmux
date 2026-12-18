@@ -1,4 +1,4 @@
-// GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans }
+// GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans, runs }
 //                              ptyId = its live agent; leads = the running ones
 // GET    /api/models           -> { [provider]: ModelOption[] }
 // POST   /api/tasks            { projectId, goal, checks, provider, model? }
@@ -7,7 +7,8 @@
 // POST   /api/tasks/:id/merge  a passed review's work into the project's shared branch
 // PUT    /api/plans            { projectId, contract, branch?, spec? } save and approve the project's plan (plans.ts)
 // POST   /api/leads/promote    { projectId, ptyId, model? } turn an idle chat into the lead (lead-promote.ts)
-// POST   /api/leads            { projectId, model? } start the project's lead agent (leads.ts)
+// POST   /api/leads            { projectId, model? } start the project's lead agent (leads.ts), or
+//                              { projectId, resume: true } its closed lead again, on its saved model
 // DELETE /api/tasks/:id        forgets the task; its worktree, branch and agent are untouched
 // POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal,
 //                              or { queued: true } while it waits for other tasks
@@ -16,6 +17,7 @@
 // Spawning reuses the shared startSession() (hard rule: one spawn path).
 
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
@@ -30,6 +32,7 @@ import { createReviewer, readHead } from '../lib/review';
 import { listLeads, newLeadToken, saveLead } from '../lib/leads';
 import { daemonTerminals, promoteLead, PromoteError, type PromoteDeps } from '../lib/lead-promote';
 import { readEntries } from '../lib/live-ledger';
+import { listRuns } from '../lib/runs';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 import { defaultResolveSessionForCwd } from './term';
 
@@ -44,6 +47,7 @@ export interface TaskRouteDeps {
   onPlanApproved?: (projectId: string) => Promise<void>;
   statusOf?: PromoteDeps['statusOf']; // without it no chat counts as idle, so none can be promoted
   promote?: Partial<PromoteDeps>;
+  listRuns?: typeof listRuns;
   listLivePtys?: () => Promise<{ ptyId: string; cwd: string }[]>;
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
   startSession?: typeof startSession;
@@ -142,13 +146,13 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return !now || now.dirty || now.commit !== t.review!.commit;
   };
   /** The projects whose lead agent is running now. */
-  async function liveLeads(): Promise<{ projectId: string; ptyId: string }[]> {
+  async function liveLeads(): Promise<{ projectId: string; ptyId: string; provider: ProviderId; model?: string }[]> {
     const leads = await listLeads();
     if (!leads.length) return [];
     const [entries, live] = await Promise.all([readEntries(), listLivePtys()]);
-    return leads.flatMap(({ projectId, sessionId }) => {
-      const ptyId = entries.find((e) => e.sessionId === sessionId && live.some((p) => p.ptyId === e.ptyId))?.ptyId;
-      return ptyId ? [{ projectId, ptyId }] : [];
+    return leads.flatMap(({ projectId, sessionId, model }) => {
+      const entry = entries.find((e) => e.sessionId === sessionId && live.some((p) => p.ptyId === e.ptyId));
+      return entry ? [{ projectId, ptyId: entry.ptyId, provider: entry.provider, model: entry.model ?? model }] : [];
     });
   }
   const find = async (id: string) => (await store.listTasks()).find((t) => t.id === id);
@@ -156,9 +160,10 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
   f.get('/api/tasks', async () => {
     const tasks = await store.listTasks();
     const ptys = tasks.some((t) => t.dir) ? await agentPtys() : new Map<string, string>();
-    const [leads, plans, shown] = await Promise.all([
+    const [leads, plans, runs, shown] = await Promise.all([
       liveLeads(),
       listPlans(),
+      (deps.listRuns ?? listRuns)(),
       Promise.all(
         tasks.map(async (t) => ({
           ...t,
@@ -168,7 +173,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
         })),
       ),
     ]);
-    return { tasks: shown, leads, plans };
+    return { tasks: shown, leads, plans, runs };
   });
 
   f.get('/api/models', async () => {
@@ -291,8 +296,8 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return { ok: true };
   });
 
-  f.post<{ Body: { projectId?: unknown; model?: unknown } }>('/api/leads', async (req, reply) => {
-    const { projectId, model: wanted = '' } = req.body ?? {};
+  f.post<{ Body: { projectId?: unknown; model?: unknown; resume?: unknown } }>('/api/leads', async (req, reply) => {
+    const { projectId, model: wanted = '', resume } = req.body ?? {};
     const repo = typeof projectId === 'string' && projectId ? await resolveRepo(projectId) : null;
     if (typeof projectId !== 'string' || !repo) return reply.code(404).send({ error: 'project not found' });
     const key = `lead ${projectId}`;
@@ -302,8 +307,25 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       if ((await liveLeads()).some((l) => l.projectId === projectId)) {
         return reply.code(409).send({ error: 'This project already has a lead agent' });
       }
-      const provider = (await getProviders()).find((p) => p.commands.withMcpConfig && p.commands.withSessionId);
+      const saved = resume === true ? (await listLeads()).find((l) => l.projectId === projectId) : undefined;
+      if (resume === true && !saved) return reply.code(409).send({ error: 'This project has no lead agent to reopen' });
+      if (saved?.cwd && !existsSync(saved.cwd)) {
+        return reply.code(409).send({ error: `The lead agent can't be reopened, because its folder is gone: ${saved.cwd}` });
+      }
+      const provider = (await getProviders()).find(
+        (p) => p.commands.withMcpConfig && p.commands.withSessionId && (!saved?.provider || p.id === saved.provider),
+      );
       if (!provider) return reply.code(400).send({ error: 'No agent here can be a lead' });
+      if (saved) {
+        return await doStart({
+          projectPath: saved.cwd ?? repo,
+          provider: provider.id,
+          resumeId: saved.sessionId,
+          leadToken: saved.token,
+          model: saved.model,
+          noSubagents: true,
+        });
+      }
       let model: string | undefined;
       try {
         model = await parseModel(wanted, provider.id, check);
@@ -312,7 +334,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       }
       const token = newLeadToken();
       const result = await doStart({ projectPath: repo, provider: provider.id, mode: 'new', leadToken: token, model, noSubagents: true });
-      await saveLead({ token, projectId, sessionId: result.sessionId!, model });
+      await saveLead({ token, projectId, sessionId: result.sessionId!, model, provider: provider.id, cwd: repo });
       return result;
     } catch (e) {
       return reply.code(500).send({ error: (e as Error).message });

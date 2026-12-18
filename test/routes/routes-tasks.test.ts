@@ -248,6 +248,31 @@ describe('/api/tasks', () => {
     expect((await listLeads())[0].model).toBeUndefined();
   });
 
+  it('reopens a closed lead on its own session, folder and model, and shows it with its model', async () => {
+    _resetLedgerForTest();
+    const call = app(true, { listRuns: async () => [{ id: 'r' }] as never });
+    const resume = () => call('POST', '/api/leads', { projectId: 'p', resume: true });
+    expect(await resume()).toMatchObject({ code: 409, body: { error: expect.stringMatching(/no lead/) } });
+    await saveLead({ token: 't', projectId: 'p', sessionId: 's', model: 'haiku', provider: 'claude', cwd: dir });
+    expect((await resume()).code).toBe(200);
+    expect(start.mock.calls).toEqual([
+      [{ projectPath: dir, provider: 'claude', resumeId: 's', leadToken: 't', model: 'haiku', noSubagents: true }],
+    ]);
+    expect(await listLeads()).toHaveLength(1);
+
+    await addEntry({ ptyId: 'pty-1', tmuxName: null, provider: 'claude', cwd: dir, startedAt: 1, sessionId: 's', model: 'haiku' });
+    expect(await resume()).toMatchObject({ code: 409, body: { error: expect.stringMatching(/already has/) } });
+    expect((await call('GET', '')).body).toMatchObject({
+      leads: [{ projectId: 'p', ptyId: 'pty-1', provider: 'claude', model: 'haiku' }],
+      runs: [{ id: 'r' }],
+    });
+    live = [];
+    await saveLead({ token: 't', projectId: 'p', sessionId: 's', cwd: join(dir, 'gone') });
+    expect((await resume()).body.error).toMatch(/folder is gone/);
+    expect(start).toHaveBeenCalledTimes(1);
+    _resetLedgerForTest();
+  });
+
   it('approving a plan with agents starts its run once, also on a double click', async () => {
     const repo = join(dir, 'repo');
     execFileSync('git', ['init', '-q', '-b', 'main', repo]);

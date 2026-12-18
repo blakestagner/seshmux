@@ -18,6 +18,8 @@ export interface Lead {
   projectId: string;
   sessionId: string;
   model?: string; // what the user started it on; a resume uses it again
+  provider?: ProviderId; // these two are missing on leads saved before they could be resumed here
+  cwd?: string; // a session can only be resumed from the folder it ran in
 }
 
 type LeadFile = { v: 1; leads: Lead[] };

@@ -38,7 +38,7 @@ const spec = z.object({
     builder: model,
     reviewer: model,
   }),
-  setup: z.string().optional().describe('One command that prepares a fresh worktree, such as npm ci.'),
+  setup: z.string().optional().describe('One command that prepares a fresh worktree. It must not change a committed file, so npm ci and not npm install.'),
   checks: z
     .array(
       z.object({
@@ -57,7 +57,7 @@ const spec = z.object({
       name: z.string(),
       goal: z.string(),
       checks: z.array(z.string()).optional().describe('What must be true of its own work.'),
-      owns: z.array(z.string()).describe('The files and folders it may change. No overlap with agents that run at the same time.'),
+      owns: z.array(z.string()).describe('The files and folders it may change. No overlap with agents that run at the same time. The folders of a harness must not hold node_modules, caches or output.'),
       after: z.array(z.string()).optional().describe('Keys of the agents it waits for.'),
     }),
   ),
