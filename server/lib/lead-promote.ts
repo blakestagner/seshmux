@@ -47,7 +47,7 @@ export interface PromoteDeps {
   resolveSession: (cwd: string, spawn: { entry: LedgerEntry; shared: boolean }) => Promise<{ projectId?: string; sessionId?: string }>;
   startSession: typeof startSession;
   hasLiveLead: (projectId: string) => Promise<boolean>;
-  activeRun?: (projectId: string) => Promise<{ id: string } | null>;
+  activeRun?: (projectId: string) => Promise<{ id: string; status?: string } | null>;
   /** Throws a message for the user when the model can't be used. */
   parseModel: (model: unknown, provider: ProviderId) => Promise<string | undefined>;
   pollMs?: number;
@@ -71,7 +71,9 @@ export class PromoteError extends Error {
 const refuse = (message: string, code: 400 | 409 = 409) => new PromoteError(code, message);
 
 async function check(projectId: string, ptyId: string, wanted: unknown, deps: PromoteDeps) {
-  if (await deps.activeRun?.(projectId)) throw refuse('A run is active in this project, and it already has a lead');
+  const run = await deps.activeRun?.(projectId);
+  // A finished run only waits for the user to finish its branch, so the next plan can start.
+  if (run && run.status !== 'ready') throw refuse('A run is active in this project. Wait until it ends, or reopen its lead.');
   if (await deps.hasLiveLead(projectId)) throw refuse('This project already has a lead agent');
 
   const [all, scratch, entries] = await Promise.all([deps.terminals.list(), readScratchMap(), readEntries()]);

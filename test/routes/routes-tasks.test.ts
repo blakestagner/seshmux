@@ -371,6 +371,8 @@ describe('POST /api/leads/promote', () => {
     status = 'idle';
     const run = (async () => ({ id: 'r' })) as unknown as TaskRouteDeps['activeRun'];
     expect((await promote({}, { activeRun: run })).body.error).toMatch(/run is active/);
+    const ready = (async () => ({ id: 'r', status: 'ready' })) as unknown as TaskRouteDeps['activeRun'];
+    expect((await promote({ ptyId: 'other' }, { activeRun: ready })).body.error).toMatch(/not a running agent/); // past the run
     expect((await promote({ ptyId: 'other' })).code).toBe(409);
     expect((await promote({ projectId: 'nope' })).code).toBe(404);
     at = { projectId: 'q', sessionId: 'sess' };

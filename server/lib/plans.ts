@@ -43,6 +43,7 @@ export interface PlanRun {
   id: string;
   spec: RunSpec;
   taskIds: Record<string, string>; // agent key -> task id
+  status?: string;
 }
 
 export interface PlanDeps {
