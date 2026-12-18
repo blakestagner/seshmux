@@ -1,7 +1,7 @@
 // A staged run of several agents, and what the board shows of it. Pure: no react imports.
 // The types mirror server/lib/runs.ts.
 
-import type { Plan, Task } from './api';
+import type { Lead, Plan, Task } from './api';
 import type { PlanCheck, RunRole, RunSpec } from './run-plan';
 
 export type Stage = 'harness' | 'foundation' | 'build' | 'integrate' | 'review' | 'ready';
@@ -97,6 +97,30 @@ export function heldByRun(dir: string, board: { runs: Run[]; plans: Plan[]; task
   return run && 'A run is still using this worktree. Finish it once the run is ready, or stop the run on the Agents board first.';
 }
 
+/** What to ask before the terminal `ptyId` is closed. undefined = no run needs it, just close it. */
+export function closeWarning(
+  ptyId: string,
+  board: { runs: Run[]; plans: Plan[]; tasks: Task[]; leads: Lead[] },
+): { title: string; text: string } | undefined {
+  const runs = currentRuns(board.runs, board.plans).filter((r) => r.status !== 'ready');
+  const lead = board.leads.find((l) => l.ptyId === ptyId);
+  if (lead && runs.some((r) => r.projectId === lead.projectId)) {
+    return {
+      title: 'Close the lead agent?',
+      text: 'It leads a run that is still going on. Without it, the run stops at its next decision until you reopen the lead on the Agents board. Its conversation is kept.',
+    };
+  }
+  const task = board.tasks.find((t) => t.ptyId === ptyId);
+  const run = task && runs.find((r) => isManaged([r], task));
+  if (!run) return undefined;
+  const key = Object.keys(run.taskIds).find((k) => run.taskIds[k] === task.id)!;
+  if (run.agents[key]?.phase === 'merged') return undefined;
+  return {
+    title: 'Close an agent of a run?',
+    text: `"${taskName(task)}" is part of a run, and its work is not merged yet. If you close it, its part stops until you choose Try again on the Agents board. Its commits are kept.`,
+  };
+}
+
 export interface RunAgent {
   key: string;
   name: string;
@@ -148,7 +172,15 @@ export function stagesOf(run: Run): StageView[] {
     if (stage === 'harness' || stage === 'foundation') detail = repairs(ofRole(stage)?.state?.attempts ?? 0);
     else if (stage === 'integrate') detail = repairs(run.round);
     else if (stage === 'review') detail = repairs(run.reviewRounds);
-    else if (state === 'now') detail = `${builders.filter((a) => a.state?.phase === 'merged').length}/${builders.length}`;
+    else if (state === 'now') {
+      const count = (is: (a: AgentState) => boolean) => builders.filter((a) => a.state && is(a.state)).length;
+      const rest = [
+        [count((a) => !a.stuck && a.phase === 'review'), 'in review'],
+        [count((a) => !a.stuck && a.phase === 'merging'), 'being merged'],
+        [count((a) => !!a.stuck || a.phase === 'blocked'), 'blocked'],
+      ] as const;
+      detail = [`${count((a) => a.phase === 'merged')}/${builders.length}`, ...rest.filter(([n]) => n).map(([n, what]) => `${n} ${what}`)].join(', ');
+    }
     return { stage, label: LABEL[stage], state, detail };
   });
 }

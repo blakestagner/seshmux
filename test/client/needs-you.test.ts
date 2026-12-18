@@ -128,6 +128,11 @@ describe('needsYou for runs', () => {
     expect(of({ status: 'user', questions: [q] })).toEqual([['question', 'Question: Commits the run did not make:']]);
   });
 
+  it('offers one way on when an agent of a blocked run was closed: the run\'s', () => {
+    const stuck = { status: 'blocked' as const, note: 'Scale: Its terminal is closed', taskIds: { a: 't' }, agents: { a: { phase: 'working' as const, attempts: 0, stuck: 'Its terminal is closed' } } };
+    expect(of(stuck, [], [task('t')])).toEqual([['blocked', 'Scale: Its terminal is closed']]);
+  });
+
   it('links a stuck agent to its terminal, once', () => {
     const stuck = { taskIds: { a: 't' }, agents: { a: { phase: 'working' as const, attempts: 0, stuck: 'no report' } } };
     const t = task('t', { ptyId: 'x', name: 'Admin' });

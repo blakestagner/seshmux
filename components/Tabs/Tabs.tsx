@@ -15,7 +15,6 @@ import {
   renameSession,
   useSessionNames,
 } from '../../lib/client/session-names';
-import { endTermSession } from '../../lib/client/api';
 import type { Tab } from '../../lib/client/store';
 import styles from './Tabs.module.scss';
 
@@ -33,7 +32,9 @@ function dotStatus(tab: Tab): 'live' | 'waiting' | 'unviewed' | 'neutral' {
   return 'live';
 }
 
-export default function Tabs() {
+export type TabsProps = { onClose: (tab: Tab) => void };
+
+export default function Tabs({ onClose }: TabsProps) {
   const { state, dispatch } = useAppState();
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
@@ -163,11 +164,7 @@ export default function Tabs() {
                 label="Close tab"
                 onClick={(e) => {
                   e.stopPropagation();
-                  // Closing a live term tab ENDS the session (kills the PTY and,
-                  // on the tmux tier, its tmux session). It used to be a pure UI
-                  // dismissal, which left every "closed" agent running.
-                  endTermSession(t);
-                  dispatch({ type: 'closeTab', id: t.id });
+                  onClose(t);
                 }}
               >
                 ✕

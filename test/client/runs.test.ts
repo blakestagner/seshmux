@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answerText, checkRows, currentRuns, heldByRun, inRun, isManaged, mustChoose, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import { answerText, checkRows, closeWarning, currentRuns, heldByRun, inRun, isManaged, mustChoose, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
 import type { PlanAgent } from '../../lib/client/run-plan';
 import type { Plan, Task } from '../../lib/client/api';
 
@@ -32,6 +32,28 @@ describe('stagesOf', () => {
     expect(strip(added)).toEqual(['Build now 1/2', 'Integrate later']);
     expect(runAgents(added, [{ id: 'tx', goal: 'Fix the footer\nmore' } as Task])[1]).toMatchObject({ key: 'tx', name: 'Fix the footer', role: 'builder' });
   });
+});
+
+it('says what the builders that are not finished are doing', () => {
+  const build = (a: object, b: object) =>
+    strip(run({ agents: { a: { phase: 'working', attempts: 0, ...a }, b: { phase: 'working', attempts: 0, ...b } } }))[2];
+  expect(build({}, {})).toBe('Build now 0/2');
+  expect(build({ phase: 'review' }, { phase: 'review' })).toBe('Build now 0/2, 2 in review');
+  expect(build({ phase: 'merged' }, { phase: 'merging' })).toBe('Build now 1/2, 1 being merged');
+  expect(build({ phase: 'review', stuck: 'x' }, { phase: 'blocked' })).toBe('Build now 0/2, 2 blocked');
+});
+
+it('asks before closing a terminal only when a run still needs it', () => {
+  const plans: Plan[] = [{ projectId: 'p', contract: '', approved: true, branch: 'f', dir: '/wt' }];
+  const tasks = [{ id: 'ta', ptyId: 'a', goal: 'A' }, { id: 'tb', ptyId: 'b', goal: 'Scale it' }, { id: 'x', ptyId: 'mine', goal: 'x' }] as Task[];
+  const leads = [{ projectId: 'p', ptyId: 'lead' }, { projectId: 'q', ptyId: 'other' }];
+  const asked = (over: Partial<Run> = {}) =>
+    ['a', 'b', 'mine', 'lead', 'other', 'chat'].filter((id) => closeWarning(id, { runs: [run(over)], plans, tasks, leads }));
+  expect(asked()).toEqual(['b', 'lead']); // a is merged
+  expect(asked({ status: 'paused' })).toEqual(['b', 'lead']);
+  expect(asked({ status: 'stopped' })).toEqual([]);
+  expect(asked({ status: 'ready' })).toEqual([]);
+  expect(closeWarning('b', { runs: [run()], plans, tasks, leads })!.text).toMatch(/"Scale it" is part of a run.*Try again.*commits are kept/);
 });
 
 describe('checkRows', () => {

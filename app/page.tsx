@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, dismissalKey, type Tab } from '../lib/client/store';
-import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, startScratchTerminal, killScratchTerminal, endTermSession, promoteLead, type SearchHit, type LiveSession } from '../lib/client/api';
+import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, getTasks, startScratchTerminal, killScratchTerminal, endTermSession, promoteLead, type SearchHit, type LiveSession } from '../lib/client/api';
 import { openLive, pruneDismissed, readDismissed } from '../lib/client/dismissed';
 import { readTabLayout, persistTabLayout, orderByLayout, minimizedFromLayout, type TabLayoutEntry } from '../lib/client/tab-layout';
 import { openEventsSocket } from '../lib/client/ws';
@@ -42,6 +42,8 @@ import MobileActionSheet, { type SheetItem } from '../components/MobileActionShe
 import ScratchTerminal from '../components/ScratchTerminal/ScratchTerminal';
 import EmptyComposer from '../components/EmptyComposer/EmptyComposer';
 import type { ProviderId } from '../lib/client/types';
+import { closeWarning } from '../lib/client/runs';
+import CloseAgentModal from '../components/CloseAgentModal/CloseAgentModal';
 import { DetectedProvidersProvider, providersFromEnv } from '../lib/client/providers';
 import Card from '../components/ui/Card/Card';
 import Button from '../components/ui/Button/Button';
@@ -171,6 +173,7 @@ function AppShell() {
   // (Task 4's session-touch, not a bespoke poller).
   const [teamPings, setTeamPings] = useState<Record<string, number>>({});
   const [touchPings, setTouchPings] = useState<Record<string, number>>({});
+  const [closing, setClosing] = useState<{ title: string; text: string; close: () => void } | null>(null);
   const [taskPing, setTaskPing] = useState(0); // a saved task changed
   const [scratchpadPings, setScratchpadPings] = useState<Record<string, number>>({});
   // Bumped by {event:'memory'} — harvested, distilled, edited here, or written by an agent
@@ -1062,12 +1065,33 @@ function AppShell() {
     });
   }
 
+  // Every way to close a tab ends here. A terminal that a run still needs is asked about first.
+  const closingRef = useRef(new Set<string>());
+  async function requestClose(tab: Tab, after?: () => void) {
+    if (closingRef.current.has(tab.id)) return;
+    closingRef.current.add(tab.id);
+    const close = () => {
+      // Closing a live term tab ENDS the session (kills the PTY and, on the tmux tier, its
+      // tmux session). A pure UI dismissal would leave every "closed" agent running.
+      endTermSession(tab);
+      dispatch({ type: 'closeTab', id: tab.id });
+      after?.();
+    };
+    // A server that does not answer must not make the close button dead.
+    const board =
+      tab.kind === 'term' && tab.ptyId
+        ? await Promise.race([getTasks().catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 3000))])
+        : null;
+    closingRef.current.delete(tab.id);
+    const warning = board && closeWarning(tab.ptyId!, board);
+    if (warning) setClosing({ ...warning, close });
+    else close();
+  }
+
   // Mobile "Close session" (action sheet): same as the desktop tab × — ENDS the
   // session (kills the PTY + any tmux session behind it), not just the view.
   function closeActiveSession(tab: Tab) {
-    endTermSession(tab);
-    dispatch({ type: 'closeTab', id: tab.id });
-    setMobileScreen('sessions');
+    void requestClose(tab, () => setMobileScreen('sessions'));
   }
 
   // Action-sheet items for the active session — each maps onto an existing
@@ -1185,7 +1209,7 @@ function AppShell() {
               and the tabs⇄grid toggle lives in TopNav, so it's redundant there. */}
           {/* Desktop: tab strip. Mobile: a single-session header (back + ⋯) —
               multi-tab is gated, so the strip is replaced, not shrunk. */}
-          {state.tabs.some((t) => !t.minimized) && view === 'tabs' && !isMobile ? <Tabs /> : null}
+          {state.tabs.some((t) => !t.minimized) && view === 'tabs' && !isMobile ? <Tabs onClose={(tab) => void requestClose(tab)} /> : null}
           {isMobile && view === 'tabs' && activeTab ? (
             <MobileSessionHeader
               tab={activeTab}
@@ -1416,6 +1440,17 @@ function AppShell() {
       </div>
       {/* Bottom tab bar — mobile only (CSS-hidden on desktop). */}
       <MobileNav value={mobileScreen} onChange={handleMobileNav} />
+      {closing ? (
+        <CloseAgentModal
+          title={closing.title}
+          text={closing.text}
+          onClose={() => setClosing(null)}
+          onConfirm={() => {
+            setClosing(null);
+            closing.close();
+          }}
+        />
+      ) : null}
       <MobileActionSheet
         open={sheetOpen && isMobile && !!activeTab}
         title={activeTab ? displayName(sessionNames, activeTab.provider, activeTab.sessionId, activeTab.label) : undefined}

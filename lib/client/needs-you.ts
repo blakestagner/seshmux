@@ -44,7 +44,8 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedL
   });
   const tasks = items.flatMap((i) => i.task ?? []);
   const out = runAgents(run, tasks)
-    .filter((a) => a.state?.stuck)
+    // Without a terminal there is nothing to do there, and the run's own need names it already.
+    .filter((a) => a.state?.stuck && (a.task?.ptyId || status !== 'blocked'))
     .map((a) => need('blocked', `"${a.name}" is stuck: ${a.state!.stuck}`, { taskId: run.taskIds[a.key], ptyId: a.task?.ptyId }));
   if (status === 'approve-commands') {
     const n = run.commands.filter((c) => c.command).length;

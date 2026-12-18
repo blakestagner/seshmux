@@ -42,7 +42,7 @@ import {
 import { useFlip } from '../../lib/client/use-flip';
 import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
-import { currentRuns, heldByRun, inRun, isManaged, type Run } from '../../lib/client/runs';
+import { currentRuns, heldByRun, inRun, isManaged, runAgents, type Run } from '../../lib/client/runs';
 import { modelLabel, useCanLead, useModels } from '../../lib/client/models';
 import { rolesInUse } from '../../lib/client/run-plan';
 import { plainText } from '../../lib/client/plain-text';
@@ -426,11 +426,14 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     const mergeable = task.base && task.review?.verdict === 'pass' && !task.reviewStale;
     const off = busy.has(task.id);
     const managed = isManaged(runs, task);
+    const run = runs.find((r) => isManaged([r], task));
+    const stuck = run && runAgents(run, [task]).find((a) => a.task)?.state?.stuck;
     const setCheck = (i: number, done: boolean) =>
       updateTask(task.id, { checks: task.checks.map((c, j) => (j === i ? { ...c, done } : c)) });
     return (
       <div className={styles.task}>
         {managed && task.state === 'todo' ? <span className={styles.owns}>The run starts it when it is its turn.</span> : null}
+        {stuck && !task.ptyId ? <span className={styles.owns}>{stuck}.{run.status === 'blocked' ? ' Choose Try again under Needs you.' : ' The run will offer to try again.'}</span> : null}
         {task.fromLead && task.state === 'todo' && !task.queued && !managed ? (
           <span className={styles.suggested}>Suggested by the lead agent. Start it to approve.</span>
         ) : null}
@@ -462,7 +465,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             >
               Don’t start
             </Button>
-          ) : task.ptyId || (managed && task.state === 'todo') ? null : (
+          ) : task.ptyId || managed ? null : (
             <Button variant="chip" disabled={off} onClick={() => void act(task, () => start(task))}>
               {task.state !== 'todo' ? 'Start again' : unmet.length ? 'Start when ready' : 'Start'}
             </Button>
