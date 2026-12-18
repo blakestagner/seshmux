@@ -3,6 +3,8 @@
 //
 // The contract is a file, <repo>/.seshmux/contract.md, so it outlives every conversation. The
 // user approves its exact text: whoever changes the file afterwards, it needs approval again.
+// A plan can also say which agents do the work (`spec`, see run-spec.ts). Then the approval
+// covers the contract, the branch and the spec together.
 
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -11,6 +13,8 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { configDir } from '../daemon-client';
 import { ensureSeshmuxIgnored } from './git-stats';
 import { createJsonStore, type JsonStore } from './json-store';
+import { checkModel } from './providers/types';
+import { parseSpec, specProblem, type RunSpec } from './run-spec';
 import { clean } from './task-agents';
 import * as tasks from './tasks';
 import * as workspaces from './workspaces';
@@ -18,9 +22,10 @@ import * as workspaces from './workspaces';
 interface PlanRecord {
   projectId: string;
   repo: string;
-  approved?: string; // hash of the contract text the user approved
+  approved?: string; // hash of what the user approved, see approvalOf
   branch?: string; // the shared branch; only a suggestion until `dir` is set
   dir?: string; // the shared branch's own worktree, so a merge never touches the user's checkout
+  spec?: RunSpec;
 }
 
 export interface Plan {
@@ -30,6 +35,19 @@ export interface Plan {
   file: string;
   branch?: string;
   dir?: string;
+  spec?: RunSpec;
+}
+
+/** What plans need to know of a run: which agents it has, and the plan it is working from. */
+export interface PlanRun {
+  id: string;
+  spec: RunSpec;
+  taskIds: Record<string, string>; // agent key -> task id
+}
+
+export interface PlanDeps {
+  activeRun?: (projectId: string) => Promise<PlanRun | null>;
+  checkModel?: typeof checkModel;
 }
 
 export const CONTRACT_MAX = 6000;
@@ -45,6 +63,9 @@ function getStore(): JsonStore<PlanFile> {
 
 const plansOf = (file: PlanFile): PlanRecord[] => (Array.isArray(file?.plans) ? file.plans : []);
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+// Without a spec this is the contract alone, so plans approved before specs existed stay approved.
+const approvalOf = (p: { contract: string; branch?: string; spec?: RunSpec }) =>
+  hash(p.spec ? JSON.stringify([p.contract, p.branch, p.spec]) : p.contract);
 const contractFile = (repo: string) => path.join(repo, '.seshmux', 'contract.md');
 
 async function save(projectId: string, record: PlanRecord | null): Promise<void> {
@@ -54,19 +75,27 @@ async function save(projectId: string, record: PlanRecord | null): Promise<void>
   }));
 }
 
+const stored = async (projectId: string): Promise<PlanRecord | undefined> =>
+  plansOf(await getStore().read()).find((p) => p.projectId === projectId);
+
+// Its worktree is gone: the user finished the shared branch, so later work starts afresh.
+const current = (rec: PlanRecord): PlanRecord =>
+  rec.dir && !existsSync(rec.dir) ? { ...rec, branch: undefined, dir: undefined, spec: undefined } : rec;
+
 async function find(projectId: string): Promise<PlanRecord | undefined> {
-  const found = plansOf(await getStore().read()).find((p) => p.projectId === projectId);
-  // Its worktree is gone: the user finished the shared branch, so later work starts afresh.
-  return found?.dir && !existsSync(found.dir) ? { ...found, branch: undefined, dir: undefined } : found;
+  const rec = await stored(projectId);
+  return rec && current(rec);
 }
 
 export async function getPlan(projectId: string): Promise<Plan | null> {
-  const rec = await find(projectId);
+  const rec = await stored(projectId);
   if (!rec) return null;
   const file = contractFile(rec.repo);
   // Windows editors save CRLF; that is not a change to what was approved.
   const contract = (await readFile(file, 'utf8').catch(() => '')).replace(/\r\n/g, '\n');
-  return { projectId, contract, file, approved: rec.approved === hash(contract), branch: rec.branch, dir: rec.dir };
+  const approved = rec.approved === approvalOf({ contract, branch: rec.branch, spec: rec.spec });
+  const { branch, dir, spec } = current(rec);
+  return { projectId, contract, file, approved, branch, dir, spec };
 }
 
 export async function listPlans(): Promise<Plan[]> {
@@ -80,10 +109,60 @@ export async function approvedContract(projectId: string): Promise<string> {
   return plan?.approved ? plan.contract : '';
 }
 
-type Input = { contract?: unknown; branch?: unknown };
+type Input = { contract?: unknown; branch?: unknown; spec?: unknown };
 
-/** Validated text and branch. Throws a message meant for the user. */
-async function parse(repo: string, input: Input, current?: PlanRecord): Promise<{ contract: string; branch?: string }> {
+const sameModel = (a: RunSpec, b: RunSpec, role: keyof RunSpec['models']) =>
+  a.models[role]?.provider === b.models[role]?.provider && a.models[role]?.model === b.models[role]?.model;
+
+/** An agent that has started keeps its role, files and model: its work was done under those. */
+async function checkStarted(run: PlanRun, next: RunSpec | undefined): Promise<void> {
+  const all = await tasks.listTasks();
+  for (const was of run.spec.agents) {
+    const task = all.find((t) => t.id === run.taskIds[was.key]);
+    if (!task || task.state === 'todo') continue;
+    const who = `${was.name} (${was.key}) has already started`;
+    const now = next?.agents.find((a) => a.key === was.key);
+    if (!now) throw new Error(`${who}, so it must stay in the plan`);
+    if (now.role !== was.role) throw new Error(`${who}, so its role must stay ${was.role}`);
+    if ([...now.owns].sort().join('\n') !== [...was.owns].sort().join('\n')) {
+      throw new Error(`${who}, so its files must stay: ${was.owns.join(', ')}`);
+    }
+    if (!sameModel(next!, run.spec, was.role)) {
+      const { provider, model } = run.spec.models[was.role]!;
+      throw new Error(`${who}, so the ${was.role} model must stay ${provider} ${model}`);
+    }
+  }
+}
+
+async function readSpec(input: unknown, branch: string | undefined, deps: PlanDeps): Promise<RunSpec> {
+  const spec = parseSpec(input);
+  const problem = specProblem(spec, branch);
+  if (problem) throw new Error(problem);
+  for (const [role, { provider, model }] of Object.entries(spec.models)) {
+    await (deps.checkModel ?? checkModel)(provider, model).catch((e: Error) => {
+      throw new Error(`The ${role} model can't be used: ${e.message}`);
+    });
+  }
+  return spec;
+}
+
+type Parsed = { contract: string; branch?: string; spec?: RunSpec };
+
+/** The validated plan. Throws a message meant for the user or the lead. */
+async function parse(projectId: string, repo: string, input: Input, current: PlanRecord | undefined, deps: PlanDeps): Promise<Parsed> {
+  const { contract, branch } = await parseText(repo, input, current);
+  const clears = !contract && !branch;
+  // Never dropped or approved in silence by a caller that does not know about agents.
+  if (input.spec === undefined && current?.spec && !clears) {
+    throw new Error('This plan has agents. Send the spec with it, or null as the spec to remove them.');
+  }
+  const spec = input.spec == null ? undefined : await readSpec(input.spec, branch, deps);
+  const run = await deps.activeRun?.(projectId);
+  if (run) await checkStarted(run, spec);
+  return { contract, branch, spec };
+}
+
+async function parseText(repo: string, input: Input, current?: PlanRecord): Promise<{ contract: string; branch?: string }> {
   const contract = typeof input.contract === 'string' ? clean(input.contract) : '';
   if (contract.length > CONTRACT_MAX) throw new Error(`The contract is over ${CONTRACT_MAX} characters`);
   const branch = typeof input.branch === 'string' ? input.branch.trim() : '';
@@ -111,29 +190,34 @@ async function writeContract(repo: string, contract: string): Promise<void> {
 }
 
 /** The lead agent's suggestion. Nothing it starts can run until the user approves it. */
-export async function proposePlan(projectId: string, repo: string, input: Input): Promise<void> {
+export async function proposePlan(projectId: string, repo: string, input: Input, deps: PlanDeps = {}): Promise<void> {
   const current = await find(projectId);
-  const { contract, branch } = await parse(repo, input, current);
+  const { contract, branch, spec } = await parse(projectId, repo, input, current, deps);
   if (!contract) throw new Error('The contract is empty');
   // A new branch is part of what the user approves, so the same text with one needs a fresh yes.
   const approved = branch === current?.branch ? current?.approved : undefined;
   await writeContract(repo, contract);
-  await save(projectId, { projectId, repo, dir: current?.dir, branch, approved });
+  await save(projectId, { projectId, repo, dir: current?.dir, branch, approved, spec });
 }
 
-/** The user's own version: saved, approved, and its shared branch created. */
-export async function approvePlan(projectId: string, repo: string, input: Input): Promise<void> {
+/**
+ * The user's own version: saved, approved, and its shared branch created. False when exactly
+ * this was approved already.
+ */
+export async function approvePlan(projectId: string, repo: string, input: Input, deps: PlanDeps = {}): Promise<boolean> {
   const current = await find(projectId);
-  const { contract, branch } = await parse(repo, input, current);
+  const { contract, branch, spec } = await parse(projectId, repo, input, current, deps);
   if (!contract && !branch) {
     await rm(contractFile(repo), { force: true });
     await save(projectId, null);
-    return;
+    return true;
   }
+  const approved = approvalOf({ contract, branch, spec });
   let dir = current?.dir;
   if (branch && !dir) ({ dir } = await workspaces.create(repo, { branch }));
   await writeContract(repo, contract);
-  await save(projectId, { projectId, repo, dir, branch, approved: hash(contract) });
+  await save(projectId, { projectId, repo, dir, branch, approved, spec });
+  return !!dir !== !!current?.dir || approved !== current?.approved;
 }
 
 /**

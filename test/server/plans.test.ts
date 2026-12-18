@@ -3,9 +3,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _resetPlansForTest, approvePlan, approvedContract, getPlan, proposePlan } from '../../server/lib/plans';
+import type { RunSpec } from '../../server/lib/run-spec';
 import { createReviewer } from '../../server/lib/review';
 import { createStarter } from '../../server/lib/task-start';
 import { _resetTasksForTest, addTask, checkAfter, listTasks, removeTask, updateTask, type Task } from '../../server/lib/tasks';
@@ -30,6 +32,24 @@ const commit = (dir: string, file: string, text: string) => {
 const get = async (id: string) => (await listTasks()).find((t) => t.id === id)!;
 const add = (goal: string, over: Partial<Task> = {}) =>
   addTask({ projectId: 'p', goal, checks: [{ text: 'ok', done: false }], provider: 'claude', ...over });
+
+/** One foundation and one builder. Fresh on every call, so a test can change it. */
+const spec = (): RunSpec => ({
+  why: 'two parts',
+  models: {
+    foundation: { provider: 'claude', model: 'haiku' },
+    builder: { provider: 'claude', model: 'haiku' },
+    reviewer: { provider: 'claude', model: 'sonnet' },
+  },
+  checks: [{ id: 'ok', name: 'works', proves: 'it works', command: 'npm test' }],
+  agents: [
+    { key: 'base', role: 'foundation', name: 'Base', goal: 'g', checks: [], owns: ['src/base'], after: [] },
+    { key: 'api', role: 'builder', name: 'Api', goal: 'g', checks: [], owns: ['src/api'], after: [] },
+  ],
+  reviewers: [],
+  atOnce: 2,
+  repairRounds: 2,
+});
 
 function build() {
   const listLivePtys = async () => live;
@@ -135,6 +155,98 @@ describe('the plan', () => {
     await approvePlan('p', repo, { contract: 'c', branch: 'feature/x' });
     await expect(approvePlan('p', repo, { contract: 'c', branch: 'feature/y' })).rejects.toThrow(/Finish the shared branch/);
   });
+});
+
+describe('a plan with agents', () => {
+  const branch = 'feature/x';
+  const contract = 'Goal: x';
+
+  it('is approved as a whole: any change to the spec needs a new approval', async () => {
+    expect(await approvePlan('p', repo, { contract, branch, spec: spec() })).toBe(true);
+    expect(await getPlan('p')).toMatchObject({ approved: true, spec: { why: 'two parts' } });
+    expect(await approvePlan('p', repo, { contract, branch, spec: spec() })).toBe(false); // nothing new
+    const changes: ((s: RunSpec) => void)[] = [
+      (s) => (s.why = 'other'),
+      (s) => (s.models.builder.model = 'opus'),
+      (s) => (s.setup = 'npm ci'),
+      (s) => (s.checks[0].command = 'rm -rf x'),
+      (s) => (s.agents[1].goal = 'other'),
+      (s) => s.reviewers.push('security'),
+      (s) => (s.atOnce = 3),
+      (s) => (s.repairRounds = 1),
+    ];
+    for (const change of changes) {
+      const next = spec();
+      change(next);
+      await proposePlan('p', repo, { contract, branch, spec: next });
+      expect((await getPlan('p'))!.approved, String(change)).toBe(false);
+      await proposePlan('p', repo, { contract, branch, spec: spec() });
+      expect((await getPlan('p'))!.approved).toBe(true);
+    }
+    await proposePlan('p', repo, { contract, branch, spec: null });
+    expect(await getPlan('p')).toMatchObject({ approved: false, spec: undefined });
+  });
+
+  it('a plan approved before specs existed stays approved', async () => {
+    await approvePlan('p', repo, { contract, branch });
+    const file = join(root, 'cfg', 'plans.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8')).plans[0];
+    expect(saved.approved).toBe(createHash('sha256').update(contract).digest('hex'));
+    expect(saved).not.toHaveProperty('spec');
+    expect((await getPlan('p'))!.approved).toBe(true);
+  });
+
+  it('never drops or approves the agents for a caller that does not mention them', async () => {
+    await proposePlan('p', repo, { contract, branch, spec: spec() });
+    await expect(approvePlan('p', repo, { contract, branch })).rejects.toThrow(/has agents/);
+    await expect(proposePlan('p', repo, { contract, branch })).rejects.toThrow(/has agents/);
+    expect(await getPlan('p')).toMatchObject({ approved: false, spec: { why: 'two parts' } });
+  });
+
+  it('says exactly what is wrong, and saves nothing', async () => {
+    const bad = spec();
+    bad.models.reviewer.model = 'gpt-a';
+    await expect(proposePlan('p', repo, { contract, branch, spec: bad })).rejects.toThrow(/reviewer model.*gpt-a.*haiku/);
+    await expect(proposePlan('p', repo, { contract, spec: spec() })).rejects.toThrow(/shared branch/);
+    const overlap = spec();
+    overlap.agents[1].owns = ['src/base/x.ts'];
+    await expect(approvePlan('p', repo, { contract, branch, spec: overlap })).rejects.toThrow(/Api may not own/);
+    expect(await getPlan('p')).toBeNull();
+    expect(git(repo, 'branch', '--list', branch)).toBe('');
+  });
+
+  it('during a run, an agent that has started keeps its role, files and model', async () => {
+    const base = await add('base');
+    const api = await add('api');
+    await updateTask(base.id, { state: 'done' });
+    const activeRun = async () => ({ id: 'r', spec: spec(), taskIds: { base: base.id, api: api.id } });
+    const propose = (change: (s: RunSpec) => void) => {
+      const next = spec();
+      change(next);
+      return proposePlan('p', repo, { contract, branch, spec: next }, { activeRun });
+    };
+    // The builder has not started, so all of it can still change.
+    await propose((s) => (s.agents[1].owns = ['src/other']));
+    await propose((s) => (s.models.builder.model = 'opus'));
+    await expect(propose((s) => s.agents.shift())).rejects.toThrow(/Base \(base\) has already started.*stay in the plan/);
+    await expect(propose((s) => s.agents[0].owns.push('src/b'))).rejects.toThrow(/files must stay: src\/base/);
+    await expect(propose((s) => (s.models.foundation!.model = 'opus'))).rejects.toThrow(/model must stay claude haiku/);
+    await expect(propose((s) => (s.agents[0].role = 'harness'))).rejects.toThrow(/no model|role must stay/);
+    const drop = (spec: unknown) => approvePlan('p', repo, { contract, branch, spec }, { activeRun });
+    await expect(drop(null)).rejects.toThrow(/stay in the plan/);
+    await expect(approvePlan('p', repo, {}, { activeRun })).rejects.toThrow(/stay in the plan/);
+    await updateTask(api.id, { state: 'started' });
+    await expect(propose((s) => (s.models.builder.model = 'opus'))).rejects.toThrow(/Api .*builder model/);
+  });
+
+  it('once its branch is finished, only the contract is left, still approved', async () => {
+    await approvePlan('p', repo, { contract, branch, spec: spec() });
+    const { dir } = (await getPlan('p'))!;
+    commit(dir!, 'b.txt', 'new\n');
+    await remove(dir!, { mode: 'merge' });
+    expect(await getPlan('p')).toMatchObject({ approved: true, branch: undefined, dir: undefined, spec: undefined });
+    await approvePlan('p', repo, { contract }); // no spec to send any more
+  }, 30_000);
 });
 
 describe('work on a shared branch', () => {
