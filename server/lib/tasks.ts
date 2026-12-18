@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { configDir } from '../daemon-client';
 import { createJsonStore, type JsonStore } from './json-store';
 import type { ProviderId } from './providers/types';
+import type { RunRole } from './run-spec';
 
 export interface TaskCheck {
   text: string;
@@ -22,6 +23,8 @@ export interface Task {
   goal: string;
   checks: TaskCheck[];
   provider: ProviderId;
+  model?: string; // unset = the CLI's default
+  name?: string;
   state: 'todo' | 'started' | 'done';
   createdAt: number;
   // The task's own worktree, set on first start and reused by later ones. It is also how the
@@ -36,6 +39,9 @@ export interface Task {
   queued?: boolean; // the user pressed Start; it starts by itself once those are done
   base?: string; // the shared branch its work started from and merges into (plans.ts)
   merged?: boolean; // its work is in the shared branch
+  runId?: string; // the run it is part of, and its role there
+  role?: RunRole;
+  standalone?: boolean; // started while a run was active, but not part of it: no contract, no shared branch
   fromLead?: boolean; // suggested by the project's lead agent, which may message its agent
   review?: TaskReview;
   reviewNote?: string; // why the last review stopped without a result or a fix
@@ -73,7 +79,7 @@ export async function listTasks(): Promise<Task[]> {
   return tasksOf(await getStore().read());
 }
 
-export async function addTask(input: Pick<Task, 'projectId' | 'goal' | 'checks' | 'provider' | 'fromLead' | 'owns' | 'after'>): Promise<Task> {
+export async function addTask(input: Pick<Task, 'projectId' | 'goal' | 'checks' | 'provider' | 'model' | 'name' | 'runId' | 'role' | 'fromLead' | 'owns' | 'after'>): Promise<Task> {
   const task: Task = { ...input, id: randomUUID(), state: 'todo', createdAt: Date.now() };
   await getStore().update((cur) => ({ v: 1, tasks: [...tasksOf(cur), task] }));
   return task;

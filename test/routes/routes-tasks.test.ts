@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
-import { _resetTasksForTest } from '../../server/lib/tasks';
+import { _resetTasksForTest, updateTask } from '../../server/lib/tasks';
+import { _resetLeadsForTest, listLeads } from '../../server/lib/leads';
+import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
 import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
 
 let dir: string;
@@ -16,7 +18,7 @@ let written: string[];
 let onChanged: ReturnType<typeof vi.fn>;
 let start: ReturnType<typeof vi.fn>;
 
-function app(promptSent = true) {
+function app(promptSent = true, over: Partial<TaskRouteDeps> = {}) {
   start = vi.fn(async (o: { projectPath: string; provider: string }) => {
     const ptyId = `pty-${live.length + 1}`;
     live.push({ ptyId, cwd: o.projectPath });
@@ -38,9 +40,10 @@ function app(promptSent = true) {
     },
     startSession: start,
     write: async (_pty: string, data: string) => void written.push(data),
+    ...over,
   } as unknown as TaskRouteDeps);
   return async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
-    const r = await f.inject({ method, url: `/api/tasks${url}`, payload });
+    const r = await f.inject({ method, url: url.startsWith('/api/') ? url : `/api/tasks${url}`, payload });
     return { code: r.statusCode, body: r.json() };
   };
 }
@@ -52,6 +55,8 @@ beforeEach(() => {
   process.env.SESHMUX_CONFIG_DIR = dir;
   _resetTasksForTest();
   _resetScratchStoreForTest();
+  _resetLeadsForTest();
+  _resetPlansForTest();
   live = [];
   trees = [];
   written = [];
@@ -60,6 +65,8 @@ beforeEach(() => {
 afterEach(() => {
   _resetTasksForTest();
   _resetScratchStoreForTest();
+  _resetLeadsForTest();
+  _resetPlansForTest();
   if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
   else process.env.SESHMUX_CONFIG_DIR = prev;
   rmSync(dir, { recursive: true, force: true });
@@ -148,5 +155,93 @@ describe('/api/tasks', () => {
     expect((await call('PATCH', `/${id}`, { state: 'started' })).code).toBe(400);
     await call('DELETE', `/${id}`);
     expect((await call('GET', '')).body.tasks).toEqual([]);
+  });
+
+  it('a model is checked against the agent, reaches every launch, and can be cleared', async () => {
+    const call = app();
+    expect((await call('POST', '', { ...NEW, model: 'gpt-a' })).code).toBe(400);
+    const { id, model } = (await call('POST', '', { ...NEW, model: 'haiku' })).body;
+    expect(model).toBe('haiku');
+    await call('POST', `/${id}/start`);
+    live = [];
+    await call('PATCH', `/${id}`, { goal: 'Other' });
+    await call('POST', `/${id}/start`);
+    expect(start.mock.calls.map(([o]) => o.model)).toEqual(['haiku', 'haiku']);
+    expect(start.mock.calls[0][0].noSubagents).toBeFalsy();
+    expect((await call('PATCH', `/${id}`, { model: 'nope' })).code).toBe(400);
+    expect((await call('PATCH', `/${id}`, { model: 3 })).code).toBe(400);
+    expect((await call('PATCH', `/${id}`, { model: '' })).body).not.toHaveProperty('model');
+  });
+
+  it('changing the agent checks the model against the new one, or drops the old model', async () => {
+    const checkModel = vi.fn(async (provider: string, model: string) => {
+      if (!model.startsWith(provider)) throw new Error('no such model');
+    });
+    const call = app(true, { checkModel, isProvider: async () => true });
+    const { id } = (await call('POST', '', { ...NEW, model: 'claude-1' })).body;
+    expect((await call('PATCH', `/${id}`, { provider: 'claude' })).body.model).toBe('claude-1');
+    expect((await call('PATCH', `/${id}`, { provider: 'codex', model: 'claude-1' })).code).toBe(400);
+    expect((await call('PATCH', `/${id}`, { provider: 'codex', model: 'codex-1' })).body.model).toBe('codex-1');
+    expect((await call('PATCH', `/${id}`, { provider: 'claude' })).body).not.toHaveProperty('model');
+  });
+
+  it('a run’s task is refused without a model, and launched without subagents', async () => {
+    const call = app();
+    const { id } = (await call('POST', '', NEW)).body;
+    await updateTask(id, { runId: 'r', role: 'builder' });
+    expect(await call('POST', `/${id}/start`)).toMatchObject({ code: 409, body: { error: expect.stringMatching(/model/) } });
+    expect(start).not.toHaveBeenCalled();
+    await call('PATCH', `/${id}`, { model: 'haiku' });
+    expect((await call('POST', `/${id}/start`)).code).toBe(200);
+    expect(start.mock.calls[0][0]).toMatchObject({ model: 'haiku', noSubagents: true });
+  });
+
+  it('a queued run task that lost its model says why instead of waiting forever', async () => {
+    const call = app();
+    const first = (await call('POST', '', NEW)).body.id;
+    const { id } = (await call('POST', '', { ...NEW, after: [first], model: 'haiku' })).body;
+    await updateTask(id, { runId: 'r', role: 'builder' });
+    expect((await call('POST', `/${id}/start`)).body).toEqual({ queued: true });
+    await call('PATCH', `/${id}`, { model: '' });
+    await call('PATCH', `/${first}`, { state: 'done' });
+    await vi.waitFor(async () => {
+      const task = (await call('GET', '')).body.tasks.find((t: { id: string }) => t.id === id);
+      expect(task).toMatchObject({ state: 'todo', reviewNote: expect.stringMatching(/model/) });
+      expect(task).not.toHaveProperty('queued');
+    });
+  });
+
+  it('sending the goal by hand gives exactly the prompt the starter would', async () => {
+    const activeRun = vi.fn(async () => ({ id: 'r' }));
+    const call = app(false, { activeRun });
+    await approvePlan('p', dir, { contract: 'Goal: the run' });
+    for (const runId of [undefined, 'r']) {
+      const { id } = (await call('POST', '', { ...NEW, model: 'haiku' })).body;
+      await updateTask(id, { runId });
+      await call('POST', `/${id}/start`);
+      written = [];
+      await call('POST', `/${id}/send`);
+      const { firstPrompt } = start.mock.lastCall![0];
+      expect(written[0]).toBe(`\u001b[200~${firstPrompt}\u001b[201~`);
+      expect(firstPrompt.includes('Goal: the run')).toBe(!!runId);
+    }
+  });
+
+  it('lists the models of each agent', async () => {
+    const { body } = await app()('GET', '/api/models');
+    expect(body.claude).toContainEqual({ id: 'haiku', label: 'Haiku' });
+  });
+
+  it('starts the lead on the chosen model, never with subagents, and remembers the model', async () => {
+    const call = app();
+    expect((await call('POST', '/api/leads', { projectId: 'p', model: 'nope' })).code).toBe(400);
+    expect(start).not.toHaveBeenCalled();
+    start.mockResolvedValue({ ptyId: 'l', sessionId: 's' });
+    expect((await call('POST', '/api/leads', { projectId: 'p', model: 'haiku' })).code).toBe(200);
+    expect(start.mock.calls[0][0]).toMatchObject({ model: 'haiku', noSubagents: true });
+    expect(await listLeads()).toMatchObject([{ sessionId: 's', model: 'haiku' }]);
+    await call('POST', '/api/leads', { projectId: 'p' });
+    expect(start.mock.calls[1][0].noSubagents).toBe(true);
+    expect((await listLeads())[0].model).toBeUndefined();
   });
 });

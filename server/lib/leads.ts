@@ -17,6 +17,7 @@ export interface Lead {
   token: string; // proves to the server which lead is calling
   projectId: string;
   sessionId: string;
+  model?: string; // what the user started it on; a resume uses it again
 }
 
 type LeadFile = { v: 1; leads: Lead[] };

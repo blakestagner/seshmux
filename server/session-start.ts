@@ -36,7 +36,8 @@ export interface StartSessionInput {
   linkSrc?: { sessionId: string; kind: 'handoff' | 'review' };
   // Start this session as a project's lead agent (leads.ts). Resuming one needs no flag.
   leadToken?: string;
-  // Unset = the CLI's default, also on resume: pass them again to keep them. Run checkModel
+  // Unset = the CLI's default, also on resume: pass them again to keep them (a lead's are
+  // remembered, see leads.ts). Run checkModel
   // (providers/types.ts) on a model that came from a user or an agent first.
   model?: string;
   noSubagents?: boolean;
@@ -130,8 +131,11 @@ function argvFor(
  * (routes/term.ts validateStart) — bridge callers pass server-derived paths.
  */
 export async function startSession(input: StartSessionInput): Promise<StartSessionResult> {
-  const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc, model, noSubagents } = input;
-  const leadToken = input.leadToken ?? (resumeId && (await listLeads()).find((l) => l.sessionId === resumeId)?.token);
+  const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc } = input;
+  const lead = resumeId ? (await listLeads()).find((l) => l.sessionId === resumeId) : undefined;
+  const leadToken = input.leadToken ?? lead?.token;
+  const model = input.model ?? lead?.model;
+  const noSubagents = input.noSubagents ?? !!lead;
 
   const providers = await getProviders();
   const provider = providers.find((p) => p.id === providerId);

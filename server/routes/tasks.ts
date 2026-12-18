@@ -1,11 +1,12 @@
 // GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans }
 //                              ptyId = its live agent; leads = the running ones
-// POST   /api/tasks            { projectId, goal, checks, provider }
-// PATCH  /api/tasks/:id        { goal?, checks?, provider?, owns?, after?, queued?: false, state?: 'done' | 'open' }
+// GET    /api/models           -> { [provider]: ModelOption[] }
+// POST   /api/tasks            { projectId, goal, checks, provider, model? }
+// PATCH  /api/tasks/:id        { goal?, checks?, provider?, model? ('' = default), owns?, after?, queued?: false, state?: 'done' | 'open' }
 // POST   /api/tasks/:id/review a reviewer reads the committed work; defects go back to the agent
 // POST   /api/tasks/:id/merge  a passed review's work into the project's shared branch
 // PUT    /api/plans            { projectId, contract, branch? } save and approve the project's plan (plans.ts)
-// POST   /api/leads            { projectId } start the project's lead agent (leads.ts)
+// POST   /api/leads            { projectId, model? } start the project's lead agent (leads.ts)
 // DELETE /api/tasks/:id        forgets the task; its worktree, branch and agent are untouched
 // POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal,
 //                              or { queued: true } while it waits for other tasks
@@ -14,13 +15,13 @@
 // Spawning reuses the shared startSession() (hard rule: one spawn path).
 
 import type { FastifyInstance } from 'fastify';
-import { getProviders } from '../lib/providers/types';
+import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
 import type * as workspaces from '../lib/workspaces';
 import { approvePlan, approvedContract, listPlans } from '../lib/plans';
-import { createStarter, StartError } from '../lib/task-start';
+import { createStarter, StartError, type StarterDeps } from '../lib/task-start';
 import { startSession } from '../session-start';
 import { agentPtys as findAgentPtys, clean, defaultWrite, tell } from '../lib/task-agents';
 import { createReviewer, readHead } from '../lib/review';
@@ -33,6 +34,8 @@ export interface TaskRouteDeps {
   // Injectable for tests.
   resolveRepo?: (projectId: string) => Promise<string | null>;
   isProvider?: (id: string) => Promise<boolean>;
+  checkModel?: ModelCheck;
+  activeRun?: StarterDeps['activeRun'];
   listLivePtys?: () => Promise<{ ptyId: string; cwd: string }[]>;
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
   startSession?: typeof startSession;
@@ -42,15 +45,28 @@ export interface TaskRouteDeps {
   readHead?: typeof readHead;
 }
 
-type Body = { projectId?: unknown; goal?: unknown; checks?: unknown; provider?: unknown; owns?: unknown; after?: unknown; queued?: unknown; state?: unknown };
-type Fields = Pick<Task, 'goal' | 'checks' | 'provider' | 'owns' | 'after'>;
+type Body = { projectId?: unknown; goal?: unknown; checks?: unknown; provider?: unknown; model?: unknown; owns?: unknown; after?: unknown; queued?: unknown; state?: unknown };
+type Fields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>;
+type ModelCheck = (provider: ProviderId, model: string) => Promise<void>;
 
 const defaultIsProvider = async (id: string) => (await getProviders()).some((p) => p.id === id);
 
-/** The fields present in `body`, validated. Throws a message meant for the user. */
+/** Trimmed and checked; '' is the CLI's default. Throws a message meant for the user. */
+async function parseModel(model: unknown, provider: ProviderId | undefined, check: ModelCheck): Promise<string | undefined> {
+  if (typeof model !== 'string') throw new Error('model must be text');
+  const name = model.trim();
+  if (!name) return undefined;
+  if (!provider) throw new Error('Choose an agent for this model');
+  await check(provider, name);
+  return name;
+}
+
+/** The fields present in `body`, validated; `saved` is the agent of the task being changed. Throws a message meant for the user. */
 export async function parseTask(
   body: Body,
   isProvider: (id: string) => Promise<boolean> = defaultIsProvider,
+  check: ModelCheck = checkModel,
+  saved?: ProviderId,
 ): Promise<Partial<Fields>> {
   const out: Partial<Fields> = {};
   if (body.goal !== undefined) {
@@ -94,6 +110,8 @@ export async function parseTask(
     if (typeof body.provider !== 'string' || !(await isProvider(body.provider))) throw new Error('unknown provider');
     out.provider = body.provider as ProviderId;
   }
+  if (body.model !== undefined) out.model = await parseModel(body.model, out.provider ?? saved, check);
+  else if (saved && out.provider && out.provider !== saved) out.model = undefined; // it belonged to the old agent
   return out;
 }
 
@@ -106,7 +124,8 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
   const changed = () => deps.onChanged?.();
   const starter = deps.starter ?? createStarter({ ...deps, resolveRepo, listLivePtys, onChanged: changed });
 
-  const parse = (body: Body) => parseTask(body, isProvider);
+  const check = deps.checkModel ?? checkModel;
+  const parse = (body: Body, saved?: ProviderId) => parseTask(body, isProvider, check, saved);
   const agentPtys = () => findAgentPtys(listLivePtys);
   /** True when the reviewed commit is no longer what a merge would take. */
   const isStale = async (t: Task) => {
@@ -143,14 +162,19 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return { tasks: shown, leads, plans };
   });
 
+  f.get('/api/models', async () => {
+    const providers = await getProviders();
+    return Object.fromEntries(await Promise.all(providers.map(async (p) => [p.id, await p.models()])));
+  });
+
   f.post<{ Body: Body }>('/api/tasks', async (req, reply) => {
-    const { projectId, goal = '', checks = [], provider = '', owns = [], after = [] } = req.body ?? {};
+    const { projectId, goal = '', checks = [], provider = '', model = '', owns = [], after = [] } = req.body ?? {};
     if (typeof projectId !== 'string' || !projectId || !(await resolveRepo(projectId))) {
       return reply.code(404).send({ error: 'project not found' });
     }
     let fields: Fields;
     try {
-      fields = (await parse({ goal, checks, provider, owns, after })) as Fields; // all given, so all returned
+      fields = (await parse({ goal, checks, provider, model, owns, after })) as Fields; // all given, so all returned
       store.checkAfter(fields.after!, projectId, await store.listTasks());
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
@@ -166,7 +190,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const body = req.body ?? {};
     let patch: Partial<Task>;
     try {
-      patch = await parse(body);
+      patch = await parse(body, task.provider);
       if (patch.after) store.checkAfter(patch.after, task.projectId, await store.listTasks(), task.id);
       if (body.queued === false) patch.queued = undefined;
       if (body.state === 'done') patch.state = 'done';
@@ -200,7 +224,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const task = await find(req.params.id);
     const ptyId = task?.dir ? (await agentPtys()).get(task.dir) : undefined;
     if (!task || !ptyId) return reply.code(409).send({ error: 'This task has no running agent' });
-    await tell(write, ptyId, store.taskPrompt(task, await approvedContract(task.projectId)));
+    await tell(write, ptyId, store.taskPrompt(task, task.standalone ? '' : await approvedContract(task.projectId)));
     await store.updateTask(task.id, { promptSent: true });
     changed();
     return { ok: true };
@@ -251,8 +275,8 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return { ok: true };
   });
 
-  f.post<{ Body: { projectId?: unknown } }>('/api/leads', async (req, reply) => {
-    const { projectId } = req.body ?? {};
+  f.post<{ Body: { projectId?: unknown; model?: unknown } }>('/api/leads', async (req, reply) => {
+    const { projectId, model: wanted = '' } = req.body ?? {};
     const repo = typeof projectId === 'string' && projectId ? await resolveRepo(projectId) : null;
     if (typeof projectId !== 'string' || !repo) return reply.code(404).send({ error: 'project not found' });
     const key = `lead ${projectId}`;
@@ -264,9 +288,15 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       }
       const provider = (await getProviders()).find((p) => p.commands.withMcpConfig && p.commands.withSessionId);
       if (!provider) return reply.code(400).send({ error: 'No agent here can be a lead' });
+      let model: string | undefined;
+      try {
+        model = await parseModel(wanted, provider.id, check);
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
       const token = newLeadToken();
-      const result = await doStart({ projectPath: repo, provider: provider.id, mode: 'new', leadToken: token });
-      await saveLead({ token, projectId, sessionId: result.sessionId! });
+      const result = await doStart({ projectPath: repo, provider: provider.id, mode: 'new', leadToken: token, model, noSubagents: true });
+      await saveLead({ token, projectId, sessionId: result.sessionId!, model });
       return result;
     } catch (e) {
       return reply.code(500).send({ error: (e as Error).message });

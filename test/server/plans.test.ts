@@ -19,6 +19,7 @@ let prompts: string[];
 let written: string[];
 let verdicts: string[]; // what the reviewer says about the one check, in order
 let onSend: () => void;
+let run: { id: string } | null; // the project's active run
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim();
 const commit = (dir: string, file: string, text: string) => {
@@ -35,6 +36,7 @@ function build() {
   const starter = createStarter({
     resolveRepo: async () => repo,
     listLivePtys,
+    activeRun: async () => run,
     onChanged: () => {},
     startSession: (async (o: { projectPath: string; firstPrompt: string }) => {
       const ptyId = `pty-${live.length + 1}`;
@@ -45,6 +47,7 @@ function build() {
   });
   const reviewer = createReviewer({
     listLivePtys,
+    activeRun: async () => run,
     statusOf: () => 'idle',
     onChanged: () => {},
     onMerged: () => void starter.advance(),
@@ -83,6 +86,7 @@ beforeEach(() => {
   written = [];
   verdicts = [];
   onSend = () => {};
+  run = null;
 });
 afterEach(() => {
   _resetPlansForTest();
@@ -166,6 +170,36 @@ describe('work on a shared branch', () => {
     await remove((await getPlan('p'))!.dir!, { mode: 'merge' });
     expect(existsSync(join(repo, 'c.txt'))).toBe(true);
     expect(await getPlan('p')).toMatchObject({ approved: true, branch: undefined, dir: undefined });
+  }, 60_000);
+
+  it('a single task started during a run stays outside it, also after the run ends', async () => {
+    const { starter, review } = build();
+    const shared = (await getPlan('p'))!;
+    commit(shared.dir!, 'run.txt', 'run\n');
+    run = { id: 'r' };
+    const single = await add('single');
+    const part = await add('part', { runId: 'r', role: 'builder', model: 'haiku' });
+    await starter.start(single.id);
+    await starter.start(part.id);
+
+    const task = await get(single.id);
+    expect(task).toMatchObject({ standalone: true });
+    expect(task.base).toBeUndefined();
+    expect(existsSync(join(task.dir!, 'run.txt'))).toBe(false);
+    expect(prompts[0]).not.toContain('<plan>');
+    expect(await get(part.id)).toMatchObject({ base: 'feature/x' });
+    expect((await get(part.id)).standalone).toBeUndefined();
+    expect(prompts[1]).toContain('<plan>');
+
+    run = null;
+    live = [];
+    prompts = [];
+    await starter.start(single.id);
+    commit(task.dir!, 'b.txt', 'new\n');
+    await review(single.id);
+    expect(prompts).toHaveLength(2);
+    expect(prompts.join()).not.toContain('<plan>');
+    expect(await get(single.id)).toMatchObject({ state: 'started', review: { verdict: 'pass' } }); // not merged
   }, 60_000);
 
   it('a conflict goes back to the agent, and its fix is reviewed and merged', async () => {

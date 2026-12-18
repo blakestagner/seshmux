@@ -29,6 +29,7 @@ export interface ReviewDeps {
   statusOf: (ptyId: string) => NIStatus | undefined;
   onChanged: () => void;
   onMerged?: () => void;
+  activeRun?: (projectId: string) => Promise<{ id: string } | null>;
   // Injectable for tests.
   head?: (dir: string) => Promise<{ commit: string; dirty: boolean }>;
   base?: (dir: string, branch?: string) => Promise<string>;
@@ -224,7 +225,10 @@ export function createReviewer(deps: ReviewDeps) {
       if (!task || task.state !== 'started') return; // deleted or marked done meanwhile
       phase(id, 'reviewing');
       const from = await base(task.dir!, task.base);
-      const { provider, text } = await ask(task, reviewPrompt(task, from, commit, await approvedContract(task.projectId)));
+      // While a run is active, the approved contract is the run's, not this task's.
+      const alone = task.standalone || (!task.runId && !!(await deps.activeRun?.(task.projectId)));
+      const contract = alone ? '' : await approvedContract(task.projectId);
+      const { provider, text } = await ask(task, reviewPrompt(task, from, commit, contract));
       const review: TaskReview = { commit, provider, at: Date.now(), attempt, ...parseReview(text, task) };
       if (task.owns?.length) {
         // Git answers this one, not the reviewer.

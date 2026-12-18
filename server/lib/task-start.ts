@@ -11,6 +11,7 @@ export interface StarterDeps {
   resolveRepo: (projectId: string) => Promise<string | null>;
   listLivePtys: ListLivePtys;
   onChanged: () => void;
+  activeRun?: (projectId: string) => Promise<{ id: string } | null>;
   // Injectable for tests.
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
   startSession?: typeof startSession;
@@ -20,6 +21,7 @@ export class StartError extends Error {
   constructor(
     readonly code: 404 | 409,
     message: string,
+    readonly needsUser = false, // waiting will not solve it
   ) {
     super(message);
   }
@@ -37,6 +39,9 @@ export function createStarter(deps: StarterDeps) {
     if (task.dir && (await agentPtys(deps.listLivePtys)).has(task.dir)) {
       throw new StartError(409, 'An agent is already working on this task');
     }
+    if (task.runId && !task.model) {
+      throw new StartError(409, 'An agent in a run needs a model. Choose one for this task first.', true);
+    }
     const plan = await getPlan(task.projectId);
     if (task.state === 'todo') {
       if (task.fromLead && plan && !plan.approved) {
@@ -51,15 +56,19 @@ export function createStarter(deps: StarterDeps) {
     if (!repo) throw new StartError(404, 'project not found');
 
     const kept = task.dir ? (await ws.list(repo)).find((r) => r.dir === task.dir) : undefined;
-    const base = kept ? task.base : plan?.dir ? plan.branch : undefined;
+    // Saved, so its prompts stay the same after the run ends.
+    const standalone = task.standalone || (!task.runId && !!(await deps.activeRun?.(task.projectId))) || undefined;
+    const base = kept ? task.base : plan?.dir && !standalone ? plan.branch : undefined;
     const { dir, branch } = kept ?? (await ws.create(repo, { base }));
     // Saved before the spawn, so a failed launch can be retried in the same worktree.
-    await store.updateTask(id, { dir, branch, base });
+    await store.updateTask(id, { dir, branch, base, standalone });
     const result = await doStart({
       projectPath: dir,
       provider: task.provider,
+      model: task.model,
+      noSubagents: !!task.runId,
       mode: 'new',
-      firstPrompt: store.taskPrompt({ ...task, branch, base }, plan?.approved ? plan.contract : ''),
+      firstPrompt: store.taskPrompt({ ...task, branch, base }, plan?.approved && !standalone ? plan.contract : ''),
       // A new worktree can open on a "do you trust this folder?" question, which a
       // blindly typed prompt would answer.
       typeFirstPrompt: false,
@@ -91,7 +100,7 @@ export function createStarter(deps: StarterDeps) {
       for (const task of tasks) {
         if (!task.queued || task.state !== 'todo' || store.unmet(task, tasks).length) continue;
         await start(task.id).catch(async (e) => {
-          if (e instanceof StartError) return; // starting already, or the plan needs approval again
+          if (e instanceof StartError && !e.needsUser) return; // starting already, or the plan needs approval again
           await store.updateTask(task.id, { queued: undefined, reviewNote: `Could not start: ${(e as Error).message}` });
           deps.onChanged();
         });
