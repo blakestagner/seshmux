@@ -95,6 +95,9 @@ export const answerPrompt = (run: Run): string =>
 export const sendBackPrompt = (run: Run): string =>
   `The lead sent your work back:\n\n${run.instructions}\n\nFirst merge ${run.branch} into your branch. ${REPORT_AGAIN}`;
 
+export const commandsBackPrompt = (run: Run, reason: string): string =>
+  `The user read your check commands and did not approve them:\n\n${reason}\n\nFirst merge ${run.branch} into your branch. Change the commands or your files. Your new report must have every command again, also the ones you did not change. ${REPORT_AGAIN}`;
+
 export const recoveredPrompt = (prompt: string): string =>
   `seshmux restarted while it was starting you. If you already have this task, go on with it and ignore this copy.\n\n${prompt}`;
 

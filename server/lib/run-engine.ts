@@ -481,6 +481,15 @@ export function createRunEngine(deps: RunEngineDeps) {
       if (!same) throw new Error('The commands or their files changed while you were reading. Look at them again.');
     },
 
+    async sendBackCommands(id: string, reason: string): Promise<void> {
+      let projectId = '';
+      await change(id, ['approve-commands'], (run) => {
+        projectId = run.projectId;
+        stages.sendBackCommands(run, required(reason, 'The reason'));
+      });
+      await copyDecisions(projectId);
+    },
+
     async answer(id: string, questionId: string, text: string): Promise<void> {
       let projectId = '';
       await change(id, ['user'], async (run) => {

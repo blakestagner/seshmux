@@ -300,6 +300,26 @@ describe('a run', () => {
     await engine.settled();
   }, 60_000);
 
+  it('sends commands back to the harness with the user’s reason, and offers the new ones', async () => {
+    await approve(full());
+    acts.h = ({ dir, turn }) => {
+      if (turn === 1) commit(dir, 'checks/a.js', "require('fs').accessSync('src/a/x')");
+      return { status: 'done', commands: [{ checkId: 'a', command: turn === 1 ? 'node checks/a.js' : has('src/a/x', 'good'), expect: 'fail' }] };
+    };
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    const first = await drive(engine, (r) => !!r.commandsOffered);
+    await expect(engine.sendBackCommands(id, ' ')).rejects.toThrow(/reason is missing/);
+    await engine.sendBackCommands(id, 'use verify.js');
+    const second = await drive(engine, (r) => !!r.commandsOffered && r.commandsOffered !== first.commandsOffered);
+    expect(told.at(-1)!.text).toContain('did not approve them:\n\nuse verify.js');
+    expect(second).toMatchObject({ results: [], commands: [{ command: has('src/a/x', 'good') }, {}], decisions: [{ answer: 'No', why: 'use verify.js', by: 'user' }] });
+    await expect(engine.approveCommands(id, first.commandsOffered!)).rejects.toThrow(/Look at them again/);
+    await approveNow(engine);
+    await expect(engine.sendBackCommands(id, 'too late')).rejects.toThrow(/does not wait for that/);
+    await drive(engine, (r) => r.stage === 'build');
+  }, 60_000);
+
   it('asks for approval again when a check file changes later, and runs nothing until then', async () => {
     await approve(full());
     const { engine } = build();

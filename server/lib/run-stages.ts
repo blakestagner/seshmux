@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { parseReview } from './review';
 import type { CheckResult } from './run-checks';
 import type { AgentReport } from './run-report';
-import { judgePrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
+import { commandsBackPrompt, judgePrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
 import type { Apply } from './run-agents';
 import { settleHead } from './run-head';
 import { STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
@@ -304,6 +304,15 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run) => stri
     run.status = 'blocked';
     run.note = `The lead does not want to go on: ${run.instructions}`;
   }
+}
+
+/** The user does not want these commands. The harness has to report new ones, which are offered again. */
+export function sendBackCommands(run: Run, reason: string): void {
+  const harness = keyOf(run, 'harness');
+  if (!harness) throw new Error('These commands are from the plan. Change them there.');
+  reopen(run, harness, commandsBackPrompt(run, reason));
+  run.decisions.push({ from: run.stage, question: 'Approve the check commands?', answer: 'No', why: reason, by: 'user', at: Date.now() });
+  Object.assign(run, { status: 'running', commandsApproved: undefined, note: undefined });
 }
 
 export async function useAnswer(run: Run, question: RunQuestion, answer: string, text: (run: Run) => string): Promise<void> {
