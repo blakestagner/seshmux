@@ -4,7 +4,7 @@
 
 import { useId, useState } from 'react';
 import { runAction, type Task } from '../../lib/client/api';
-import { answerText, checkName, checkRows, notTested, openFailures, runAgents, type Run } from '../../lib/client/runs';
+import { answerText, checkName, checkRows, mustChoose, notTested, openFailures, runAgents, type Run } from '../../lib/client/runs';
 import CheckCommand, { Command, RUNS_AGENT_CODE } from '../PlanModal/CheckCommand';
 import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
@@ -144,13 +144,13 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
             ) : null}
             <label className={styles.field}>
               <span className={styles.dim}>
-                {question.check ? 'Note (optional)' : question.options.length ? 'Or answer in your own words, or add to it' : 'Answer'}
+                {mustChoose(question) ? 'Note (optional)' : question.options.length ? 'Or answer in your own words, or add to it' : 'Answer'}
               </span>
               <TextInput value={note} onChange={setNote} multiline={3} />
             </label>
           </>
         ) : null}
-        {ask.kind === 'question' && !question ? <div>This question has been answered.</div> : null}
+        {ask.kind === 'question' && !question ? <div>This question is no longer open.</div> : null}
 
         {ask.kind === 'blocked' ? (
           <>
@@ -278,7 +278,7 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
           {ask.kind === 'question' && question ? (
             <Button
               variant="primary"
-              disabled={busy || (question.check ? !option : !answerText(option, note))}
+              disabled={busy || (mustChoose(question) ? !option : !answerText(option, note))}
               onClick={() => void send('answer', { questionId: question.id, text: answerText(option, note) })}
             >
               Send answer

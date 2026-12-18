@@ -102,6 +102,13 @@ describe('needsYou for runs', () => {
     ).toEqual([['question', 'Question: Keep the URLs?'], ['unverified', 'Nobody could confirm: Check a']]);
   });
 
+  it('says that the shared branch was changed, without the list of commits', () => {
+    const text = 'Commits the run did not make:\nabc one\ndef two';
+    const q = { id: '1', text, options: ['Keep them', 'Stop the run'], recommendation: '' };
+    expect(of({ status: 'user', questions: [{ ...q, moved: 'c2' }] })).toEqual([['question', "Someone else changed f, the run's shared branch"]]);
+    expect(of({ status: 'user', questions: [q] })).toEqual([['question', 'Question: Commits the run did not make:']]);
+  });
+
   it('links a stuck agent to its terminal, once', () => {
     const stuck = { taskIds: { a: 't' }, agents: { a: { phase: 'working' as const, attempts: 0, stuck: 'no report' } } };
     const t = task('t', { ptyId: 'x', name: 'Admin' });

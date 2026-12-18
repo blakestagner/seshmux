@@ -53,7 +53,9 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
       out.push(
         q.check
           ? need('unverified', `Nobody could confirm: ${checkName(run, q.check.id)}`, { questionId: q.id })
-          : need('question', `Question: ${q.text}`, { questionId: q.id }),
+          : need('question', q.moved ? `Someone else changed ${run.branch}, the run's shared branch` : `Question: ${q.text.split('\n')[0]}`, {
+              questionId: q.id,
+            }),
       );
     }
   } else if (status === 'lead') {

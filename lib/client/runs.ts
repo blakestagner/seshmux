@@ -36,6 +36,7 @@ export interface RunQuestion {
   recommendation: string;
   agent?: string;
   check?: { id: string; commit: string }; // the answer is this check's result
+  moved?: string; // someone else changed the shared branch; this is its commit now
 }
 export interface AgentState {
   phase: 'todo' | 'working' | 'review' | 'merging' | 'blocked' | 'merged';
@@ -205,6 +206,9 @@ export function checkName(run: Run, id: string): string {
 export function notTested(run: Run, tasks: Task[]): { name: string; text: string }[] {
   return runAgents(run, tasks).flatMap((a) => (a.state?.report?.notTested ?? []).map((text) => ({ name: a.name, text })));
 }
+
+/** The engine goes by the option itself here, so words alone are no answer. */
+export const mustChoose = (q: RunQuestion): boolean => !!(q.check || q.moved);
 
 /** The engine reads the first line as the chosen option. */
 export function answerText(option: string, note: string): string {
