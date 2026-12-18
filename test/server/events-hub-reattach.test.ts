@@ -41,11 +41,11 @@ async function until<T>(get: () => T | null | undefined | false | Promise<T | nu
 }
 
 /** A terminal that shows `raw` and then stays silent, as it is before the server starts. */
-async function silent(raw: string): Promise<string> {
+async function silent(raw: string, { cols, rows } = { cols: 100, rows: 40 }): Promise<string> {
   const file = path.join(dir, `${Math.random()}.raw`);
   writeFileSync(file, raw);
   const script = `process.stdout.write(require('fs').readFileSync(${JSON.stringify(file)}));setInterval(()=>{},1e6)`;
-  const { ptyId } = await conn.spawn({ cwd: dir, args: [process.execPath, '-e', script], cols: 100, rows: 40 });
+  const { ptyId } = await conn.spawn({ cwd: dir, args: [process.execPath, '-e', script], cols, rows });
   await until(async () => (await conn.history(ptyId)).data.length > raw.length / 2);
   await new Promise((r) => setTimeout(r, 200));
   return ptyId;
@@ -70,7 +70,7 @@ afterAll(async () => {
 });
 
 it('sees a question that was open before the server started', async () => {
-  const ids = await Promise.all([claudePermission, claudeTrust, codexTrust].map(silent));
+  const ids = await Promise.all([claudePermission, claudeTrust, codexTrust].map((raw) => silent(raw)));
   const hub = await createEventsHub(deps);
   try {
     // The first thing it ever says about them, so there was no moment in which they looked idle.
@@ -91,8 +91,25 @@ it('does not take an answered question for an open one', async () => {
   }
 }, 30_000);
 
+it('a finished agent is idle soon after a restart, and a working one is not', async () => {
+  const turns = JSON.parse(fx('claude-turns.json')) as { repaint: string; start: string; cols: number; rows: number };
+  // The message it got quotes a question ("Allow a change …?"), which reads as an open one. Not tested here.
+  const start = turns.start.replaceAll('Allow', 'Agree');
+  const [done, busy] = await Promise.all([turns.repaint, turns.repaint + start].map((raw) => silent(raw, turns)));
+  const hub = await createEventsHub(deps);
+  try {
+    expect(await Promise.all([done, busy].map((id) => firstStatus(hub, id)))).toEqual(['working', 'working']);
+    const t0 = Date.now();
+    await until(() => hub.getStatusExplain(done)!.status === 'idle');
+    expect(Date.now() - t0).toBeLessThan(11_000);
+    expect(hub.getStatusExplain(busy)!.status).toBe('working');
+  } finally {
+    await hub.close();
+  }
+}, 40_000);
+
 it('never looks at a scratch shell', async () => {
-  const [shell, agent] = await Promise.all([claudePermission, claudePermission].map(silent));
+  const [shell, agent] = await Promise.all([claudePermission, claudePermission].map((raw) => silent(raw)));
   const hub = await createEventsHub({ ...deps, scratchPtyIds: async () => new Set([shell]) });
   try {
     expect(await firstStatus(hub, agent)).toBe('waiting');

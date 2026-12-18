@@ -64,6 +64,7 @@ describe.skipIf(IS_WIN)('what the script makes of a hook', () => {
 
   it.each([['as here', process.env.PATH], ['without jq', bin]])('an idle prompt is not waiting, anything else is (%s)', (_, PATH) => {
     expect(after(notice('idle_prompt', 'Claude is waiting for your input'), PATH)).toBe('idle');
+    for (const type of ['auth_success', 'agent_completed']) expect(after(notice(type), PATH)).toBe('idle');
     for (const type of ['permission_prompt', 'elicitation_dialog', 'something_new', undefined]) {
       expect(after(notice(type), PATH)).toBe('waiting');
     }

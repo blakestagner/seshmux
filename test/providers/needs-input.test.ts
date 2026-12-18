@@ -8,6 +8,8 @@ import {
   classify,
   classifyExplain,
   initState,
+  isOutdated,
+  settleScreen,
   readHookStatus,
   readHookStatusDetail,
   stripAnsi,
@@ -148,6 +150,76 @@ describe('classify — idle repaint (click-a-done-agent flip) does not re-arm', 
     // agent resumes: redraws its live footer
     expect(classify('Cooking… (2s · thinking) esc to interrupt', s, claudeWaiting)).toBe('working');
     expect(s.lastActivityTs).toBe(25_000); // resumption re-armed
+  });
+});
+
+describe('classify — a real Claude, from output to silence (claude-turns.json)', () => {
+  const turns = JSON.parse(fx('claude-turns.json')) as {
+    cols: number; rows: number; repaint: string; start: string; working: [number, string][]; end: [number, string][];
+  };
+  /** Feeds output at its real times, with the hub's empty tick in between. Returns every status from `from` on. */
+  const play = (s: NIState, at: number, chunks: [number, string][], until: number) => {
+    const seen: { t: number; status: string }[] = [];
+    const events = [...chunks, ...Array.from({ length: Math.floor(until / 1000) }, (_, i): [number, string] => [i * 1000 + 500, ''])];
+    for (const [t, d] of events.sort((a, b) => a[0] - b[0])) {
+      s.now = () => at + t;
+      seen.push({ t, status: classify(d, s, claudeWaiting) });
+    }
+    return seen;
+  };
+  const idle = (): NIState => ({ ...initState(-60_000), now: () => 0 });
+
+  it('a browser that attaches to a finished agent does not make it work', () => {
+    expect(turns.repaint).toMatch(/tokens/); // a table on the finished screen
+    const s = idle();
+    for (const chunk of [turns.repaint, '', turns.repaint]) expect(classify(chunk, s, claudeWaiting)).toBe('idle');
+    s.now = () => 1500; // another one attaches
+    expect(classify(turns.repaint, s, claudeWaiting)).toBe('idle');
+  });
+
+  it('the next message makes it work, and it stays so until it is done', () => {
+    const s = idle();
+    expect(classify(turns.start, s, claudeWaiting)).toBe('working');
+    expect(new Set(play(s, 500, turns.working, 6000).map((x) => x.status))).toEqual(new Set(['working']));
+    const end = play(s, 7000, turns.end, 40_000);
+    expect(end.filter((x) => x.t < 25_000).every((x) => x.status === 'working')).toBe(true);
+    expect(end.filter((x) => x.t > 27_000).every((x) => x.status === 'idle')).toBe(true);
+  });
+
+  it('small redraws of the spinner are enough to see that it works', () => {
+    // As if the start of the turn was missed: nothing but a character and some digits at a time.
+    const small = turns.working.filter(([, d]) => !/tokens|interrupt|thinking|thought/.test(d));
+    const seen = play(idle(), 0, small, 6000);
+    expect(seen.filter((x) => x.t > 3500).every((x) => x.status === 'working')).toBe(true);
+  });
+
+  it('a screen that was read whole is idle soon, unless it shows or prints work', async () => {
+    const { renderScreen } = await import('../../server/lib/render-screen');
+    const read = async (raw: string) => {
+      const s: NIState = { lastActivityTs: 0, lastFrameWaiting: true, now: () => 0 };
+      classify(await renderScreen(raw, turns.cols, turns.rows), s, claudeWaiting);
+      settleScreen(s);
+      return s;
+    };
+    const at = (s: NIState, t: number) => ((s.now = () => t), classify('', s, claudeWaiting));
+    const done = await read(turns.repaint);
+    expect([at(done, 4000), at(done, 6000)]).toEqual(['working', 'idle']);
+    const busy = await read(turns.repaint + turns.start);
+    expect([at(busy, 6000), at(busy, 19_000)]).toEqual(['working', 'working']);
+    const unseen = await read(turns.repaint); // its first output comes after the screen was read
+    expect(play(unseen, 1000, turns.working, 6000).every((x) => x.status === 'working')).toBe(true);
+    expect(at(unseen, 20_000)).toBe('working');
+  });
+
+  it('a Stop hook no longer counts once the agent works again, but what is drawn with it changes nothing', () => {
+    const hook = (s: NIState, ts: number) => isOutdated({ status: 'idle', ageMs: s.now() - ts }, s);
+    const s = idle();
+    play(s, 0, turns.end, 6000);
+    expect(hook(s, 5900)).toBe(false);
+    s.now = () => 12_000;
+    classify(turns.start, s, claudeWaiting);
+    expect(hook(s, 5900)).toBe(true);
+    expect(isOutdated({ status: 'waiting', ageMs: 6100 }, s)).toBe(false);
   });
 });
 

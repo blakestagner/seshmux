@@ -19,6 +19,9 @@ import {
   classifyExplain,
   hookFileExists,
   initState,
+  isOutdated,
+  settleScreen,
+  SPINNER,
   readHookStatusDetail,
   stripAnsi,
   type NIEvidence,
@@ -52,6 +55,7 @@ const TICK_MS = 4000; // empty-tick cadence for idle/waiting-persist transitions
 // signal — a MATCHED working pattern (the "esc to interrupt" footer the agent redraws on
 // resume), not mere output arrival — let 'working' override the stale 'waiting' hook.
 //   • Only 'waiting' hooks are overridable; an 'idle' Stop-hook still wins (its design).
+//   • The spinner alone does not override it: Claude can animate it above an open question.
 //   • Only a matched-pattern 'working' overrides; bare output/echo (matchedPattern null)
 //     does NOT — that's exactly the miss the waiting hook exists to cover (keeps the
 //     Spec 2 "regex broken on purpose" tests green: plain cat output has no match).
@@ -60,7 +64,7 @@ function resolveHookVsHeuristic(
   heuristicStatus: NIStatus,
   matchedPattern: string | null,
 ): NIStatus {
-  if (hookStatus === 'waiting' && heuristicStatus === 'working' && matchedPattern) return 'working';
+  if (hookStatus === 'waiting' && heuristicStatus === 'working' && matchedPattern && matchedPattern !== SPINNER) return 'working';
   return hookStatus;
 }
 
@@ -345,14 +349,14 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     // PTY's status after its 'exit' broadcast already fired 'idle'.
     void readHookStatusDetail(statusDir(), ptyId).then((detail) => {
       if (!attached.has(ptyId)) return;
-      const hookWon = detail.fresh && detail.status
+      const hookCounts = detail.fresh && !isOutdated(detail, st);
+      const finalStatus = hookCounts && detail.status
         ? resolveHookVsHeuristic(detail.status, heuristic, result.matchedPattern)
         : heuristic;
-      const finalStatus = hookWon;
       // override reflects the ACTUAL winner: null when the heuristic overrode a stale
       // waiting hook (R2-4), so status-explain doesn't claim the hook decided it.
       const override =
-        detail.fresh && detail.status && finalStatus === detail.status
+        hookCounts && detail.status && finalStatus === detail.status
           ? { path: detail.path, ageMs: detail.ageMs, hookStatus: detail.status }
           : null;
       recordExplain(ptyId, finalStatus, result, chunk, override);
@@ -486,6 +490,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         const st: NIState = { lastActivityTs: statusByPty.get(ptyId) === 'idle' ? 0 : now(), lastFrameWaiting: true, now };
         niStateByPty.set(ptyId, st);
         classifyData(ptyId, screen);
+        settleScreen(st);
       }
       if (all.length > raw.length) classifyData(ptyId, all.slice(raw.length)); // came while it was drawn
     } catch (e) {
@@ -542,11 +547,12 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         // Empty-tick: result.matchedPattern is always null, so resolveHookVsHeuristic never
         // overrides here (a genuine resume only shows up as a matched footer on the data
         // path) — a fresh hook still wins, same as before. Shared for shape consistency.
-        const finalStatus = detail.fresh && detail.status
+        const hookCounts = detail.fresh && !isOutdated(detail, st);
+        const finalStatus = hookCounts && detail.status
           ? resolveHookVsHeuristic(detail.status, heuristic, result.matchedPattern)
           : heuristic;
         const override =
-          detail.fresh && detail.status && finalStatus === detail.status
+          hookCounts && detail.status && finalStatus === detail.status
             ? { path: detail.path, ageMs: detail.ageMs, hookStatus: detail.status }
             : null;
         if (explainByPty.has(ptyId)) recordExplain(ptyId, finalStatus, result, '', override);
@@ -610,7 +616,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
       const ptyId = base.slice(0, -'.json'.length);
       hooksActive.add(ptyId);
       void readHookStatusDetail(statusDir(), ptyId).then((detail) => {
-        if (!attached.has(ptyId) || !detail.fresh || !detail.status) return;
+        if (!attached.has(ptyId) || !detail.fresh || !detail.status || isOutdated(detail, stateFor(ptyId))) return;
         const prev = explainByPty.get(ptyId);
         if (prev) {
           recordExplain(ptyId, detail.status, prev.evidence, '', {

@@ -49,9 +49,10 @@ field() {
 event="$(field hook_event_name)"
 
 # Claude also notifies about 60 seconds after it finished, when nobody has typed
-# since. It asks nothing then, so the status stays what Stop made it. Any other
-# type, or none (an older Claude), still counts as waiting.
-if [ "$event" = "Notification" ] && [ "$(field notification_type)" = "idle_prompt" ]; then
+# since. It asks nothing then, nor after a login or when a background session is
+# done, so the status stays as it is. Any other type, or none (an older Claude),
+# still counts as waiting.
+if [ "$event" = "Notification" ] && [[ "$(field notification_type)" =~ ^(idle_prompt|auth_success|agent_completed)$ ]]; then
   exit 0
 fi
 
