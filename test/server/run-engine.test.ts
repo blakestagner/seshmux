@@ -528,6 +528,37 @@ describe('agents', () => {
       expect((await taskOf('a')).review!.outside).toEqual(['lib/other']);
     }, 60_000);
 
+    it('a foundation can wait for a builder, and no other builder works meanwhile', async () => {
+      let go = false;
+      const during: string[] = [];
+      acts.f = ({ dir, turn, text }) => {
+        if (go) expect(text).toMatch(/You were blocked/);
+        else if (turn > 1) return { status: 'blocked', questions: ['src/a/x is wrong'], summary: `try ${turn}` };
+        commit(dir, 'lib/shared', `v${turn}`);
+        return { status: 'done' };
+      };
+      acts.a = ({ dir, turn }) => (go && during.push('a'), commit(dir, 'src/a/x', `v${turn}`), { status: 'done' });
+      acts.b = ({ dir, turn }) => {
+        if (go) during.push('b');
+        if (turn < 3) return { status: 'blocked', questions: ['the shared part has no undo'], summary: `try ${turn}` };
+        commit(dir, 'src/b/x', 'good');
+        return { status: 'done' };
+      };
+      // The lead sends b's problem to the foundation, and that one then needs a file of a.
+      lead = (r) => (r.asking.includes('b') ? { proceed: false, instructions: 'add undo' } : {});
+      await approve({ agents: [agent('f', { role: 'foundation', owns: ['lib'] }), agent('a'), agent('b', { after: ['a'] })] });
+      const { engine } = build();
+      const { id } = await engine.startRun('p');
+      const now = await drive(engine, isQuestion);
+      expect(now.questions[0]).toMatchObject({ agent: 'f', options: ['Let Agent f change src/a/x', 'Send this to Agent a'] });
+      expect(now.agents.b.phase).not.toBe('merged');
+      go = true;
+      await engine.answer(id, now.questions[0].id, 'Send this to Agent a');
+      const later = await drive(engine, (r) => r.agents.f.phase === 'merged');
+      expect(later.agents.a.phase).toBe('merged');
+      expect(during).toEqual(['a']);
+    }, 120_000);
+
     it('a file name that could mislead the user is not offered', async () => {
       const { q } = await blockedOn('May I?', done('src/a/x'), 'lib/a\u202egpj.<b>');
       expect(q).toMatchObject({ options: [], choices: [] });

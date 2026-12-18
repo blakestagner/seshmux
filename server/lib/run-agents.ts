@@ -283,9 +283,11 @@ export function createAgentSteps(deps: AgentStepDeps) {
     // One role at a time: while the foundation is being changed, nobody builds on it.
     const open = Object.keys(run.agents).filter((k) => isOpen(run, k));
     const front = Math.min(...open.map((k) => ORDER.indexOf(roleOf(run, k))));
+    // Except the owner of files that another agent waits for, or both would wait for ever.
+    const awaited = new Set(open.map((k) => run.agents[k].waitsFor?.agent));
     const wants: Want[] = [];
     for (const key of open) {
-      if (ORDER.indexOf(roleOf(run, key)) > front) continue;
+      if (ORDER.indexOf(roleOf(run, key)) > front && !awaited.has(key)) continue;
       const task = tasks.find((t) => t.id === run.taskIds[key]);
       try {
         if (!task) throw new Error('Its task was deleted');
