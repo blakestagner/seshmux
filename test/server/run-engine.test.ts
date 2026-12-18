@@ -1301,7 +1301,7 @@ describe('the review stage', () => {
       expect(told.find((t) => t.to === 'lead')!.text).toMatch(/Do not ask about them again:\n- src\/a\/x:1/);
     }, 120_000);
 
-    it('own words go to the lead, and accept nothing', async () => {
+    it.each(['accept', 'one more round'])('own words go to the lead, accept nothing, and are never lost (%s)', async (next) => {
       const { engine, id, q, d } = await askAbout('data');
       await engine.answer(id, q.id, 'Leave for later');
       const now = await drive(engine, reaches('lead'));
@@ -1313,6 +1313,16 @@ describe('the review stage', () => {
       expect((await run()).status).toBe('lead'); // told once that it left out the answer
       await engine.decide('p', no);
       await drive(engine, reaches('exhausted'));
+      // Whatever the user chooses now, what they said comes up again, and the run can't pass it.
+      const heard = () => told.some((t) => t.to === 'lead' && /The user answered: "Leave for later"/.test(t.text));
+      told = [];
+      if (next === 'accept') await engine.acceptFailure(id, 'fine', { defectId: d.id });
+      else await engine.oneMoreRound(id);
+      reply = () => undefined;
+      await drive(engine, (r) => r.status === 'lead' && heard());
+      await expect(engine.decide('p', decision())).rejects.toThrow(/The user answered: Leave for later/);
+      await engine.decide('p', decision({ noWork: 'it is settled' }));
+      expect((await drive(engine, reaches('ready'))).decisions.at(-1)).toMatchObject({ by: 'lead', question: expect.stringContaining('Leave for later'), why: 'it is settled' });
     }, 120_000);
   });
 
