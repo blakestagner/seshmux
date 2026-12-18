@@ -294,10 +294,10 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
             <h4 className={styles.heading}>Open risks and accepted findings</h4>
             {run.notChecked?.length ? (
               <div>
-                <span className={styles.warn}>Not checked:</span> {run.notChecked.join(', ')}. No check ran these scripts of the project, so they may fail.
+                <span className={styles.warn}>Not checked:</span> {run.notChecked.join(', ')}. No check runs these scripts of the project, so whether they work is not known.
               </div>
             ) : run.notChecked ? (
-              <div>The checks run every build, lint, typecheck and test script of the project.</div>
+              <div>No build, lint, typecheck or test script of the project is left out of the checks.</div>
             ) : (
               <div>Only the checks above ran. Whether anything else works, such as a build they don&apos;t include, is not known.</div>
             )}
