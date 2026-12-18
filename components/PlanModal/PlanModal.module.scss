@@ -117,13 +117,6 @@
   user-select: text;
 }
 
-.warning {
-  @include t-row;
-  padding: 8px 10px;
-  border-left: 3px solid var(--waiting);
-  background: var(--bg-panel);
-}
-
 .options {
   display: flex;
   flex-wrap: wrap;

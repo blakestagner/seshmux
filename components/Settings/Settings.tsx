@@ -514,6 +514,7 @@ export default function Settings() {
             subMono={false}
           >
             <Select
+              aria-label="Agents working at once"
               options={AGENT_LIMITS}
               value={String(settings.agentLimit ?? 8)}
               onChange={(v) => persistSetting('agentLimit', Number(v))}

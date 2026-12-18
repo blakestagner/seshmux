@@ -8,6 +8,7 @@ import { answerText, checkName, checkRows, notTested, runAgents, type Run } from
 import CheckCommand, { Command, RUNS_AGENT_CODE } from '../PlanModal/CheckCommand';
 import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
+import Notice from '../ui/Notice/Notice';
 import TextInput from '../ui/TextInput/TextInput';
 import { CheckResults, Defects } from './RunResults';
 import styles from './RunStrip.module.scss';
@@ -73,7 +74,7 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
       <div className={styles.body}>
         {ask.kind === 'commands' ? (
           <>
-            <div className={styles.warning}>{RUNS_AGENT_CODE}</div>
+            <Notice tone="warning">{RUNS_AGENT_CODE}</Notice>
             {read.spec.setup ? (
               <div className={styles.row}>
                 <div>Setup, before the checks in a fresh copy of the project:</div>
@@ -92,17 +93,19 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
               If a command or one of the harness agent&apos;s files changes later, you are asked again.
             </div>
             {changed ? (
-              <div className={styles.warning} role="alert">
-                The commands changed while you were reading.{' '}
-                <Button
-                  variant="link"
-                  onClick={() => {
-                    setRead(run);
-                    setError(null);
-                  }}
-                >
-                  Show the current ones
-                </Button>
+              <div role="alert">
+                <Notice tone="warning">
+                  The commands changed while you were reading.{' '}
+                  <Button
+                    variant="link"
+                    onClick={() => {
+                      setRead(run);
+                      setError(null);
+                    }}
+                  >
+                    Show the current ones
+                  </Button>
+                </Notice>
               </div>
             ) : null}
           </>
@@ -177,7 +180,8 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
         {ask.kind === 'stop' ? (
           <div className={styles.prose}>
             No more agents start, and nothing more is checked or merged. Terminals stay open and nothing is deleted: the
-            shared branch and every agent&apos;s work stay where they are. A stopped run cannot be resumed.
+            shared branch and every agent&apos;s work stay where they are. A stopped run cannot be
+            resumed. Approving the plan again starts a new one.
           </div>
         ) : null}
 

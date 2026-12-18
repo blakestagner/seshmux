@@ -21,6 +21,7 @@ import ModelSelect from '../ModelSelect/ModelSelect';
 import Button from '../ui/Button/Button';
 import Checkbox from '../ui/Checkbox/Checkbox';
 import { PROV } from '../ui/ProviderBadge/ProviderBadge';
+import Notice from '../ui/Notice/Notice';
 import Select from '../ui/Select/Select';
 import TextInput from '../ui/TextInput/TextInput';
 import CheckCommand, { Command, RUNS_AGENT_CODE } from './CheckCommand';
@@ -186,7 +187,7 @@ export default function PlanSpec({ spec, onChange }: PlanSpecProps) {
             The harness agent can add or change commands. You are asked to approve them before any of them runs.
           </div>
         ) : null}
-        {runsCommands ? <div className={styles.warning}>{RUNS_AGENT_CODE}</div> : null}
+        {runsCommands ? <Notice tone="warning">{RUNS_AGENT_CODE}</Notice> : null}
         <ul className={styles.list}>
           {spec.checks.map((c) => (
             <li key={c.id} className={styles.item}>

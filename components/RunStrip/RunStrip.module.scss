@@ -14,29 +14,6 @@
   gap: 6px;
 }
 
-.stage {
-  @include t-row;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  cursor: pointer;
-
-  &:hover,
-  &[aria-expanded='true'] {
-    border-color: var(--accent);
-  }
-}
-
-.now {
-  background: var(--accent-soft);
-  border-color: var(--border-bright);
-}
-
-.later {
-  color: var(--text-faint);
-}
-
 .controls {
   display: inline-flex;
   gap: 6px;
@@ -129,13 +106,6 @@
   @include t-body;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.warning {
-  @include t-row;
-  padding: 8px 10px;
-  border-left: 3px solid var(--waiting);
-  background: var(--bg-panel);
 }
 
 .option {

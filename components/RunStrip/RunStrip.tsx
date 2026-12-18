@@ -51,24 +51,22 @@ export default function RunStrip({ run, tasks, models, working, busy, onPause, o
     <div className={styles.strip}>
       <div className={styles.stages} role="group" aria-label="Stages of this run">
         {stagesOf(run).map(({ stage, label, state, detail }) => (
-          <button
+          <Button
             key={stage}
-            type="button"
-            className={`${styles.stage} ${styles[state]}`}
+            variant="chip"
             aria-expanded={open === stage}
             aria-controls={open === stage ? panelId : undefined}
             aria-current={state === 'now' ? 'step' : undefined}
             onClick={() => setOpen(open === stage ? null : stage)}
           >
-            {label}
+            <span>{detail ? `${label} ${detail}` : label}</span>
             {state === 'done' ? (
               <span className={styles.good} role="img" aria-label="done">
-                {' '}
                 ✓
               </span>
             ) : null}
-            {detail ? ` ${detail}` : ''}
-          </button>
+            {state === 'now' ? <span>· now</span> : null}
+          </Button>
         ))}
         <span className={styles.controls}>
           {run.status === 'paused' ? (

@@ -2,7 +2,7 @@
 // "Plan with agents": turns this chat into its project's lead agent, after a confirm. The page
 // does the work and shows failures, because this chat's terminal is replaced on the way.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { getTasks } from '../../lib/client/api';
 import { promoteState, type Board, type Chat } from '../../lib/client/promote';
 import { useCanLead } from '../../lib/client/models';
@@ -22,6 +22,7 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
   const [board, setBoard] = useState<Board | null>(null);
   const [open, setOpen] = useState(false);
   const [model, setModel] = useState('');
+  const hintId = useId();
   const load = useCallback(() => {
     getTasks()
       .then(setBoard)
@@ -31,16 +32,25 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
 
   const { show, blocked } = promoteState(chat, board, useCanLead());
   if (!show || !chat.provider) return null;
+  const hint = blocked ?? 'Make this chat the lead agent: it plans the work and suggests agents to do it';
+  const off = busy || !!blocked;
   return (
-    // The title sits here because a disabled button takes no pointer. A lead that closed sends no
-    // event, so pointing at the button looks again.
-    <span
-      title={blocked ?? 'Make this chat the lead agent: it plans the work and suggests agents to do it'}
-      onMouseEnter={load}
-    >
-      <Button variant="chip" disabled={busy || !!blocked} onClick={() => setOpen(true)}>
-        {busy ? 'Reopening…' : 'Plan with agents'}
-      </Button>
+    <>
+      {/* A lead that closed sends no event, so coming to the button looks again. */}
+      <span onMouseEnter={load} onFocus={load}>
+        <Button
+          variant="chip"
+          aria-disabled={off}
+          aria-describedby={hintId}
+          title={hint}
+          onClick={() => !off && setOpen(true)}
+        >
+          {busy ? 'Reopening…' : 'Plan with agents'}
+        </Button>
+        <span id={hintId} hidden>
+          {hint}
+        </span>
+      </span>
       <Modal open={open} title="Plan with agents" onClose={() => setOpen(false)}>
         <div className={styles.body}>
           <p className={styles.text}>
@@ -64,7 +74,7 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
             <Button onClick={() => setOpen(false)}>Cancel</Button>
             <Button
               variant="primary"
-              disabled={busy || !!blocked}
+              disabled={off}
               onClick={() => {
                 setOpen(false);
                 onPromote(model);
@@ -75,6 +85,6 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
           </div>
         </div>
       </Modal>
-    </span>
+    </>
   );
 }

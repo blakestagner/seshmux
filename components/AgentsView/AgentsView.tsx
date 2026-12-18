@@ -310,6 +310,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const leadPicker = leadProject && (leadProvider || !canLead) ? (
     <span className={styles.leadPicker}>
       <Select
+        aria-label="Project for the lead agent"
         options={leadless.map((p) => ({ value: p.id, label: p.name }))}
         value={leadProject.id}
         onChange={setLeadPick}
