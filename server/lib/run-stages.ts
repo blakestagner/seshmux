@@ -12,6 +12,7 @@ import { commandsBackPrompt, judgePrompt, nameOf, parseDefects, recheckPrompt, r
 import type { Apply } from './run-agents';
 import { settleHead } from './run-head';
 import { SEND_BACK, STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
+import { isOwned } from './tasks';
 import { git } from './workspaces';
 
 const REVIEW_ROUNDS = 2;
@@ -74,10 +75,13 @@ export function setCommands(run: Run, commands: NonNullable<AgentReport['command
 
 // ---- repairs
 
+const pathOf = (d: { location: string }) => d.location.replace(/(:\d+(-\d+)?)+$/, '');
+// Without the line number, which moves when the file changes.
+const seenKey = (d: Defect) => `${d.owner}|${d.check}|${pathOf(d)}`;
+
 function sendDefects(run: Run, defects: Defect[]): void {
   for (const d of defects) {
-    // Without the line number, which moves when the file changes.
-    const seen = `${d.owner}|${d.check}|${d.location.replace(/(:\d+)+$/, '')}`;
+    const seen = seenKey(d);
     if (run.seen.includes(seen)) d.repeat = true;
     else run.seen.push(seen);
   }
@@ -215,20 +219,37 @@ async function reviewStage(run: Run, head: string, asks: Asks, contract: string)
     return;
   }
   if (run.reviewed !== head) {
-    const from = run.reviewed;
-    asks.headless('recheck', async (ask) => {
-      const found = parseDefects(await ask(recheckPrompt(run, contract, open, from, head)), run);
-      return (now) => {
-        now.reviewed = head;
-        now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found];
-      };
-    });
-    return;
+    return recheck(run, run.reviewed, head, asks, contract, (now) => (now.reviewed = head));
   }
   if (!open.length && !run.heads.includes(head)) run.heads.push(head); // also what the user had kept was read
-  if (!open.length || run.reviewRounds >= REVIEW_ROUNDS + run.extraRounds) return askLead(run);
-  run.reviewRounds += 1;
-  sendDefects(run, open);
+  sendFindings(run);
+}
+
+/** Another agent reads only what was repaired since `from`, and says what is still open. */
+function recheck(run: Run, from: string, head: string, asks: Asks, contract: string, done: (now: Run) => void): void {
+  const open = findings(run);
+  asks.headless('recheck', async (ask) => {
+    const found = parseDefects(await ask(recheckPrompt(run, contract, open, from, head)), run);
+    // Its words may differ, so it can't be told which of these the user asked for. Then all of them count.
+    const wanted = open.some((d) => d.wanted) && { wanted: true as const };
+    return (now) => {
+      done(now);
+      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...wanted }))];
+    };
+  });
+}
+
+/** Open findings go to their owners, for a limited number of rounds. */
+function sendFindings(run: Run): void {
+  const open = findings(run);
+  if (!open.length) return askLead(run);
+  if (run.reviewRounds < REVIEW_ROUNDS + run.extraRounds) {
+    run.reviewRounds += 1;
+    return sendDefects(run, open);
+  }
+  const wanted = open.filter((d) => d.wanted);
+  if (!wanted.length) return askLead(run);
+  exhausted(run, `After ${run.reviewRounds} rounds this is still not right, and you asked for it: ${wanted.map((d) => `${d.location}, ${d.actual}`).join('; ')}`);
 }
 
 /** One step of the current stage. All its agents are finished. */
@@ -246,22 +267,54 @@ export async function step(run: Run, asks: Asks, contract: string): Promise<void
   }
   if (!(await checksPass(run, head, asks, contract))) return;
   if (run.stage === 'review') return reviewStage(run, head, asks, contract);
+  if (run.fixFrom && run.fixFrom !== head) return recheck(run, run.fixFrom, head, asks, contract, (now) => (now.fixFrom = head));
+  if (run.fixFrom) return sendFindings(run);
   askLead(run);
 }
 
 // ---- decisions
 
+/** After the checks, a change is a finding: it is repaired, checked and read again. */
+export const canFix = (run: Run): boolean => run.stage === 'integrate' || run.stage === 'review';
+
+function finishedAgent(run: Run, field: string, named: string): string {
+  const finished = Object.keys(run.agents).filter((k) => run.agents[k].phase === 'merged');
+  const key = finished.find((k) => [k, run.taskIds[k], nameOf(run, k)].includes(named));
+  if (!key) throw new Error(`${field} must be the key of a finished agent: ${finished.join(', ') || 'there is none now'}. You gave ${named}.`);
+  return key;
+}
+
+/** What the lead wants changed after the checks, as findings. */
+function fixesOf(run: Run, fix: NonNullable<StageDecision['fix']>): Defect[] {
+  if (!fix.length) return [];
+  if (!canFix(run) || run.asking.length) throw new Error('fix works after the checks, when no agent is blocked. Now use proceed false, with sendTo and instructions.');
+  const wanted = !!run.answered?.length;
+  if (!wanted && run.reviewRounds >= REVIEW_ROUNDS + run.extraRounds) {
+    throw new Error('There are no rounds left for changes of your own. Ask the user in forUser whether it should be fixed now.');
+  }
+  return fix.map(({ agent, location, problem, expected }) => {
+    const owner = finishedAgent(run, 'fix.agent', agent);
+    const path = pathOf({ location });
+    const real = run.spec.agents.find((a) => isOwned(path, a.owns))?.key;
+    if (real && real !== owner && !run.agents[owner].granted?.includes(path)) {
+      throw new Error(`${path} belongs to ${real}, so give that fix to ${real}.`);
+    }
+    return {
+      id: randomUUID().slice(0, 8), check: wanted ? 'asked by the user' : 'asked by the lead',
+      location, expected, actual: problem, owner, kind: 'other', ...(wanted && { wanted }),
+    };
+  });
+}
+
 /** Who gets the lead's instructions when work goes back: the agent it names, or else the foundation. */
 function ownerFor(run: Run, named: string | undefined): string | undefined {
-  const finished = Object.keys(run.agents).filter((k) => run.agents[k].phase === 'merged');
   if (!named) {
     const foundation = keyOf(run, 'foundation');
-    return foundation && finished.includes(foundation) && (run.stage === 'foundation' || run.stage === 'build') ? foundation : undefined;
+    return foundation && run.agents[foundation].phase === 'merged' && (run.stage === 'foundation' || run.stage === 'build') ? foundation : undefined;
   }
-  const key = finished.find((k) => [k, run.taskIds[k], nameOf(run, k)].includes(named));
-  if (!key) throw new Error(`sendTo must be the key of a finished agent: ${finished.join(', ') || 'there is none now'}. You gave ${named}.`);
-  if (!run.asking.length && (run.stage === 'integrate' || run.stage === 'review')) {
-    throw new Error('In this stage, sendTo only works while an agent is blocked. seshmux sends failed checks and findings to their owners itself.');
+  const key = finishedAgent(run, 'sendTo', named);
+  if (!run.asking.length && canFix(run)) {
+    throw new Error('In this stage, sendTo only works while an agent is blocked. Put what must change in fix.');
   }
   return key;
 }
@@ -273,16 +326,27 @@ export function applyDecision(run: Run, d: StageDecision): void {
     if (!defect) throw new Error(`There is no open finding ${defectId}`);
     if (defect.failedCheck) throw new Error(`${defectId} is a failed check. Only the user can accept it.`);
     if (defect.kind !== 'other') throw new Error(`${defectId} is about ${defect.kind}. Only the user can accept it.`);
+    if (defect.wanted) throw new Error(`The user asked for ${defectId}, so only the user can leave it.`);
     if (!reason.trim()) throw new Error(`Give a reason for accepting ${defectId}`);
     return { defect, reason };
   });
   const open = findings(run).filter((x) => !accept.some((a) => a.defect === x));
   const back = !d.proceed || !!d.sendTo;
-  if (!back && !run.asking.length && open.length) {
+  const fixes = fixesOf(run, d.fix ?? []);
+  if (fixes.length && back) throw new Error('With fix, use proceed true and no sendTo.');
+  if (!back && !run.asking.length && open.length && !fixes.length) {
     throw new Error(`These findings are still open: ${open.map((x) => x.id).join(', ')}. Accept each one with a reason, or use proceed false.`);
   }
   if (back && !d.instructions.trim()) throw new Error('Say in instructions what must change');
   const sendTo = back ? ownerFor(run, d.sendTo) : undefined;
+  // An answer by the user does nothing by itself, so it must not get lost here.
+  if (run.answered?.length && !back && !fixes.length && !d.forUser.length && !d.noWork) {
+    throw new Error(
+      `The user answered: ${run.answered.map((a) => a.answer).join('; ')}. ${
+        canFix(run) ? 'If something must change for that, put it in fix.' : 'If something must change for that, use proceed false, with sendTo and instructions.'
+      } If nothing has to change, say why in noWork. If decide_stage does not have these fields, tell the user to close this lead and open it again.`,
+    );
+  }
 
   const at = Date.now();
   for (const { defect, reason } of accept) {
@@ -293,9 +357,21 @@ export function applyDecision(run: Run, d: StageDecision): void {
   run.questions.push(
     ...d.forUser.map((q) => ({ id: randomUUID(), text: q.question, options: q.options, recommendation: q.recommendation })),
   );
+  if (run.answered?.length && d.noWork) {
+    run.decisions.push({ from: run.stage, question: `What has to change after the user's answer: ${run.answered.map((a) => a.answer).join('; ')}`, answer: 'Nothing.', why: d.noWork, by: 'lead', at });
+  }
+  if (fixes.length) {
+    if (run.answered?.length) run.reviewRounds = 0; // each time needs a new answer by the user
+    if (run.stage === 'integrate') run.fixFrom = run.head;
+    const keys = fixes.map(seenKey);
+    run.seen = run.seen.filter((s) => !keys.includes(s)); // not a repair that failed
+    run.defects.push(...fixes);
+    run.decisions.push(...fixes.map((f) => ({ from: run.stage, question: `What to change in ${f.location}: ${f.actual}`, answer: f.expected, why: '', by: 'lead' as const, at })));
+  }
+  if (fixes.length || sendTo || d.noWork) run.answered = undefined;
   run.instructions = d.instructions;
   run.sendTo = sendTo;
-  run.decided = back ? 'back' : 'proceed';
+  run.decided = back ? 'back' : fixes.length ? undefined : 'proceed'; // with a fix the stage goes on, and the lead is asked again after it
   run.status = run.questions.length ? 'user' : 'running';
   run.note = undefined;
 }
@@ -317,7 +393,9 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: st
     Object.assign(state, { phase: 'working', message: answer(run, key), retried: true });
   }
   if (decided === 'proceed') {
-    if (!asking.length) nextStage(run);
+    if (asking.length) return;
+    if (run.answered?.length) askLead(run); // what it decided was before it knew the answer
+    else nextStage(run);
     return;
   }
   if (stage === 'harness' && !asking.length) {
@@ -355,6 +433,9 @@ export async function useAnswer(run: Run, question: RunQuestion, answer: string,
   if (question.check) {
     const ok = choice === 'Yes';
     setResult(run, { checkId: question.check.id, commit: question.check.commit, ok, output: answer, at: Date.now(), by: 'user' });
+  }
+  if (!question.agent && !question.check && !question.moved && !run.asking.length) {
+    run.answered = [...(run.answered ?? []), { question: question.text, answer }];
   }
   const agent = question.agent && run.agents[question.agent];
   if (agent && agent.phase === 'blocked') Object.assign(agent, { phase: 'working', message: text(run, question.agent!), attempts: 0 });

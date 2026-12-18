@@ -32,6 +32,7 @@ export interface Defect {
   kind: 'data' | 'security' | 'other';
   failedCheck?: boolean;
   repeat?: boolean; // it came back after a repair
+  wanted?: true; // the user asked for it, so only the user can leave it
   accepted?: { by: 'lead' | 'user'; reason: string };
 }
 
@@ -76,6 +77,8 @@ export interface StageDecision {
   accept: { defectId: string; reason: string }[];
   forUser: { question: string; options: string[]; recommendation: string }[];
   instructions: string;
+  fix?: { agent: string; location: string; problem: string; expected: string }[]; // becomes open findings of these agents
+  noWork?: string; // why what the user answered needs no change
   lessons?: string;
 }
 
@@ -130,6 +133,8 @@ export interface Run {
   questions: RunQuestion[];
   asking: string[]; // the blocked agents the lead is asked about; empty = the whole stage
   decided?: 'proceed' | 'back';
+  answered?: { question: string; answer: string }[]; // by the user, after a stage: the lead must still say what follows from it
+  fixFrom?: string; // before the review stage: the commit the open findings are about
   leadTold?: { token: string; times: number };
   leadSilent?: true; // it was asked twice and went quiet without deciding
   instructions: string; // from the lead, for the current stage

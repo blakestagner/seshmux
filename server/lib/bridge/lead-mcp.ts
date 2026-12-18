@@ -110,7 +110,7 @@ export function createLeadMcpServer(
   server.registerTool(
     'decide_stage',
     {
-      description: 'Your decision when the run waits for you: after a stage, or about blocked agents. It cannot let an agent change files it does not own. If a blocked agent needs a change in the files of a finished agent, use proceed false, sendTo with the key of that owner, and instructions for it: it does the work, and the blocked agent then gets the result. Saying in an answer that the owner will do it sends the owner nothing.',
+      description: 'Your decision when the run waits for you: after a stage, or about blocked agents. It cannot let an agent change files it does not own. If a blocked agent needs a change in the files of a finished agent, use proceed false, sendTo with the key of that owner, and instructions for it: it does the work, and the blocked agent then gets the result. Saying in an answer that the owner will do it sends the owner nothing. When the user answered a question you asked after a stage, you are asked again: put what must change in fix, or say in noWork why nothing must.',
       inputSchema: {
         proceed: z.boolean().describe('true = go on. false = open defects go back to their agents first.'),
         answers: z.array(z.object({ question: z.string(), answer: z.string(), why: z.string() })).optional(),
@@ -124,6 +124,11 @@ export function createLeadMcpServer(
           .describe('Questions only the user can answer. For a change in a file of another agent, name the file with its path: seshmux then adds the options to allow it, or to send it to the owner.'),
         sendTo: z.string().optional().describe('With proceed false: the key of the finished agent that gets the instructions, because it owns the files to change. One agent. Left out, they go to the foundation agent.'),
         instructions: z.string().optional().describe('For the agents of the next stage, or with proceed false for the agent that gets the work back.'),
+        fix: z
+          .array(z.object({ agent: z.string(), location: z.string(), problem: z.string(), expected: z.string() }))
+          .optional()
+          .describe('After the checks, with proceed true: changes to make now, such as what the user said must be fixed. agent = the key of the agent that owns the file, location = file:line. Each one is repaired by that agent, checked and read again, and then you are asked again.'),
+        noWork: z.string().optional().describe('When the user answered your question and nothing has to change for it: why.'),
         lessons: z.string().optional().describe('At the end: what the next lead of this project should know.'),
       },
     },

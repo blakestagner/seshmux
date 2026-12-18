@@ -1102,6 +1102,79 @@ describe('the review stage', () => {
     expect(turns.a).toBe(3); // two rounds
     return { ...built, waits };
   }
+  const FIX = { agent: 'a', location: 'src/a/x:1', problem: 'saves a wrong name', expected: 'rejects it' };
+  const ASK = { forUser: [{ question: 'Fix src/a/x now?', options: ['Fix now', 'Leave for later'], recommendation: 'Fix now' }] };
+  const toOwner = () => told.filter((t) => t.text.includes('Problems were found in the combined work'));
+  const rechecks = () => asked.filter((x) => x.prompt.startsWith('Problems were found in this git'));
+  /** The lead asked the user something after the last stage, and has not answered since. */
+  const askedUser = async (over: Partial<RunSpec> = {}) => {
+    acts.a = ({ dir, turn }) => (commit(dir, 'src/a/x', 'good'), commit(dir, 'src/a/fix', String(turn)), { status: 'done' });
+    const last = over.reviewers ? 'review' : 'integrate';
+    lead = (r) => (r.stage !== last ? {} : r.answered || r.decisions.length ? null : ASK);
+    await approve({ agents: [agent('a'), agent('b')], ...over });
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    const { questions } = await drive(engine, reaches('user', last));
+    return { engine, id, q: questions[0] };
+  };
+
+  it.each([
+    ['review', { reviewers: ['security' as const] }],
+    ['integrate', {}],
+  ])('a yes from the user after the %s stage becomes work for the owner, then the checks and a recheck', async (stage, over) => {
+    const { engine, id, q } = await askedUser(over);
+    const before = await run();
+    expect(before.decided).toBe('proceed');
+    await engine.answer(id, q.id, 'Fix now\nwith a test');
+    await drive(engine, (r) => r.status === 'lead' && told.some((t) => t.to === 'lead' && /The user answered: "Fix now with a test"/.test(t.text)));
+    expect(told.at(-1)!.text).toMatch(/put each change in fix[^]*- a: builder, Agent a, owns src\/a/);
+
+    await expect(engine.decide('p', decision())).rejects.toThrow(/The user answered: Fix now[^]*put it in fix[^]*noWork/);
+    await expect(engine.decide('p', decision({ fix: [{ ...FIX, agent: 'b' }] }))).rejects.toThrow(/src\/a\/x belongs to a/);
+    await expect(engine.decide('p', decision({ fix: [{ ...FIX, agent: 'z' }] }))).rejects.toThrow(/finished agent: a, b/);
+    await expect(engine.decide('p', decision({ proceed: false, sendTo: 'a', instructions: 'x' }))).rejects.toThrow(/in fix/);
+    expect((await run()).status).toBe('lead');
+    asked = [];
+    await engine.decide('p', decision({ fix: [FIX] }));
+    const later = await drive(engine, reaches('lead'));
+    expect(toOwner()).toHaveLength(1);
+    expect(toOwner()[0].text).toMatch(/src\/a\/x:1[^]*expected rejects it; actual saves a wrong name\. The user asked for this/);
+    expect(rechecks()).toHaveLength(1);
+    expect(rechecks()[0].prompt).toContain(`git diff ${before.head} ${later.head}`);
+    expect(later).toMatchObject({ stage, defects: [] });
+    expect(later.results.every((r) => r.commit === later.head && r.ok)).toBe(true);
+    lead = () => ({});
+    await engine.decide('p', decision());
+    await drive(engine, reaches('ready'));
+    expect(turns).toEqual({ a: 2, b: 1 });
+  }, 120_000);
+
+  it('what the user asked for is tried twice, and then only the user can leave it', async () => {
+    const { engine, id, q } = await askedUser();
+    reply = always();
+    await engine.answer(id, q.id, 'Fix now');
+    await drive(engine, reaches('lead'));
+    await engine.decide('p', decision({ fix: [FIX] }));
+    const end = await drive(engine, reaches('exhausted'));
+    expect(turns.a).toBe(3);
+    expect(end.note).toMatch(/you asked for it: src\/a\/x:1, unsafe/);
+    lead = () => ({});
+    await engine.acceptFailure(id, 'good enough', { defectId: end.defects[0].id });
+    await drive(engine, reaches('ready'));
+  }, 120_000);
+
+  it('a no needs no work, and the lead must say so; its own wishes have a limit', async () => {
+    const { engine, id, q } = await askedUser();
+    await engine.answer(id, q.id, 'Leave for later');
+    await drive(engine, reaches('lead'));
+    await engine.decide('p', decision({ noWork: 'it can wait' }));
+    const end = await drive(engine, reaches('ready'));
+    expect(end.decisions.at(-1)).toMatchObject({ by: 'lead', answer: 'Nothing.', why: 'it can wait' });
+    expect(turns.a).toBe(1);
+    await saveRun({ ...end, status: 'lead', stage: 'integrate', reviewRounds: 2 });
+    await expect(engine.decide('p', decision({ fix: [FIX] }))).rejects.toThrow(/no rounds left[^]*forUser/);
+  }, 120_000);
+
   it('the lead must cover every leftover finding, and may accept an ordinary one', async () => {
     const { engine, waits } = await leftover();
     const [d] = waits.defects;
