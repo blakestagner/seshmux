@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answerText, blockReasons, checkRows, closeWarning, currentRuns, heldByRun, inRun, isManaged, mustChoose, reviewLeftovers, stuckReviews, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import { answerText, blockReasons, checkRows, closeWarning, currentRuns, heldByRun, inRun, isManaged, mustChoose, reviewLeftovers, stuckReviews, userAnswers, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
 import type { PlanAgent } from '../../lib/client/run-plan';
 import type { Plan, Task } from '../../lib/client/api';
 
@@ -75,6 +75,27 @@ describe('findings of an agent that is out of reviews', () => {
     expect(left.minor).toMatchObject([{ text: 'typo' }]);
     expect(reviewLeftovers(blocked, task())).toEqual({ accepted: [], minor: [] }); // saved before these fields
   });
+});
+
+it('lists the answers of the user, apart from what the results show anyway', () => {
+  const d = (at: number, from: Run['stage'], question: string, over: object = {}) => ({ at, from, question, answer: 'x', by: 'user' as const, ...over });
+  const { afterChecks, earlier } = userAnswers(
+    run({
+      decisions: [
+        d(1, 'harness', 'Approve the check commands?'),
+        d(2, 'build', 'Allow it?'),
+        d(3, 'build', 'Lead asks', { by: 'lead' }),
+        d(4, 'integrate', 'Did it pass?', { commit: 'c' }),
+        d(5, 'integrate', 'Which format?'),
+        d(6, 'review', 'Fix now?'),
+        d(7, 'review', 'Accepted: a check'),
+        d(8, 'build', 'Accepted in the review of Form: x'),
+      ],
+    }),
+  );
+  expect(afterChecks.map((a) => a.question)).toEqual(['Fix now?', 'Which format?']);
+  expect(earlier.map((a) => a.question)).toEqual(['Allow it?']);
+  expect(userAnswers(run())).toEqual({ afterChecks: [], earlier: [] }); // saved before this was kept
 });
 
 it('asks before closing a terminal only when a run still needs it', () => {

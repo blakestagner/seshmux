@@ -1,6 +1,6 @@
 // A run's check results and findings, shown under its strip and when it is ready or stuck.
 
-import { checkName, runAgents, type CheckRow, type Defect, type Run } from '../../lib/client/runs';
+import { checkName, runAgents, type CheckRow, type Decision, type Defect, type Run } from '../../lib/client/runs';
 import type { Task } from '../../lib/client/api';
 import styles from './RunStrip.module.scss';
 
@@ -55,6 +55,19 @@ export function Defects({ run, tasks, defects }: { run: Run; tasks: Task[]; defe
             {d.repeat ? '. It came back after a repair.' : ''}
           </div>
           {d.accepted ? <div className={styles.dim}>Reason: {d.accepted.reason}</div> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Answers({ list }: { list: Decision[] }) {
+  return (
+    <ul className={styles.notes}>
+      {list.map((d) => (
+        <li key={d.at} className={styles.row}>
+          <div className={styles.dim}>{d.question}</div>
+          <div>You: {d.answer}</div>
         </li>
       ))}
     </ul>

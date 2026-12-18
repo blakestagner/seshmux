@@ -38,6 +38,14 @@ export interface RunQuestion {
   check?: { id: string; commit: string }; // the answer is this check's result
   moved?: string; // someone else changed the shared branch; this is its commit now
 }
+export interface Decision {
+  from: Stage;
+  question: string;
+  answer: string;
+  by: 'lead' | 'user';
+  at: number;
+  commit?: string; // it says something about this commit only, such as that a check passed
+}
 export interface AgentState {
   phase: 'todo' | 'working' | 'review' | 'merging' | 'blocked' | 'merged';
   report?: { status: 'done' | 'blocked'; commit: string; summary: string; notTested: string[]; questions: string[] };
@@ -63,6 +71,8 @@ export interface Run {
   accepted: { checkId: string; commit: string; reason: string }[];
   defects: Defect[];
   questions: RunQuestion[];
+  decisions?: Decision[];
+  notChecked?: string[]; // the project's own scripts that no check runs. Missing = not known.
   startedAt: number;
 }
 
@@ -274,6 +284,17 @@ export function checkName(run: Run, id: string): string {
 
 export function notTested(run: Run, tasks: Task[]): { name: string; text: string }[] {
   return runAgents(run, tasks).flatMap((a) => (a.state?.report?.notTested ?? []).map((text) => ({ name: a.name, text })));
+}
+
+/** The user's answers to questions, newest first. Those given after the checks are apart: a run from
+ *  before the lead had to follow them up may not have carried them out. What the results show anyway
+ *  is left out: accepted findings, confirmed checks, and commands sent back. */
+export function userAnswers(run: Run): { afterChecks: Decision[]; earlier: Decision[] } {
+  const all = (run.decisions ?? [])
+    .filter((d) => d.by === 'user' && !d.commit && d.question !== 'Approve the check commands?' && !/^Accepted(:| in the review of )/.test(d.question))
+    .sort((a, b) => b.at - a.at);
+  const late = (d: Decision) => STAGES.indexOf(d.from) >= STAGES.indexOf('integrate');
+  return { afterChecks: all.filter(late), earlier: all.filter((d) => !late(d)) };
 }
 
 /** The engine goes by the option itself here, so words alone are no answer. */

@@ -58,10 +58,12 @@ async function renewToken(): Promise<boolean> {
   return true;
 }
 
+export const CONNECTION_LOST = 'The connection to seshmux was lost, so this may not have worked';
+
 /** No answer from the server at all. What was sent may have arrived. */
 export class ConnectionLost extends Error {
   constructor() {
-    super('The connection to seshmux was lost, so this may not have worked');
+    super(CONNECTION_LOST);
   }
 }
 
@@ -565,8 +567,9 @@ export type Lead = { projectId: string; ptyId: string; provider?: ProviderId; mo
  *  that it can't, or that the server could not tell. */
 export type ClosedLead = Omit<Lead, 'ptyId'> & { reopen?: 'no' | 'unknown' };
 
-/** What a project's agents work to. `dir` is set once its shared branch exists. */
-export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string; spec?: RunSpec };
+/** What a project's agents work to. `dir` is set once its shared branch exists. `notChecked` = the
+ *  project's own scripts that no check of the saved plan runs; missing = not known. */
+export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string; spec?: RunSpec; notChecked?: string[] };
 
 /** Saves and approves exactly this. Contract and branch both empty removes the plan. */
 export function savePlan(projectId: string, contract: string, branch: string, spec?: RunSpec): Promise<{ ok: boolean }> {

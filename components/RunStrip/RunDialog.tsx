@@ -4,7 +4,7 @@
 
 import { useId, useState } from 'react';
 import { ConnectionLost, runAction, type Task } from '../../lib/client/api';
-import { blockReasons, answerText, checkName, checkRows, mustChoose, notTested, openFailures, reviewLeftovers, runAgents, stuckReviews, type Run } from '../../lib/client/runs';
+import { blockReasons, answerText, checkName, checkRows, mustChoose, notTested, openFailures, reviewLeftovers, runAgents, stuckReviews, userAnswers, type Run } from '../../lib/client/runs';
 import MinorNotes from '../ReviewResult/MinorNotes';
 import ReviewResult from '../ReviewResult/ReviewResult';
 import CheckCommand, { Command, RUNS_AGENT_CODE } from '../PlanModal/CheckCommand';
@@ -12,7 +12,7 @@ import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
 import Notice from '../ui/Notice/Notice';
 import TextInput from '../ui/TextInput/TextInput';
-import { CheckResults, Defects } from './RunResults';
+import { Answers, CheckResults, Defects } from './RunResults';
 import styles from './RunStrip.module.scss';
 
 export type RunAsk = { runId: string; kind: 'commands' | 'question' | 'blocked' | 'exhausted' | 'ready' | 'stop'; questionId?: string };
@@ -79,6 +79,7 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
   const failures = openFailures(run);
   const reasons = blockReasons(run, tasks);
   const leftovers = reviewLeftovers(run, tasks);
+  const answers = userAnswers(run);
   const untested = notTested(run, tasks);
   const agentName = question?.agent ? runAgents(run, tasks).find((a) => a.key === question.agent)?.name : undefined;
   const stop = (
@@ -284,10 +285,22 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
 
         {ask.kind === 'ready' ? (
           <>
+            <div className={styles.prose}>
+              The work is on {run.branch}. Your own branch was not changed. &quot;Finish branch&quot; lets you merge it or keep it for later.
+              If something should still change, ask the lead agent first.
+            </div>
             <h4 className={styles.heading}>Checks</h4>
             <CheckResults rows={checkRows(run)} />
             <h4 className={styles.heading}>Open risks and accepted findings</h4>
-            <div>Only the checks above ran. Whether anything else works, such as a build they don&apos;t include, is not known.</div>
+            {run.notChecked?.length ? (
+              <div>
+                <span className={styles.warn}>Not checked:</span> {run.notChecked.join(', ')}. No check ran these scripts of the project, so they may fail.
+              </div>
+            ) : run.notChecked ? (
+              <div>The checks run every build, lint, typecheck and test script of the project.</div>
+            ) : (
+              <div>Only the checks above ran. Whether anything else works, such as a build they don&apos;t include, is not known.</div>
+            )}
             {run.defects.length ? <Defects run={run} tasks={tasks} defects={run.defects} /> : null}
             {leftovers.accepted.length ? (
               <ul className={styles.list}>
@@ -302,9 +315,24 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
               </ul>
             ) : null}
             {run.defects.length || leftovers.accepted.length || leftovers.minor.length ? null : (
-              <div>No findings.</div>
+              <div>The reviews left no findings.</div>
             )}
             <MinorNotes notes={leftovers.minor} />
+            {answers.afterChecks.length ? (
+              <>
+                <h4 className={styles.heading}>Your answers after the checks</h4>
+                <div className={styles.dim}>Make sure that each one was carried out. If not, tell the lead agent.</div>
+                <Answers list={answers.afterChecks} />
+              </>
+            ) : null}
+            {answers.earlier.length ? (
+              <details>
+                <summary className={styles.summary}>
+                  {answers.earlier.length} earlier answer{answers.earlier.length === 1 ? '' : 's'} of yours
+                </summary>
+                <Answers list={answers.earlier} />
+              </details>
+            ) : null}
             {untested.length ? (
               <details>
                 <summary className={styles.summary}>

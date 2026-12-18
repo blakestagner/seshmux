@@ -15,6 +15,7 @@ import { closedLeadActions, needsYou, splitNeeds, type Need } from '../../lib/cl
 import type { NIStatus } from '../../lib/client/ws';
 import { boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
+  CONNECTION_LOST,
   ConnectionLost,
   deleteTask,
   forgetLead,
@@ -181,6 +182,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       .then((r) => {
         if (cancelled) return;
         setOffline(false);
+        setError((cur) => (cur === CONNECTION_LOST ? null : cur)); // what is shown now is what the server has
         setTasks(r.tasks);
         setLeads(r.leads);
         setClosedLeads(r.closedLeads);
@@ -256,6 +258,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       await fn();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'something went wrong');
+      // Loads until the server is back, which also takes this message away.
+      if (e instanceof ConnectionLost) setTimeout(() => setRefetch((n) => n + 1), RETRY_MS);
     } finally {
       setBusy((cur) => {
         const next = new Set(cur);

@@ -8,6 +8,7 @@ import { savePlan, type Plan } from '../../lib/client/api';
 import { cleanSpec, missingModel } from '../../lib/client/run-plan';
 import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
+import Notice from '../ui/Notice/Notice';
 import TextInput from '../ui/TextInput/TextInput';
 import PlanSpec from './PlanSpec';
 import styles from './PlanModal.module.scss';
@@ -33,6 +34,7 @@ export default function PlanModal({ project, plan, running, onClose }: PlanModal
   const [error, setError] = useState<string | null>(null);
   const removing = !contract.trim() && !branch.trim();
 
+  const checksEdited = JSON.stringify(spec?.checks) !== JSON.stringify(plan?.spec?.checks);
   const unset = spec && !removing ? missingModel(spec) : null;
 
   async function save() {
@@ -63,6 +65,12 @@ export default function PlanModal({ project, plan, running, onClose }: PlanModal
           <TextInput value={branch} onChange={setBranch} disabled={!!plan?.dir} placeholder="feature/my-change" />
         </label>
         {spec ? <PlanSpec spec={spec} onChange={setSpec} /> : null}
+        {plan?.notChecked?.length ? (
+          <Notice tone="warning">
+            Not checked: {plan.notChecked.join(', ')}. No check runs these scripts of the project.
+            {checksEdited ? ' This is about the plan as it was saved, not your changes to it.' : ''}
+          </Notice>
+        ) : null}
         {unset ? <div className={styles.line}>Choose a model for {unset} to approve this plan.</div> : null}
         {error ? (
           <div className={styles.error} role="alert">
