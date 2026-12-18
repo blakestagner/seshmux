@@ -17,6 +17,7 @@ import path from 'node:path';
 import { createJsonStore } from './json-store';
 import { configDir } from '../daemon-client';
 import { ensureSeshmuxIgnored } from './git-stats';
+import { refuseWhileRunUses } from './run-folder';
 
 const execFileP = promisify(execFile);
 
@@ -534,6 +535,7 @@ export async function remove(
   const all = await readAll();
   const record = all.find((r) => r.dir === dir);
   if (!record) throw new Error(`unknown workspace dir: ${dir}`);
+  await refuseWhileRunUses(dir); // in every mode, also with force
   // Where this workspace's gitignored files were moved, if any — surfaced to the client so a
   // preserved .env / dev.sqlite isn't a silent surprise.
   let leftovers: string | null = null;

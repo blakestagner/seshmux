@@ -226,6 +226,11 @@ describe('POST /api/workspaces/open in the folder of a run agent', () => {
       const refused = await open('codex');
       expect(refused.statusCode).toBe(409);
       expect(refused.json().error).toMatch(/approved plan uses claude/);
+
+      const finish = await f.inject({ method: 'DELETE', url: '/api/workspaces', headers: { origin }, payload: { dir, mode: 'discard', force: true } });
+      expect(finish.statusCode).toBe(409);
+      expect(finish.json().error).toMatch(/run is still using this worktree/);
+      expect(existsSync(dir)).toBe(true);
     } finally {
       await saveRun({ id: 'r', projectId: 'demo', status: 'stopped' } as never);
     }
