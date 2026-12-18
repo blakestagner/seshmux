@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { parseReview } from './review';
 import type { CheckResult } from './run-checks';
 import type { AgentReport } from './run-report';
-import { commandsBackPrompt, judgePrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
+import { commandsBackPrompt, judgePrompt, nameOf, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
 import type { Apply } from './run-agents';
 import { settleHead } from './run-head';
 import { SEND_BACK, STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
@@ -251,6 +251,21 @@ export async function step(run: Run, asks: Asks, contract: string): Promise<void
 
 // ---- decisions
 
+/** Who gets the lead's instructions when work goes back: the agent it names, or else the foundation. */
+function ownerFor(run: Run, named: string | undefined): string | undefined {
+  const finished = Object.keys(run.agents).filter((k) => run.agents[k].phase === 'merged');
+  if (!named) {
+    const foundation = keyOf(run, 'foundation');
+    return foundation && finished.includes(foundation) && (run.stage === 'foundation' || run.stage === 'build') ? foundation : undefined;
+  }
+  const key = finished.find((k) => [k, run.taskIds[k], nameOf(run, k)].includes(named));
+  if (!key) throw new Error(`sendTo must be the key of a finished agent: ${finished.join(', ') || 'there is none now'}. You gave ${named}.`);
+  if (!run.asking.length && (run.stage === 'integrate' || run.stage === 'review')) {
+    throw new Error('In this stage, sendTo only works while an agent is blocked. seshmux sends failed checks and findings to their owners itself.');
+  }
+  return key;
+}
+
 /** Throws a message for the lead when it decides something that is not its to decide. */
 export function applyDecision(run: Run, d: StageDecision): void {
   const accept = d.accept.map(({ defectId, reason }) => {
@@ -262,10 +277,12 @@ export function applyDecision(run: Run, d: StageDecision): void {
     return { defect, reason };
   });
   const open = findings(run).filter((x) => !accept.some((a) => a.defect === x));
-  if (d.proceed && !run.asking.length && open.length) {
+  const back = !d.proceed || !!d.sendTo;
+  if (!back && !run.asking.length && open.length) {
     throw new Error(`These findings are still open: ${open.map((x) => x.id).join(', ')}. Accept each one with a reason, or use proceed false.`);
   }
-  if (!d.proceed && !d.instructions.trim()) throw new Error('Say in instructions what must change');
+  if (back && !d.instructions.trim()) throw new Error('Say in instructions what must change');
+  const sendTo = back ? ownerFor(run, d.sendTo) : undefined;
 
   const at = Date.now();
   for (const { defect, reason } of accept) {
@@ -277,7 +294,8 @@ export function applyDecision(run: Run, d: StageDecision): void {
     ...d.forUser.map((q) => ({ id: randomUUID(), text: q.question, options: q.options, recommendation: q.recommendation })),
   );
   run.instructions = d.instructions;
-  run.decided = d.proceed ? 'proceed' : 'back';
+  run.sendTo = sendTo;
+  run.decided = back ? 'back' : 'proceed';
   run.status = run.questions.length ? 'user' : 'running';
   run.note = undefined;
 }
@@ -285,13 +303,17 @@ export function applyDecision(run: Run, d: StageDecision): void {
 /** Does what the lead decided, once the user answered what it passed on. `blocked` = the agents it was asked about. */
 export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: string) => string): void {
   const { decided, asking, stage } = run;
-  run.decided = undefined;
-  run.asking = [];
-  const foundation = keyOf(run, 'foundation');
-  const toOwner = decided === 'back' && foundation && run.agents[foundation].phase === 'merged' && (stage === 'foundation' || stage === 'build');
+  const owner = decided === 'back' ? (run.sendTo ?? ownerFor(run, undefined)) : undefined;
+  const now = owner ? run.agents[owner] : undefined;
+  // The user sent it something too, and that is being reviewed or merged: first finish that.
+  if (now && !now.stuck && (now.phase === 'review' || now.phase === 'merging')) return;
+  Object.assign(run, { decided: undefined, sendTo: undefined, asking: [] });
   for (const key of blocked) {
     const state = run.agents[key];
-    if (toOwner) state.waitsFor ??= { agent: foundation, told: run.instructions };
+    if (owner && key !== owner) {
+      state.waitsFor ??= { agent: owner, told: '' };
+      if (state.waitsFor.agent === owner) state.waitsFor.told = [state.waitsFor.told, run.instructions].filter(Boolean).join('\n\n');
+    }
     Object.assign(state, { phase: 'working', message: answer(run, key), retried: true });
   }
   if (decided === 'proceed') {
@@ -302,8 +324,10 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: st
     run.baseline = undefined;
     run.commandsApproved = undefined;
     reopen(run, keyOf(run, 'harness')!, sendBackPrompt(run));
-  } else if (toOwner) {
-    reopen(run, foundation, sendBackPrompt(run));
+  } else if (owner && now) {
+    // Already working on what the user sent: then it gets both.
+    if (now.phase === 'merged') reopen(run, owner, sendBackPrompt(run, undefined, owner));
+    else Object.assign(now, { phase: 'working', message: [now.message, sendBackPrompt(run, undefined, owner)].filter(Boolean).join('\n\n') });
   } else if (stage === 'review' && findings(run).length) {
     exhausted(run, `The reviewers' findings are not solved. The lead says: ${run.instructions}`);
   } else if (!asking.length) {

@@ -47,6 +47,7 @@ const Decision = z.object({
     .max(10)
     .default([]),
   instructions: z.string().transform(clean).pipe(z.string().max(MESSAGE_MAX)).default(''),
+  sendTo: z.string().transform(clean).pipe(z.string().max(200)).optional(),
   lessons: z.string().transform(clean).pipe(z.string().max(MESSAGE_MAX)).optional(),
 });
 

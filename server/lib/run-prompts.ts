@@ -294,17 +294,20 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = []): 
   const head = run.asking.length
     ? `Agents in the run are blocked: ${run.asking.map((k) => nameOf(run, k)).join(', ')}. Answer their questions.`
     : `The ${run.stage} stage of the run is finished. Decide whether it goes on.`;
-  const owner = run.spec.agents.find((a) => a.role === 'foundation' && run.agents[a.key]?.phase === 'merged');
+  const owners = run.spec.agents.filter((a) => run.agents[a.key]?.phase === 'merged');
   // The last time it is asked. Without reviewers there is no review stage.
   const last = !run.asking.length && run.stage === (run.spec.reviewers.length ? 'review' : 'integrate');
   return [
     `${head} Call decide_stage.`,
     run.asking.length > 0 &&
-      `You cannot let an agent change files it does not own: its review rejects that every time. ${
-        owner
-          ? `If the fix belongs in the files of ${owner.name} (${cut(owner.owns.join(', '), 300)}), use proceed false and write the instructions for that agent. The blocked agents wait, and are then told to use its result. `
-          : ''
-      }For files of another agent, say how to do without the change. Only the user can allow it: ask in forUser and name the file with its path, and seshmux adds the options to allow it or to send it to the owner.`,
+      `Your answers go only to the blocked agents. An answer such as "the other agent fixes it" makes nobody do it. You also cannot let an agent change files it does not own: its review rejects that every time.`,
+    run.asking.length > 0 &&
+      owners.length > 0 &&
+      `So when a fix belongs in the files of a finished agent, send it there: proceed false, sendTo with the key of that agent, and in instructions all that it must change. It does not see your answers. The blocked agents wait, and then use its result. You can send work to one agent in each decision, and still answer other questions in answers or forUser. The finished agents:\n${owners
+        .map((a) => `- ${a.key}: ${a.name}, owns ${cut(a.owns.join(', '), 300)}`)
+        .join('\n')}\nFor example: {"proceed": false, "sendTo": "${owners.at(-1)!.key}", "instructions": "In <file>, change ... so that ..."}`,
+    run.asking.length > 0 &&
+      'Only the user can let the blocked agent change such a file itself. To ask for that, use forUser and name the file with its path, and seshmux adds the options.',
     reports.length && cut(reports.join('\n'), 8000),
     findings.length &&
       `Findings that are still open:\n${cut(findings.map((d) => `- ${d.id} (${d.kind}, ${nameOf(run, d.owner)}) ${d.location}: ${d.actual}`).join('\n'), 5000)}\nTo go on, accept each one with a reason. You cannot accept one of kind data or security: then use proceed false, and the user decides.`,

@@ -212,9 +212,9 @@ describe('lead tools', () => {
     });
 
     it('decide_stage reaches the engine cleaned and complete; a bad one is refused with the field', async () => {
-      await call('decide_stage', { proceed: true, accept: [{ defectId: 'd1', reason: 'fine\u0003' }] });
+      await call('decide_stage', { proceed: true, accept: [{ defectId: 'd1', reason: 'fine\u0003' }], sendTo: 'form\u0003' });
       expect(decided).toEqual([
-        { proceed: true, answers: [], accept: [{ defectId: 'd1', reason: 'fine' }], forUser: [], instructions: '' },
+        { proceed: true, answers: [], accept: [{ defectId: 'd1', reason: 'fine' }], forUser: [], instructions: '', sendTo: 'form' },
       ]);
       await expect(call('decide_stage', { proceed: 'yes' })).rejects.toThrow(/proceed/);
       await expect(call('decide_stage', { proceed: true, accept: [{ defectId: 'd1', reason: ' ' }] })).rejects.toThrow(/accept\.0\.reason/);

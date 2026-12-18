@@ -194,6 +194,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
+const decision = (over: Partial<StageDecision> = {}): StageDecision => ({ proceed: true, answers: [], accept: [], forUser: [], instructions: '', ...over });
+
 /** Every stage in use: a harness, a foundation, two builders, a judged check and a reviewer. */
 const full = (): Partial<RunSpec> => {
   acts.h = ({ dir }) => {
@@ -418,7 +420,7 @@ describe('agents', () => {
     await engine.startRun('p');
     await drive(engine, reaches('ready'));
     expect(turns.f).toBe(2);
-    expect(told.find((t) => t.to === 'lead' && t.text.includes('are blocked'))!.text).toMatch(/cannot let an agent change files[^]*files of Agent f \(lib\), use proceed false/);
+    expect(told.find((t) => t.to === 'lead' && t.text.includes('are blocked'))!.text).toMatch(/cannot let an agent change files[^]*files of a finished agent, send it there[^]*- f: Agent f, owns lib\n/);
   }, 120_000);
 
   it('reminds once when there is no report, then needs the user, who can try again', async () => {
@@ -557,6 +559,68 @@ describe('agents', () => {
       const later = await drive(engine, (r) => r.agents.f.phase === 'merged');
       expect(later.agents.a.phase).toBe('merged');
       expect(during).toEqual(['a']);
+    }, 120_000);
+
+    it('the lead sends work to a builder that owns the files, while the user answers something else', async () => {
+      const order: string[] = [];
+      acts.f = writes('lib/shared');
+      acts.b = ({ dir, text, turn }) => {
+        order.push(`b${turn}`);
+        if (turn === 2) expect(text).toMatch(/The lead sent your work back:[^]*reject 2 1 eggs/);
+        commit(dir, 'src/b/x', `v${turn}`);
+        return { status: 'done' };
+      };
+      acts.a = ({ dir, text, turn }) => {
+        order.push(`a${turn}`);
+        if (turn === 1) return { status: 'blocked', questions: ['src/b/x accepts 2 1 eggs', 'which rule?'] };
+        expect(text).toMatch(/You were blocked[^]*reject 2 1 eggs[^]*to 1\/32/);
+        expect(git(dir, 'show', 'feature/x:src/b/x')).toBe('v2');
+        commit(dir, 'src/a/x', 'good');
+        return { status: 'done' };
+      };
+      const refused: string[] = [];
+      await approve({ agents: owners() });
+      const { engine } = build();
+      const { id } = await engine.startRun('p');
+      lead = (r) => (r.asking.length ? null : {});
+      const asking = await drive(engine, (r) => r.status === 'lead' && r.asking.length > 0 && told.some((t) => t.to === 'lead' && t.text.includes('are blocked')));
+      expect(told.filter((t) => t.to === 'lead').at(-1)!.text).toMatch(/Your answers go only to the blocked agents[^]*- b: Agent b, owns src\/b/);
+      for (const sendTo of ['a', 'nobody', '__proto__']) {
+        await engine.decide('p', decision({ proceed: false, sendTo, instructions: 'x' })).catch((e) => refused.push(e.message));
+      }
+      expect(refused).toHaveLength(3);
+      expect(refused[0]).toMatch(/finished agent: f, b\./);
+      await engine.decide('p', decision({
+        proceed: false, sendTo: 'b', instructions: 'reject 2 1 eggs', forUser: [{ question: 'Which rule?', options: ['to 1/32'], recommendation: '' }],
+      }));
+      expect(asking.agents.a.phase).toBe('blocked');
+      const now = await run();
+      expect(now.agents.b.phase).toBe('merged'); // the user first
+      await engine.answer(id, now.questions[0].id, 'to 1/32');
+      const end = await drive(engine, reaches('ready'));
+      expect(order).toEqual(['b1', 'a1', 'b2', 'a2']);
+      expect(end.sendTo).toBeUndefined();
+      expect(turns.f).toBe(1);
+    }, 120_000);
+
+    it('an owner that gets work from the user and from the lead does both', async () => {
+      const got: string[] = [];
+      acts.f = writes('lib/shared');
+      acts.b = ({ dir, text, turn }) => (got.push(text), commit(dir, 'src/b/x', `v${turn}`), { status: 'done' });
+      acts.a = ({ dir, text, turn }) => {
+        if (turn === 1) return { status: 'blocked', questions: ['src/b/x is wrong'] };
+        expect(text).toMatch(/from the user[^]*from the lead/);
+        commit(dir, 'src/a/x', 'good');
+        return { status: 'done' };
+      };
+      lead = (r) => (r.asking.length ? { proceed: false, sendTo: 'b', instructions: 'from the lead', forUser: [{ question: 'And src/b/x?', options: [], recommendation: '' }] } : {});
+      await approve({ agents: owners() });
+      const { engine } = build();
+      const { id } = await engine.startRun('p');
+      const { questions } = await drive(engine, isQuestion);
+      await engine.answer(id, questions[0].id, 'Send this to Agent b\nfrom the user');
+      await drive(engine, reaches('ready'));
+      expect(got.slice(1).join()).toMatch(/from the user[^]*from the lead/);
     }, 120_000);
 
     it('a file name that could mislead the user is not offered', async () => {
@@ -1038,8 +1102,6 @@ describe('the review stage', () => {
     expect(turns.a).toBe(3); // two rounds
     return { ...built, waits };
   }
-  const decision = (over: Partial<StageDecision> = {}): StageDecision => ({ proceed: true, answers: [], accept: [], forUser: [], instructions: '', ...over });
-
   it('the lead must cover every leftover finding, and may accept an ordinary one', async () => {
     const { engine, waits } = await leftover();
     const [d] = waits.defects;

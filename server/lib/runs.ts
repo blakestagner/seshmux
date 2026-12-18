@@ -70,6 +70,7 @@ export interface FileChoice {
 
 /** What the lead decides between two stages, or about agents that are blocked. */
 export interface StageDecision {
+  sendTo?: string; // the finished agent that gets `instructions`, because it owns the files
   proceed: boolean;
   answers: { question: string; answer: string; why: string }[];
   accept: { defectId: string; reason: string }[];
@@ -132,6 +133,7 @@ export interface Run {
   leadTold?: { token: string; times: number };
   leadSilent?: true; // it was asked twice and went quiet without deciding
   instructions: string; // from the lead, for the current stage
+  sendTo?: string; // the agent that gets them, when the lead decided `back`
   startedAt: number;
 }
 
