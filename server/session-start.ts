@@ -160,7 +160,8 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
     !resumeId && mode !== 'continue' && provider.commands.withSessionId ? randomUUID() : undefined;
   if (newSessionId) args = provider.commands.withSessionId!(args, newSessionId);
   const sessionId = resumeId ?? newSessionId;
-  if (leadToken && provider.commands.withMcpConfig) {
+  if (leadToken) {
+    if (!provider.commands.withMcpConfig) throw new Error(`${providerId} cannot be a lead agent`);
     args = provider.commands.withMcpConfig(args, await writeLeadConfig(leadToken, providerId), LEAD_SERVER);
   }
   if (model) args = provider.commands.withModel(args, model);

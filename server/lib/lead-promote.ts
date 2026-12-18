@@ -7,7 +7,7 @@
 
 import { dial } from '../daemon-client';
 import type { startSession, StartSessionResult } from '../session-start';
-import { listLeads, newLeadToken, removeLead, saveLead } from './leads';
+import { canLead, listLeads, newLeadToken, removeLead, saveLead } from './leads';
 import { readEntries, type LedgerEntry } from './live-ledger';
 import type { NIStatus } from './needs-input';
 import { getProviders, type ProviderId } from './providers/types';
@@ -85,7 +85,7 @@ async function check(projectId: string, ptyId: string, wanted: unknown, deps: Pr
   if (!entry) throw refuse('seshmux did not start this chat, so it cannot reopen it');
 
   const provider = (await getProviders()).find((p) => p.id === entry.provider);
-  if (!provider?.commands.withMcpConfig) throw refuse('This kind of agent cannot be a lead yet');
+  if (!provider || !canLead(provider)) throw refuse('This kind of agent cannot be a lead yet');
 
   const others = live.filter((p) => p !== pty && !scratch[p.ptyId]);
   const shared = others.some((p) => p.cwd === pty.cwd && entryOf(p)?.provider === entry.provider);

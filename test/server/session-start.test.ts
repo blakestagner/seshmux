@@ -147,6 +147,14 @@ describe('startSession firstPrompt seeding', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers['seshmux-lead'].env.SESHMUX_LEAD).toBe('tok');
   });
 
+  it('never starts a lead without its tools', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);
+    const { startSession } = await import('../../server/session-start');
+    await expect(startSession({ projectPath: '/tmp/repo', provider: 'claude', leadToken: 'tok' })).rejects.toThrow(/cannot be a lead/);
+    expect(spawnCalls).toHaveLength(0);
+  });
+
   it('passes the prompt at launch when the CLI is a real .exe, on any platform', async () => {
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);

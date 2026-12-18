@@ -20,7 +20,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
-import type { AgentProvider, ProviderId } from '../lib/providers/types';
+import type { ProviderId } from '../lib/providers/types';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
 import type * as workspaces from '../lib/workspaces';
@@ -29,7 +29,7 @@ import { createStarter, StartError } from '../lib/task-start';
 import { startSession } from '../session-start';
 import { agentPtys as findAgentPtys, clean, defaultWrite, tell } from '../lib/task-agents';
 import { createReviewer, readHead } from '../lib/review';
-import { listLeads, newLeadToken, saveLead } from '../lib/leads';
+import { canLead, listLeads, newLeadToken, saveLead } from '../lib/leads';
 import { daemonTerminals, promoteLead, PromoteError, type PromoteDeps } from '../lib/lead-promote';
 import { readEntries } from '../lib/live-ledger';
 import { listRuns } from '../lib/runs';
@@ -60,9 +60,6 @@ export interface TaskRouteDeps {
 type Body = { projectId?: unknown; goal?: unknown; checks?: unknown; provider?: unknown; model?: unknown; owns?: unknown; after?: unknown; queued?: unknown; state?: unknown };
 type Fields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>;
 type ModelCheck = (provider: ProviderId, model: string) => Promise<void>;
-
-/** A lead needs its tools at launch, and a known session id to be recognised by. */
-const canLead = (p: AgentProvider) => !!p.commands.withMcpConfig && !!p.commands.withSessionId;
 
 const defaultIsProvider = async (id: string) => (await getProviders()).some((p) => p.id === id);
 

@@ -8,10 +8,13 @@ import { randomUUID } from 'node:crypto';
 import { configDir } from '../daemon-client';
 import { AGENT_ENV, bridgeCommand } from './bridge/registry';
 import { createJsonStore, type JsonStore } from './json-store';
-import type { ProviderId } from './providers/types';
+import type { AgentProvider, ProviderId } from './providers/types';
 
 export const LEAD_ENV = 'SESHMUX_LEAD';
 export const LEAD_SERVER = 'seshmux-lead';
+
+/** A lead needs its tools at launch, and a known session id to be recognised by. */
+export const canLead = (p: AgentProvider): boolean => !!p.commands.withMcpConfig && !!p.commands.withSessionId;
 
 export interface Lead {
   token: string; // proves to the server which lead is calling

@@ -37,7 +37,7 @@ beforeEach(async () => {
     write: async (_p, d) => void written.push(d),
     statusOf: () => status,
     lastMessage: async () => 'All done',
-    parseTask: (b) => parseTask(b, async (id) => id === 'claude'),
+    parseTask: (b) => parseTask(b, async (id) => ['claude', 'codex'].includes(id)),
     onChanged: () => {},
     resolveRepo: async () => repo,
     review: async (t) => void reviewed.push(t.id),
@@ -78,6 +78,16 @@ describe('lead tools', () => {
     const { id } = await call('start_agent', { goal: 'Fix it', checks: ['tests pass'] });
     expect(await listTasks()).toMatchObject([{ id, state: 'todo', fromLead: true, checks: [{ text: 'tests pass' }] }]);
     await expect(call('start_agent', { goal: ' ' })).rejects.toThrow('A task needs a goal');
+  });
+  it('an agent is of the lead’s own kind unless it asks for another', async () => {
+    const kind = async (params: object) => {
+      const { id } = await call('start_agent', { goal: 'x', ...params });
+      return (await listTasks()).find((t) => t.id === id)!.provider;
+    };
+    expect(await kind({})).toBe('claude'); // a lead saved before its provider was recorded
+    await saveLead({ token: 'tok', projectId: 'p', sessionId: 's', provider: 'codex' });
+    expect(await kind({})).toBe('codex');
+    expect(await kind({ agent: 'claude' })).toBe('claude');
   });
   it('two agents never own the same file until the first is merged', async () => {
     const { id } = await call('start_agent', { goal: 'a', files: ['./src/api/'] });

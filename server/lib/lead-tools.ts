@@ -6,9 +6,9 @@
 import { z } from 'zod';
 import type { NIStatus } from './needs-input';
 import type { LeadRequest } from './bridge/lead-socket';
-import { listLeads } from './leads';
+import { canLead, listLeads, type Lead } from './leads';
 import { getPlan, proposePlan } from './plans';
-import type { checkModel } from './providers/types';
+import { getProviders, type checkModel } from './providers/types';
 import type { Run, StageDecision } from './runs';
 import { agentPtys, clean, tell, type ListLivePtys, type WritePty } from './task-agents';
 import * as store from './tasks';
@@ -107,7 +107,7 @@ export function createLeadTools(deps: LeadToolDeps) {
       });
   }
 
-  async function start(projectId: string, params: Record<string, unknown>) {
+  async function start({ projectId, provider: own }: Lead, params: Record<string, unknown>) {
     const rows = await snapshot(projectId);
     const open = rows.filter(
       ({ task, ptyId }) => task.fromLead && (task.state === 'todo' || (task.state === 'started' && ptyId)),
@@ -118,7 +118,11 @@ export function createLeadTools(deps: LeadToolDeps) {
     const run = await deps.activeRun?.(projectId);
     const { goal, checks = [], files = [], after = [] } = params;
     // In a run the approved plan decides which agent and model build things, not the lead.
-    const { provider, model } = run?.spec.models.builder ?? { provider: params.agent ?? 'claude', model: undefined };
+    const { provider, model } = run?.spec.models.builder ?? {
+      // Leads saved before their provider was recorded: whatever can lead here.
+      provider: params.agent ?? own ?? (await getProviders()).find(canLead)?.id ?? '',
+      model: undefined,
+    };
     const list = Array.isArray(checks) ? checks.map((text) => ({ text })) : checks;
     const fields = await deps.parseTask({ goal: goal ?? '', checks: list, provider, model, owns: files, after });
     const all = rows.map((r) => r.task);
@@ -246,7 +250,7 @@ export function createLeadTools(deps: LeadToolDeps) {
     if (req.method === 'propose_plan') return propose(lead.projectId, params);
     if (req.method === 'decide_stage') return decide(lead.projectId, params);
     if (req.method === 'review_agent') return review(lead.projectId, params.id);
-    if (req.method === 'start_agent') return start(lead.projectId, params);
+    if (req.method === 'start_agent') return start(lead, params);
     if (req.method === 'list_agents') return list(lead.token, lead.projectId, params.waitSec);
     if (req.method === 'message_agent') return message(lead.projectId, params);
     throw new Error('unknown tool');
