@@ -287,6 +287,7 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
             <h4 className={styles.heading}>Checks</h4>
             <CheckResults rows={checkRows(run)} />
             <h4 className={styles.heading}>Open risks and accepted findings</h4>
+            <div>Only the checks above ran. Whether anything else works, such as a build they don&apos;t include, is not known.</div>
             {run.defects.length ? <Defects run={run} tasks={tasks} defects={run.defects} /> : null}
             {leftovers.accepted.length ? (
               <ul className={styles.list}>
@@ -301,7 +302,7 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
               </ul>
             ) : null}
             {run.defects.length || leftovers.accepted.length || leftovers.minor.length ? null : (
-              <div>No findings are open. Only the checks above ran, so this says nothing about what they don&apos;t cover.</div>
+              <div>No findings.</div>
             )}
             <MinorNotes notes={leftovers.minor} />
             {untested.length ? (
