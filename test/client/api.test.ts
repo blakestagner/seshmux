@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ConnectionLost, runAction } from '../../lib/client/api';
+import { ConnectionLost, isOutdated, runAction } from '../../lib/client/api';
 
 const fetchMock = vi.fn();
 const reload = vi.fn();
@@ -60,4 +60,17 @@ it('reloads without a dialog, and when there is no newer token', async () => {
   await expect(runAction('r', 'answer')).rejects.toMatchObject({ status: 401 });
   expect(sent()).toBe(1);
   expect(reload).toHaveBeenCalledTimes(2);
+});
+
+it('notices that the server runs another version than this page', async () => {
+  const serve = (version: string) => fetchMock.mockResolvedValueOnce(new Response(`<script>window.__SESHMUX_VERSION="${version}";</script>`));
+  expect(await isOutdated()).toBe(false); // a dev server has no version
+  expect(fetchMock).not.toHaveBeenCalled();
+  window.__SESHMUX_VERSION = '1.0.0';
+  serve('1.0.0');
+  expect(await isOutdated()).toBe(false);
+  serve('1.0.1');
+  expect(await isOutdated()).toBe(true);
+  fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  expect(await isOutdated()).toBe(false); // not known
 });

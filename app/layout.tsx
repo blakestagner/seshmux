@@ -52,7 +52,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             it on every /api/* + WS call. JSON.stringify keeps it a safe string literal. */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `window.__SESHMUX_TOKEN=${JSON.stringify(process.env.SESHMUX_TOKEN || '')};`,
+            __html: `window.__SESHMUX_TOKEN=${JSON.stringify(process.env.SESHMUX_TOKEN || '')};window.__SESHMUX_VERSION=${JSON.stringify(process.env.SESHMUX_VERSION || '')};`,
           }}
         />
       </head>

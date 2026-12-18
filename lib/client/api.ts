@@ -20,6 +20,7 @@ import { addDismissed, removeDismissed } from './dismissed';
 declare global {
   interface Window {
     __SESHMUX_TOKEN?: string;
+    __SESHMUX_VERSION?: string; // of the server that served this page; empty on a dev server
   }
 }
 
@@ -45,12 +46,20 @@ function recoverFromStaleToken(): void {
   window.location.reload();
 }
 
+const servedPage = () => fetch('/', { cache: 'no-store' }).then((r) => r.text()).catch(() => '');
+
+/** Whether the server now runs another version than the one this page came from. */
+export async function isOutdated(): Promise<boolean> {
+  if (!window.__SESHMUX_VERSION) return false;
+  const found = /window\.__SESHMUX_VERSION="([^"]+)"/.exec(await servedPage());
+  return !!found && found[1] !== window.__SESHMUX_VERSION;
+}
+
 /** Takes the new token from a freshly served page, as a reload would. For while a dialog is open:
  *  a reload would lose what was typed in it. False = there is no newer one. */
 async function renewToken(): Promise<boolean> {
   if (typeof document === 'undefined' || !document.querySelector('[role="dialog"]')) return false;
-  const html = await fetch('/', { cache: 'no-store' }).then((r) => r.text()).catch(() => '');
-  const found = /window\.__SESHMUX_TOKEN=("[^"]+")/.exec(html);
+  const found = /window\.__SESHMUX_TOKEN=("[^"]+")/.exec(await servedPage());
   if (!found) return false;
   const token = JSON.parse(found[1]) as string;
   if (token === authToken()) return false;

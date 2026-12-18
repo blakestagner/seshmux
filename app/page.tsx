@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, dismissalKey, type Tab } from '../lib/client/store';
-import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, getTasks, startScratchTerminal, killScratchTerminal, endTermSession, promoteLead, type SearchHit, type LiveSession } from '../lib/client/api';
+import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, getTasks, isOutdated, startScratchTerminal, killScratchTerminal, endTermSession, promoteLead, type SearchHit, type LiveSession } from '../lib/client/api';
 import { openLive, pruneDismissed, readDismissed } from '../lib/client/dismissed';
 import { readTabLayout, persistTabLayout, orderByLayout, minimizedFromLayout, type TabLayoutEntry } from '../lib/client/tab-layout';
 import { openEventsSocket } from '../lib/client/ws';
@@ -189,6 +189,7 @@ function AppShell() {
   // auto-reconnect (the server replays events on reconnect, so the next
   // message proves the server is back) — no timer, no fake progress.
   const [restarting, setRestarting] = useState(false);
+  const [outdated, setOutdated] = useState(false); // seshmux was updated, and this page is the old one
   // Startup auto-restore count (latched + replayed server-side). The banner is
   // gated on the opt-in `restoreNotice` setting at render; the event always flows.
   const [restoredCount, setRestoredCount] = useState(0);
@@ -785,6 +786,7 @@ function AppShell() {
       () => {
         setRestarting(false);
         refreshLive();
+        void isOutdated().then(setOutdated);
         setTaskPing((n) => n + 1); // its changes while this was down were not heard
         // Resync names on every (re)connect: a rename made while this socket was
         // down (server restart) would otherwise never reach this page.
@@ -1151,6 +1153,15 @@ function AppShell() {
   return (
     <div className={styles.shell}>
       {restarting ? <div className={styles.restartBanner}>Updating — reconnecting…</div> : null}
+      {outdated && !restarting ? (
+        <Notice onDismiss={() => setOutdated(false)}>
+          seshmux was updated, and this page is still the old one.{' '}
+          <Button variant="chip" onClick={() => window.location.reload()}>
+            Reload
+          </Button>{' '}
+          when you have nothing unsent here.
+        </Notice>
+      ) : null}
       <TopNav
         live={live}
         statuses={statuses}
