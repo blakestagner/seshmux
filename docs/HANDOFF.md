@@ -33,7 +33,8 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 
 | File (`server/lib/` unless noted) | Owns |
 | --- | --- |
-| `run-engine.ts` | The only writer of run state: ticks, jobs, agents, and what the user and the lead may do |
+| `run-engine.ts` | The only writer of run state: ticks, jobs, following a changed plan, and what the user and the lead may do |
+| `run-agents.ts` | One agent of a run: start, report, review, merge, and work sent back to it |
 | `run-stages.ts` | The gates: when a stage is finished, repairs, and which decisions the lead may take |
 | `runs.ts` | The `Run` type and `runs.json`, one run per project |
 | `run-spec.ts` | The structured part of a plan: reading and validating it |
@@ -49,13 +50,13 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 | `server/routes/{tasks,runs}.ts` | Tasks, plans and leads; the user's actions on a run |
 | `lib/client/{task-board,needs-you,runs,promote}.ts` | Pure board logic: columns, Needs you, the stage strip, the button |
 
-**A run.** `harness -> foundation -> build -> integrate -> review -> ready`. Stages the plan does not use are skipped. A tick runs each time something changes and moves each run at most one step, then saves it. Slow work (starting an agent, a review, the checks) is a job outside the tick. Its result is dropped if the run was paused or its plan changed meanwhile. Jobs live in memory: after a restart the saved state asks for the same job again, so each must be safe to repeat.
+**A run.** `harness -> foundation -> build -> integrate -> review -> ready`. Stages the plan does not use are skipped. A tick runs every 5 seconds, and after each job and each action on a run. It moves each run at most one step, then saves it. Slow work (starting an agent, a review, the checks) is a job outside the tick. Its result is dropped if the run was paused or its plan changed meanwhile, except when its effect is already out there (an agent was started or told something). Jobs live in memory: after a restart the saved state asks for the same job again, so each must be safe to repeat.
 
-Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`, `paused`, `blocked`, `exhausted`, `ready` or `stopped`. After harness, foundation, build, integrate and review it waits for the lead's `decide_stage`.
+Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`, `paused`, `blocked`, `exhausted`, `ready` or `stopped`. After harness, foundation, build, integrate and review it waits for the lead's `decide_stage`. The lead is asked twice, then the user is told. `ready` needs every check passed, or accepted by the user, on the current commit. If the branch moves after that, the checks run again. Findings of the extra reviewers get 2 rounds of fixes (`REVIEW_ROUNDS` in `run-stages.ts`).
 
 **An agent in a run** goes `todo -> working -> review -> merging -> merged`, or `blocked`. Its report decides, never the fact that it went quiet, and a report for another commit does not count. One missing report gets one reminder. A blocked agent gets one answer from the lead, then the user is asked. After 3 reviews with problems it is stuck and needs the user.
 
-**Checks.** A result counts only for the commit the shared branch is on now, so every merge makes all checks run again. Approval covers the commands, the setup command and the harness's files, both committed and on disk. Anything it can't cover is refused: links, ignored files, files git is told to hide. A check without a command is judged by a reviewer, and the user is asked when the reviewer can't confirm it.
+**Checks.** A result counts only for the commit the shared branch is on now, so every merge makes all checks run again. Approval covers the commands, the setup command and the harness's files, both committed and on disk. The user approves the hash they read (`commandsOffered`), so a change while they read is refused. So is anything the approval can't cover: links, ignored files, files git is told to hide. A check without a command is judged by a reviewer, and the user is asked when the reviewer can't confirm it.
 
 **Plans.** The contract is `<repo>/.seshmux/contract.md`. Approval is a hash in `plans.json`: of the contract alone when the plan has no agents, else of contract, branch and spec. A caller that leaves out the spec of a plan that has one is refused, so agents are never dropped or approved unseen. An agent that has started keeps its role, files and model. The shared branch has its own worktree, so merges never touch the user's checkout.
 
