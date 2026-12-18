@@ -65,7 +65,7 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 **Plan with agents.** The order in `lead-promote.ts` matters: every refusal first, save the lead, end the terminal, wait until it is known to be gone, resume. A resume that fails reopens the chat as it was. If nobody can tell whether the old terminal is gone, nothing is resumed and the user gets the session id.
 
-**Tasks of an active run** belong to the engine. Editing, finishing, reopening, deleting, reviewing or merging one is refused with a 409 until the run is stopped or its branch is finished, also while it is `ready`, because it can go on from there. The user can still start an agent the lead added, start one again whose terminal was closed, press Send goal, and decline a suggestion nobody started by deleting it.
+**Tasks of an active run** belong to the engine. Editing, finishing, reopening, deleting, reviewing or merging one is refused with a 409 until the run is stopped or its branch is finished, and so is `message_agent` from the lead, which answers questions through `decide_stage`. This also holds while the run is `ready`, because it can go on from there. The user can still start an agent the lead added, start one again whose terminal was closed, press Send goal, and decline a suggestion nobody started by deleting it.
 
 **Finishing a worktree a run uses** (an agent's or the shared one) is refused in `workspaces.remove`, in every mode, until the run is `ready` or `stopped`. Ready has to be allowed, because **Finish branch** is how the user takes the result. `runs.json` and `tasks.json` are read strictly there: if they can't be read, nothing is removed, also not an ordinary worktree.
 

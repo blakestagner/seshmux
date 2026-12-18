@@ -203,6 +203,10 @@ export function createLeadTools(deps: LeadToolDeps) {
     if (text.length > MESSAGE_MAX) throw new Error(`The message is over ${MESSAGE_MAX} characters`);
     const row = (await snapshot(projectId)).find((r) => r.task.id === params.id);
     if (!row) throw new Error('No agent with that id. Use list_agents to see them.');
+    const run = row.task.runId ? await deps.activeRun?.(projectId) : undefined;
+    if (run && run.id === row.task.runId) {
+      throw new Error('That agent is part of the run, and only seshmux talks to those. When one has a question, seshmux asks you, and you answer with decide_stage.');
+    }
     if (!row.task.fromLead) throw new Error('The user started that agent, so only they can message it.');
     // Only while it sits at an empty prompt. Typed at a question ("trust this folder?",
     // "run this command?"), the text and its Enter would answer it for the user.

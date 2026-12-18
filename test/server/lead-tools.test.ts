@@ -154,6 +154,18 @@ describe('lead tools', () => {
     await removeTask(id);
     const theirs = await started(false);
     await expect(call('message_agent', { id: theirs, message: 'hi' })).rejects.toThrow(/user started/);
+
+    // Only the engine talks to the agents of an active run.
+    status = 'idle';
+    written = [];
+    const inRun = await started(true);
+    await updateTask(inRun, { runId: 'r' });
+    run = { id: 'r' } as Run;
+    await expect(call('message_agent', { id: inRun, message: 'hi' })).rejects.toThrow(/part of the run.*decide_stage/);
+    expect(written).toEqual([]);
+    run = null;
+    await call('message_agent', { id: inRun, message: 'hi' });
+    expect(written).toHaveLength(2);
     expect(written).toHaveLength(2);
   });
 
