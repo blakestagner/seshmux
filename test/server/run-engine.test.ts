@@ -909,6 +909,65 @@ describe('the shared branch', () => {
     expect(end.heads).not.toContain(git(end.dir, 'rev-parse', 'HEAD'));
   }, 60_000);
 
+  it.each([
+    ['only its own', [] as string[]],
+    ['also what is not its own', ['lib/foreign']],
+  ])('after a conflict with kept commits, an agent answers for its own changes: %s', async (_name, extra) => {
+    const idle = new Set<string>(); // the folders of the agents that are done
+    for (const key of ['a', 'b', 'c']) acts[key] = ({ dir }) => void idle.delete(dir);
+    const statusOf = (id: string) => (id === 'lead' || idle.has(live.find((p) => p.ptyId === id)!.cwd) ? ('idle' as const) : ('working' as const));
+    await approve({ agents: [agent('a'), agent('b'), agent('c')] });
+    let { engine } = build({ statusOf });
+    await engine.startRun('p');
+    await engine.settled();
+    const { dir: shared } = await run();
+    const [a, b, c] = await Promise.all(['a', 'b', 'c'].map(async (key) => (await taskOf(key)).dir!));
+    const finish = (dir: string, file: string, text: string) => {
+      commit(dir, file, text);
+      put(dir, '.seshmux/report.json', JSON.stringify({ status: 'done', summary: text, commit: git(dir, 'rev-parse', 'HEAD') }));
+      idle.add(dir);
+    };
+    const merged = (key: string) => drive(engine, (r) => r.agents[key].phase === 'merged');
+    finish(a, 'src/a/x', 'good');
+    await merged('a');
+    commit(shared, 'src/b/x', 'by the user');
+    await keep(engine);
+    const { head: kept } = await run();
+
+    finish(b, 'src/b/x', 'good');
+    const now = await drive(engine, (r) => r.agents.b.attempts === 1 && !r.agents.b.message);
+    // As if the server stopped after the attempt to merge and before saving it. It tries again.
+    Object.assign(now.agents.b, { phase: 'merging', attempts: 0, base: now.agents.a.base });
+    await saveRun(now);
+    idle.add(b);
+    ({ engine } = build({ statusOf }));
+    await drive(engine, (r) => r.agents.b.attempts === 1 && !r.agents.b.message);
+    expect((await run()).agents.b.base).toBe(kept);
+
+    // Another agent is merged while this one solves the conflict.
+    finish(c, 'src/c/x', 'good');
+    const { head } = await merged('c');
+    try {
+      git(b, 'merge', '-q', 'feature/x');
+    } catch {
+      /* the conflict */
+    }
+    for (const file of extra) put(b, file, 'x');
+    asked = [];
+    finish(b, 'src/b/x', 'both');
+    if (extra.length) {
+      const { agents } = await drive(engine, (r) => r.agents.b.attempts === 2);
+      expect(agents.b.phase).toBe('working');
+      const { defects } = (await taskOf('b')).review!;
+      expect(defects.join()).toContain('lib/foreign');
+      expect(defects.join()).not.toMatch(/src\/[ac]/);
+    } else {
+      await merged('b');
+      expect(asked[0].prompt).toContain(`git diff ${head} ${git(b, 'rev-parse', 'HEAD')}`);
+      await drive(engine, reaches('ready'));
+    }
+  }, 60_000);
+
   it('reviews all of an agent’s work when it adds a commit on top of kept work', async () => {
     acts.a = ({ dir, turn, text }) => {
       if (turn > 2) commit(dir, 'src/a/note', String(turn));

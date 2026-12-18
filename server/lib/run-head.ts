@@ -131,7 +131,7 @@ export async function settleHead(run: Run, question: RunQuestion, choice: string
   }
   const { branch, folder } = await look(run);
   if (`${branch} ${folder}` !== question.moved) throw new Error('The branch changed again. Look at the new question.');
-  run.head = branch;
+  run.head = run.kept = branch;
   run.questions = run.questions.filter((q) => !q.check); // about a commit that is not the newest any more
   Object.assign(run, { results: [], accepted: [], reviewed: undefined, reviewedBy: {} });
 }

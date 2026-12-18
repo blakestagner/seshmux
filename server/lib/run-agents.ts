@@ -154,7 +154,10 @@ export function createAgentSteps(deps: AgentStepDeps) {
   async function reviewAgent(run: Run, key: string, task: Task, contract: string): Promise<Apply> {
     const commit = run.agents[key].report!.commit;
     // Commits the user kept may be this agent's own, and then they are part of what is reviewed.
-    const ref = (await isMerged(run, commit)) || !run.heads.includes(run.head) ? startOf(run, run.agents[key]) : run.head;
+    // Unless it started from them: what came after is other agents' reviewed work.
+    const start = startOf(run, run.agents[key]);
+    const othersOnly = run.heads.includes(run.head) || (!!run.kept && (await isAncestor(run.dir, run.kept, start)));
+    const ref = othersOnly && !(await isMerged(run, commit)) ? run.head : start;
     const from = await forkPoint(task.dir!, ref, commit);
     const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
     const review = await reviewWork(
@@ -189,6 +192,8 @@ export function createAgentSteps(deps: AgentStepDeps) {
     else {
       const conflicts = await mergeTask(task.id, commit);
       if (conflicts.length) {
+        // All its work so far passed. Now it merges the branch, and what is in there is not its own.
+        state.base = run.head;
         backToWork(state, conflictPrompt(run.branch, conflicts) + '\n\nThen write .seshmux/report.json again with the new commit.');
         return;
       }

@@ -88,6 +88,7 @@ export interface Run {
   startCommit: string;
   head: string; // where the shared branch must be: anything else is not the engine's doing
   heads: string[]; // every head of which all content was reviewed
+  kept?: string; // the newest head the user kept; after it come only merges by the engine
   stage: Stage;
   status: RunStatus;
   held?: RunStatus; // what it was when it was paused
