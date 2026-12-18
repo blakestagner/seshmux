@@ -61,6 +61,9 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
             Its terminal closes and opens again in the same tab. The conversation is kept. Shells you opened beside this
             chat close too, with anything running in them.
           </p>
+          {board?.closedLeads?.some((l) => l.projectId === chat.projectId) ? (
+            <p className={styles.text}>It replaces the closed lead agent, whose conversation stays in the session list.</p>
+          ) : null}
           <label className={styles.model}>
             <span>Model</span>
             <ModelSelect provider={chat.provider} value={model} onChange={setModel} emptyLabel="Keep this chat's model" />

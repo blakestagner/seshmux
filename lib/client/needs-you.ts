@@ -59,7 +59,7 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
       );
     }
   } else if (status === 'lead') {
-    const lead = leads.find((l) => l.projectId === projectId);
+    const lead = leads.find((l) => l.projectId === projectId && !l.closed);
     if (!lead) out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
     else if (run.leadSilent) {
       out.push(need('lead', 'The lead agent was asked twice and has not decided how the run goes on', { ptyId: lead.ptyId }));
@@ -82,6 +82,16 @@ export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], le
   const ofRuns = runs.flatMap((run) => needsOfRun(run, items, leads));
   const ofItems = items.map(needOf).filter((n) => n !== null);
   return [...unapproved, ...ofRuns, ...ofItems.filter((n) => !n.taskId || !ofRuns.some((r) => r.taskId === n.taskId))];
+}
+
+/** What a closed lead's card offers. */
+export function closedLeadActions(projectId: string, needs: Need[], runs: Run[]): { reopen: boolean; forget: boolean } {
+  return {
+    // Needs you offers it already when a run waits for this lead.
+    reopen: !needs.some((n) => n.kind === 'lead' && n.projectId === projectId && !n.ptyId),
+    // A run needs it for its next decision.
+    forget: !runs.some((r) => r.projectId === projectId && r.status !== 'ready' && r.status !== 'stopped'),
+  };
 }
 
 /** `projectId` '' = all projects. */

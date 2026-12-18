@@ -529,7 +529,14 @@ export async function getModels(): Promise<{ models: Models; canLead: ProviderId
 }
 
 /** A project's running lead agent. */
-export type Lead = { projectId: string; ptyId: string; provider?: ProviderId; model?: string };
+/** `closed` = saved but not running: it can be reopened, and must never count as the project's running lead. */
+export type Lead = { projectId: string; provider?: ProviderId; model?: string } & (
+  | { ptyId: string; closed?: undefined }
+  | { ptyId?: undefined; closed: true }
+);
+
+/** A lead whose terminal was closed. Its conversation can be opened again. */
+export type ClosedLead = Omit<Lead, 'ptyId'>;
 
 /** What a project's agents work to. `dir` is set once its shared branch exists. */
 export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string; spec?: RunSpec };
@@ -543,9 +550,13 @@ export function mergeTask(id: string): Promise<{ ok: boolean }> {
   return req(`/api/tasks/${id}/merge`, { method: 'POST' });
 }
 
-export async function getTasks(): Promise<{ tasks: Task[]; leads: Lead[]; plans: Plan[]; runs: Run[] }> {
-  const r = await req<{ tasks: Task[]; leads: Lead[]; plans: Plan[]; runs?: Run[] }>('/api/tasks');
-  return { ...r, runs: r.runs ?? [] }; // a server from before runs sends none
+export async function getTasks(): Promise<{ tasks: Task[]; leads: Lead[]; closedLeads: ClosedLead[]; plans: Plan[]; runs: Run[] }> {
+  type AnyLead = (Lead & { closed?: false }) | (ClosedLead & { closed: true });
+  const r = await req<{ tasks: Task[]; leads: AnyLead[]; plans: Plan[]; runs?: Run[] }>('/api/tasks');
+  // Apart, so that nothing takes a closed lead for a running one.
+  const leads = r.leads.filter((l) => !l.closed);
+  const closedLeads = r.leads.filter((l) => l.closed);
+  return { ...r, leads, closedLeads, runs: r.runs ?? [] }; // an older server sends no runs
 }
 
 export function createTask(task: TaskFields & { projectId: string }): Promise<Task> {
@@ -567,6 +578,11 @@ export function startTask(id: string): Promise<TaskStart | { queued: true }> {
 
 export function startLead(projectId: string, model: string): Promise<{ ptyId: string; tabMeta: TabMeta; sessionId?: string }> {
   return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId, model }) });
+}
+
+/** Forgets a closed lead. Its conversation stays in the session list. */
+export function forgetLead(projectId: string): Promise<{ ok: boolean }> {
+  return req(`/api/leads/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
 }
 
 /** Opens the project's closed lead again: the same conversation on the same model. */

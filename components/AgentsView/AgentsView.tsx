@@ -11,11 +11,12 @@ import { useEffect, useRef, useState } from 'react';
 import { useAppState } from '../../lib/client/store';
 import { boardsByProject, mergeLive, rollup, type AgentCardData } from '../../lib/client/status-rollup';
 import { openLive } from '../../lib/client/dismissed';
-import { needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
+import { closedLeadActions, needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
 import type { NIStatus } from '../../lib/client/ws';
 import { boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
   deleteTask,
+  forgetLead,
   finishWorkspace,
   getActivity,
   getSessions,
@@ -30,6 +31,7 @@ import {
   startTask,
   updateTask,
   type ActivityItem,
+  type ClosedLead,
   type Lead,
   type LiveSession,
   type Plan,
@@ -160,6 +162,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   // to its agent, and checks whether a review still matches the work.
   const [tasks, setTasks] = useState<Task[] | null>(null); // null = not loaded yet
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [closedLeads, setClosedLeads] = useState<ClosedLead[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [allRuns, setAllRuns] = useState<Run[]>([]);
   const [refetch, setRefetch] = useState(0);
@@ -172,6 +175,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         if (cancelled) return;
         setTasks(r.tasks);
         setLeads(r.leads);
+        setClosedLeads(r.closedLeads);
         setPlans(r.plans);
         setAllRuns(r.runs);
       })
@@ -305,7 +309,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     </Notice>
   ) : null;
 
-  const items = boardItems(cards, tasks ?? [], leads);
+  const items = boardItems(cards, tasks ?? [], leads, closedLeads);
   const colors = botColors(items.map((i) => i.id), BOT_COLORS);
   const needs = needsYou(items, plans, runs, leads);
   const allBoards = boardsByProject(items, state.projects);
@@ -315,7 +319,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   // '' = all. Not cleared from storage when missing: the project list may still be loading.
   const only = filterOptions.find((p) => p.id === savedProject);
   const filter = only?.id ?? '';
-  const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id));
+  const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id && !l.closed));
   // The user's pick counts only under the filter it was made with. The suggestion follows the
   // board, but is held while the pointer or the focus is here, so it can't change under a click.
   const leadPicked =
@@ -351,6 +355,9 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       >
         Start lead agent
       </Button>
+      {closedLeads.some((l) => l.projectId === leadProject?.id) ? (
+        <span className={styles.owns}>Replaces this project’s closed lead agent</span>
+      ) : null}
     </span>
   ) : null;
   const newTask = () => setModal({ projectId: suggestProject(filter, items, projects) });
@@ -383,7 +390,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     else boardRef.current?.querySelector<HTMLElement>(`[data-flip-id="${CSS.escape(taskId ?? id)}"]`)?.focus();
   }
 
-  if (cards.length === 0 && !tasks?.length && !needs.length) {
+  if (!items.length && !needs.length) {
     return (
       <div className={styles.empty}>
         <div className={styles.mark}>◫</div>
@@ -559,9 +566,60 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     );
   };
 
-  const renderItem = ({ id, task, agent, column }: BoardItem) => (
+  const renderClosedLead = (lead: ClosedLead) => {
+    const project = { id: lead.projectId, name: projectName(lead.projectId) };
+    const { reopen, forget } = closedLeadActions(project.id, needs, runs);
+    return (
+      <>
+        <div className={styles.cardMain}>
+          <span className={styles.cardTop}>
+            {lead.provider ? <AgentBot provider={lead.provider} color={colors.get(`lead-${project.id}`)!} /> : null}
+            <span className={styles.leadTag}>Lead</span>
+            <span className={styles.cardTitle}>Closed</span>
+          </span>
+          {lead.model ? (
+            <span className={styles.cardMeta}>{modelLabel(lead.provider && models[lead.provider], lead.model)}</span>
+          ) : null}
+          <span className={styles.owns}>
+            {reopen ? 'Reopen it to go on with the same conversation.' : 'The run waits for it: reopen it under Needs you.'}
+            {forget ? ' If you forget it, only this card goes away: the conversation stays in the session list.' : ''}
+          </span>
+        </div>
+        {reopen || forget ? (
+          <div className={styles.agentActions}>
+            {reopen ? (
+              <Button
+                variant="chip"
+                disabled={busy.has(project.id)}
+                onClick={() => void act(project, async () => showLead(project, await reopenLead(project.id)))}
+              >
+                Reopen lead
+              </Button>
+            ) : null}
+            {forget ? (
+              <Button
+                variant="link"
+                disabled={busy.has(project.id)}
+                onClick={() =>
+                  void act(project, async () => {
+                    await forgetLead(project.id);
+                    setClosedLeads((cur) => cur.filter((l) => l.projectId !== project.id));
+                  })
+                }
+              >
+                Forget lead
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </>
+    );
+  };
+
+  const renderItem = ({ id, task, agent, closedLead, column }: BoardItem) => (
     <div key={id} data-flip-id={id} tabIndex={-1} className={styles.card}>
       {agent ? renderAgent(id, agent, column, task) : null}
+      {closedLead ? renderClosedLead(closedLead) : null}
       {task && !agent ? (
         <div className={styles.cardMain}>
           <span className={styles.cardTop}>

@@ -1,6 +1,6 @@
 // Where each piece of work sits on a project's board. Pure: no store or react imports.
 
-import type { Lead, Task } from './api';
+import type { ClosedLead, Lead, Task } from './api';
 import type { AgentCardData } from './status-rollup';
 
 // 'lead' and 'done' have no column of their own: the board shows the project's lead agent above
@@ -13,6 +13,7 @@ export interface BoardItem {
   projectId?: string;
   task?: Task;
   agent?: AgentCardData;
+  closedLead?: ClosedLead; // then there is no task or agent
   column: BoardColumn;
 }
 
@@ -27,8 +28,8 @@ function columnOf(task: Task | undefined, agent: AgentCardData | undefined): Boa
   return task || agent.bucket === 'done' ? 'review' : 'idle';
 }
 
-/** Every task and every live agent, each exactly once. */
-export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[] = []): BoardItem[] {
+/** Every task, every live agent and every closed lead, each exactly once. */
+export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[] = [], closed: ClosedLead[] = []): BoardItem[] {
   const byPty = new Map(agents.map((a) => [a.ptyId, a]));
   const taken = new Set<string>();
   const items = tasks.map((task): BoardItem => {
@@ -52,6 +53,10 @@ export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[]
       agent,
       column: lead ? 'lead' : columnOf(undefined, agent),
     });
+  }
+  for (const closedLead of closed) {
+    const { projectId } = closedLead;
+    if (!leads.some((l) => l.projectId === projectId)) items.push({ id: `lead-${projectId}`, projectId, closedLead, column: 'lead' });
   }
   return items;
 }

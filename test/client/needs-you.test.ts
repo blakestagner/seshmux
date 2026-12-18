@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { needsYou, splitNeeds } from '../../lib/client/needs-you';
+import { closedLeadActions, needsYou, splitNeeds } from '../../lib/client/needs-you';
 import { boardItems } from '../../lib/client/task-board';
 import type { Run } from '../../lib/client/runs';
 import type { Lead, Plan, Task } from '../../lib/client/api';
@@ -93,6 +93,15 @@ describe('needsYou for runs', () => {
     expect(needsYou([], [], [silent], leads)).toMatchObject([{ kind: 'lead', ptyId: 'l', runId: 'r' }]);
     expect(needsYou([], [], [silent], [])[0].ptyId).toBeUndefined();
     expect(of({ status: 'running', leadSilent: true }, leads)).toEqual([]);
+  });
+
+  it('offers to reopen a closed lead in one place, and to forget it only when no run needs it', () => {
+    const actions = (runs: Run[]) => closedLeadActions('p', needsYou([], [], runs), runs);
+    expect(actions([])).toEqual({ reopen: true, forget: true });
+    expect(actions([run({ status: 'lead' })])).toEqual({ reopen: false, forget: false });
+    expect(actions([run({})])).toEqual({ reopen: true, forget: false });
+    expect(actions([run({ status: 'ready' })])).toEqual({ reopen: true, forget: true });
+    expect(actions([run({ status: 'lead', projectId: 'q' })])).toEqual({ reopen: true, forget: true });
   });
 
   it('lists each question, and a check nobody could confirm', () => {
