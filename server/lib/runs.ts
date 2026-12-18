@@ -1,0 +1,145 @@
+// Runs: a plan being carried out in stages. Saved after every step, so that a restart goes on
+// from the last one. Only run-engine.ts writes here; everyone else reads.
+
+import path from 'node:path';
+import { configDir } from '../daemon-client';
+import { createJsonStore, type JsonStore } from './json-store';
+import type { CheckResult } from './run-checks';
+import type { AgentReport } from './run-report';
+import type { PlanCheck, ReviewerKind, RunSpec } from './run-spec';
+
+export const STAGES = ['harness', 'foundation', 'build', 'integrate', 'review', 'ready'] as const;
+export type Stage = (typeof STAGES)[number];
+
+export type RunStatus =
+  | 'running'
+  | 'approve-commands' // the user approves the check commands
+  | 'lead' // the lead decides
+  | 'user' // the user answers `questions`
+  | 'paused'
+  | 'blocked' // something went wrong: `note` says what, resume tries again
+  | 'exhausted' // out of repair rounds: one more round, accept the failure, or stop
+  | 'ready'
+  | 'stopped';
+
+export interface Defect {
+  id: string;
+  check: string; // the id of a check, or the kind of reviewer that found it
+  location: string;
+  expected: string;
+  actual: string;
+  owner: string; // the key of an agent in the run
+  kind: 'data' | 'security' | 'other';
+  failedCheck?: boolean;
+  repeat?: boolean; // it came back after a repair
+  accepted?: { by: 'lead' | 'user'; reason: string };
+}
+
+export interface Decision {
+  from: string;
+  question: string;
+  answer: string;
+  why: string;
+  by: 'lead' | 'user';
+  at: number;
+}
+
+export interface RunQuestion {
+  id: string;
+  text: string;
+  options: string[];
+  recommendation: string;
+  agent?: string; // the answer goes to this agent
+  check?: { id: string; commit: string }; // the answer is this check's result
+}
+
+/** What the lead decides between two stages, or about agents that are blocked. */
+export interface StageDecision {
+  proceed: boolean;
+  answers: { question: string; answer: string; why: string }[];
+  accept: { defectId: string; reason: string }[];
+  forUser: { question: string; options: string[]; recommendation: string }[];
+  instructions: string;
+  lessons?: string;
+}
+
+/** Where one agent's work is. Its task has the rest. */
+export interface AgentState {
+  phase: 'todo' | 'working' | 'review' | 'merging' | 'blocked' | 'merged';
+  report?: AgentReport; // the last one that counted
+  handled?: string; // its fingerprint, so that it is not taken for the answer to a later message
+  message?: string; // to be typed once it is idle
+  attempts: number; // reviews that found something, since the user last stepped in
+  reminded?: boolean;
+  retried?: boolean; // it was blocked and got the lead's answer
+  stuck?: string; // why it needs the user
+  relaunch?: boolean;
+}
+
+export interface Run {
+  id: string;
+  projectId: string;
+  spec: RunSpec;
+  planKey: string; // the exact plan this follows
+  branch: string; // the shared branch, its worktree, and where it started
+  dir: string;
+  startCommit: string;
+  stage: Stage;
+  status: RunStatus;
+  held?: RunStatus; // what it was when it was paused
+  note?: string;
+  round: number; // repair rounds used for checks
+  reviewRounds: number; // and for the reviewers' findings
+  extraRounds: number; // given by the user
+  taskIds: Record<string, string>; // agent key -> task. An agent added later has its task id as key.
+  tasksMade: boolean;
+  agents: Record<string, AgentState>;
+  commandsApproved?: string;
+  commands: PlanCheck[]; // every check, with the command that runs it when there is one
+  baseline?: boolean; // the commands did what the harness said on the starting code
+  results: CheckResult[];
+  accepted: { checkId: string; commit: string; reason: string }[]; // failures the user accepted
+  defects: Defect[];
+  seen: string[]; // owner|check|location of every defect so far
+  reviewedBy: Partial<Record<ReviewerKind, string>>; // the commit each stage reviewer read
+  reviewed?: string; // the commit all findings so far are about
+  decisions: Decision[];
+  questions: RunQuestion[];
+  asking: string[]; // the blocked agents the lead is asked about; empty = the whole stage
+  decided?: 'proceed' | 'back';
+  leadTold?: { token: string; times: number };
+  instructions: string; // from the lead, for the current stage
+  startedAt: number;
+}
+
+type RunFile = { v: 1; runs: Run[] };
+const empty = (): RunFile => ({ v: 1, runs: [] });
+
+let store: JsonStore<RunFile> | null = null;
+function getStore(): JsonStore<RunFile> {
+  if (!store) store = createJsonStore<RunFile>(path.join(configDir(), 'runs.json'), empty);
+  return store;
+}
+
+const runsOf = (file: RunFile): Run[] => (Array.isArray(file?.runs) ? file.runs : []);
+
+export async function listRuns(): Promise<Run[]> {
+  return runsOf(await getStore().read());
+}
+
+/** A project has one run: a new one replaces the one that ended. */
+export async function saveRun(run: Run): Promise<void> {
+  await getStore().update((cur) => ({
+    v: 1,
+    runs: [...runsOf(cur).filter((r) => r.id !== run.id && r.projectId !== run.projectId), run],
+  }));
+}
+
+/** The project's run, until it is stopped or the user finished its branch. */
+export async function activeRun(projectId: string): Promise<Run | null> {
+  return (await listRuns()).find((r) => r.projectId === projectId && r.status !== 'stopped') ?? null;
+}
+
+export function _resetRunsForTest(): void {
+  store = null;
+}
