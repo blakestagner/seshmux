@@ -36,7 +36,9 @@ import type { ProviderId } from './lib/store/scan';
 import { claudeStoreRoot, claudeSubagentWatchConfig } from './lib/providers/claude';
 import chokidar from 'chokidar';
 import { recordsDir as memoryRecordsDir } from './lib/memory/store';
+import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
+import { readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -622,6 +624,25 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     };
     statusWatcher.on('add', onStatusFile);
     statusWatcher.on('change', onStatusFile);
+
+    // macOS starts a watch in the background, also after chokidar says it is ready, and loses what
+    // is written until then. So look in the folder ourselves until the watch reports our own file.
+    const probe = path.join(statusDir(), `.watching-${randomUUID()}`);
+    let watching = false;
+    statusWatcher.on('all', (_event, file) => {
+      if (file === probe) watching = true;
+    });
+    void (async () => {
+      for (let i = 0; i < 40 && !closing; i++) {
+        await writeFile(probe, String(i));
+        await new Promise((r) => setTimeout(r, 250).unref());
+        const done = watching; // before looking, so that nothing falls in between
+        for (const name of await readdir(statusDir())) onStatusFile(name);
+        if (done) break;
+      }
+    })()
+      .catch(() => {}) // the tick still covers it
+      .finally(() => rm(probe, { force: true }).catch(() => {}));
   } catch {
     statusWatcher = null; // watching unavailable — tick path still covers it
   }
