@@ -354,7 +354,7 @@ describe('agents', () => {
     expect(asks.questions).toMatchObject([{ text: expect.stringContaining('which colour? 2'), agent: 'a' }]);
     await engine.answer(id, asks.questions[0].id, 'green');
     await drive(engine, reaches('ready'));
-    expect(told.filter((t) => t.to !== 'lead').pop()!.text).toMatch(/The user, final: .*green/);
+    expect(told.filter((t) => t.to !== 'lead').pop()!.text).toMatch(/The user answered, final: "green"/);
     expect(readFileSync(join(repo, '.seshmux/decisions.md'), 'utf8')).toContain('green');
   }, 60_000);
 
