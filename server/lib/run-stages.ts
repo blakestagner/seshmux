@@ -231,7 +231,8 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
   asks.headless('recheck', async (ask) => {
     const found = parseDefects(await ask(recheckPrompt(run, contract, open, from, head)), run);
     // Its words may differ, so it can't be told which of these the user asked for. Then all of them count.
-    const wanted = open.some((d) => d.wanted) && { wanted: true as const };
+    const words = [...new Set(open.flatMap((d) => d.wanted ?? []))].join('; ');
+    const wanted = words && { wanted: words };
     return (now) => {
       done(now);
       now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...wanted }))];
@@ -249,7 +250,7 @@ function sendFindings(run: Run): void {
   }
   const wanted = open.filter((d) => d.wanted);
   if (!wanted.length) return askLead(run);
-  exhausted(run, `After ${run.reviewRounds} rounds this is still not right, and you asked for it: ${wanted.map((d) => `${d.location}, ${d.actual}`).join('; ')}`);
+  exhausted(run, `After ${run.reviewRounds} rounds this is still not right, and it follows from an answer of yours: ${wanted.map((d) => `${d.location}, ${d.actual}`).join('; ')}`);
 }
 
 /** One step of the current stage. All its agents are finished. */
@@ -288,11 +289,12 @@ function finishedAgent(run: Run, field: string, named: string): string {
 function fixesOf(run: Run, fix: NonNullable<StageDecision['fix']>): Defect[] {
   if (!fix.length) return [];
   if (!canFix(run) || run.asking.length) throw new Error('fix works after the checks, when no agent is blocked. Now use proceed false, with sendTo and instructions.');
-  const wanted = !!run.answered?.length;
-  if (!wanted && run.reviewRounds >= REVIEW_ROUNDS + run.extraRounds) {
+  if (fix.some((f) => !f.answer) && run.reviewRounds >= REVIEW_ROUNDS + run.extraRounds) {
     throw new Error('There are no rounds left for changes of your own. Ask the user in forUser whether it should be fixed now.');
   }
-  return fix.map(({ agent, location, problem, expected }) => {
+  return fix.map(({ agent, location, problem, expected, answer }) => {
+    const wanted = answer ? run.answered?.[answer - 1]?.answer : undefined;
+    if (answer && !wanted) throw new Error(`The user gave no answer ${answer}. Use the number from the list, or leave answer out.`);
     const owner = finishedAgent(run, 'fix.agent', agent);
     const path = pathOf({ location });
     const real = run.spec.agents.find((a) => isOwned(path, a.owns))?.key;
@@ -326,7 +328,7 @@ export function applyDecision(run: Run, d: StageDecision): void {
     if (!defect) throw new Error(`There is no open finding ${defectId}`);
     if (defect.failedCheck) throw new Error(`${defectId} is a failed check. Only the user can accept it.`);
     if (defect.kind !== 'other') throw new Error(`${defectId} is about ${defect.kind}. Only the user can accept it.`);
-    if (defect.wanted) throw new Error(`The user asked for ${defectId}, so only the user can leave it.`);
+    if (defect.wanted) throw new Error(`${defectId} follows from an answer of the user, so only the user can leave it.`);
     if (!reason.trim()) throw new Error(`Give a reason for accepting ${defectId}`);
     return { defect, reason };
   });
@@ -340,10 +342,11 @@ export function applyDecision(run: Run, d: StageDecision): void {
   if (back && !d.instructions.trim()) throw new Error('Say in instructions what must change');
   const sendTo = back ? ownerFor(run, d.sendTo) : undefined;
   // An answer by the user does nothing by itself, so it must not get lost here.
-  if (run.answered?.length && !back && !fixes.length && !d.forUser.length && !d.noWork) {
+  const unused = (run.answered ?? []).filter((_, i) => !d.fix?.some((f) => f.answer === i + 1));
+  if (unused.length && !back && !d.forUser.length && !d.noWork) {
     throw new Error(
-      `The user answered: ${run.answered.map((a) => a.answer).join('; ')}. ${
-        canFix(run) ? 'If something must change for that, put it in fix.' : 'If something must change for that, use proceed false, with sendTo and instructions.'
+      `The user answered: ${unused.map((a) => a.answer).join('; ')}. ${
+        canFix(run) ? 'If something must change for that, put it in fix, with the number of the answer.' : 'If something must change for that, use proceed false, with sendTo and instructions.'
       } If nothing has to change, say why in noWork. If decide_stage does not have these fields, tell the user to close this lead and open it again.`,
     );
   }
@@ -357,18 +360,18 @@ export function applyDecision(run: Run, d: StageDecision): void {
   run.questions.push(
     ...d.forUser.map((q) => ({ id: randomUUID(), text: q.question, options: q.options, recommendation: q.recommendation })),
   );
-  if (run.answered?.length && d.noWork) {
-    run.decisions.push({ from: run.stage, question: `What has to change after the user's answer: ${run.answered.map((a) => a.answer).join('; ')}`, answer: 'Nothing.', why: d.noWork, by: 'lead', at });
+  if (unused.length && d.noWork) {
+    run.decisions.push({ from: run.stage, question: `What has to change after the user's answer: ${unused.map((a) => a.answer).join('; ')}`, answer: 'Nothing.', why: d.noWork, by: 'lead', at });
   }
   if (fixes.length) {
-    if (run.answered?.length) run.reviewRounds = 0; // each time needs a new answer by the user
+    if (fixes.some((f) => f.wanted)) run.reviewRounds = 0; // each time needs a new answer by the user
     if (run.stage === 'integrate') run.fixFrom = run.head;
     const keys = fixes.map(seenKey);
     run.seen = run.seen.filter((s) => !keys.includes(s)); // not a repair that failed
     run.defects.push(...fixes);
     run.decisions.push(...fixes.map((f) => ({ from: run.stage, question: `What to change in ${f.location}: ${f.actual}`, answer: f.expected, why: '', by: 'lead' as const, at })));
   }
-  if (fixes.length || sendTo || d.noWork) run.answered = undefined;
+  run.answered = unused.length && !sendTo && !d.noWork ? unused : undefined;
   run.instructions = d.instructions;
   run.sendTo = sendTo;
   run.decided = back ? 'back' : fixes.length ? undefined : 'proceed'; // with a fix the stage goes on, and the lead is asked again after it
@@ -423,6 +426,31 @@ export function sendBackCommands(run: Run, reason: string): void {
   Object.assign(run, { status: 'running', commandsApproved: undefined, note: undefined });
 }
 
+/** The user wants something after the last stage. The lead must turn it into a fix, or say why not. */
+export function wish(run: Run, question: string, answer: string): void {
+  run.stage = run.spec.reviewers.length ? 'review' : 'integrate';
+  run.answered = [...(run.answered ?? []), { question, answer }];
+  askLead(run);
+}
+
+const LEAVE = 'Leave it as it is';
+
+/** A run from before answers were followed up can be ready without what the user asked for. Asks once. */
+export function askLost(run: Run): void {
+  const lost = run.decisions.filter(
+    (d, i) =>
+      d.by === 'user' && !d.followed && !d.commit && (d.from === 'integrate' || d.from === 'review') &&
+      !/^Accepted|^The shared branch|is still blocked: /.test(d.question) &&
+      !run.decisions.slice(i + 1).some((x) => x.by === 'lead' || x.from === 'ready'),
+  );
+  if (!lost.length) return;
+  run.questions.push({
+    id: randomUUID(), lost: true, options: ['Do it now', LEAVE], recommendation: '',
+    text: `The run went on to Ready, but nobody acted on this answer of yours. Should it be done now?\n\n${lost.map((d) => `Asked: ${d.question}\nYou answered: ${d.answer}`).join('\n\n')}`,
+  });
+  run.status = 'user';
+}
+
 export async function useAnswer(run: Run, question: RunQuestion, answer: string, text: (run: Run, key: string) => string): Promise<void> {
   // The chosen option is the first line; a note may follow.
   const choice = answer.split('\n')[0].trim();
@@ -433,6 +461,10 @@ export async function useAnswer(run: Run, question: RunQuestion, answer: string,
   if (question.check) {
     const ok = choice === 'Yes';
     setResult(run, { checkId: question.check.id, commit: question.check.commit, ok, output: answer, at: Date.now(), by: 'user' });
+  }
+  if (question.lost) {
+    if (answer.trim() !== LEAVE) wish(run, question.text, answer);
+    return;
   }
   if (!question.agent && !question.check && !question.moved && !run.asking.length) {
     run.answered = [...(run.answered ?? []), { question: question.text, answer }];

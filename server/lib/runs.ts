@@ -32,7 +32,7 @@ export interface Defect {
   kind: 'data' | 'security' | 'other';
   failedCheck?: boolean;
   repeat?: boolean; // it came back after a repair
-  wanted?: true; // the user asked for it, so only the user can leave it
+  wanted?: string; // the answer of the user that it follows from. Then only the user can leave it.
   accepted?: { by: 'lead' | 'user'; reason: string };
 }
 
@@ -45,6 +45,7 @@ export interface Decision {
   at: number;
   commit?: string; // it says something about this commit only
   settled?: true; // the commands the user sent back were corrected and approved
+  followed?: true; // the engine saw to it that someone acts on this answer. Older runs could lose one.
 }
 
 export const SEND_BACK = 'Approve the check commands?';
@@ -58,6 +59,7 @@ export interface RunQuestion {
   agent?: string; // the answer goes to this agent
   check?: { id: string; commit: string }; // the answer is this check's result
   moved?: string; // the shared branch was moved to here by someone else (run-head.ts)
+  lost?: true; // about earlier answers that nobody acted on
   choices?: FileChoice[]; // those of `options` that are about files of other agents (run-files.ts)
 }
 
@@ -77,7 +79,7 @@ export interface StageDecision {
   accept: { defectId: string; reason: string }[];
   forUser: { question: string; options: string[]; recommendation: string }[];
   instructions: string;
-  fix?: { agent: string; location: string; problem: string; expected: string }[]; // becomes open findings of these agents
+  fix?: { agent: string; location: string; problem: string; expected: string; answer?: number }[]; // becomes open findings of these agents. `answer`: the number in `answered`
   noWork?: string; // why what the user answered needs no change
   lessons?: string;
 }

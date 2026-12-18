@@ -1133,12 +1133,14 @@ describe('the review stage', () => {
     await expect(engine.decide('p', decision({ fix: [{ ...FIX, agent: 'b' }] }))).rejects.toThrow(/src\/a\/x belongs to a/);
     await expect(engine.decide('p', decision({ fix: [{ ...FIX, agent: 'z' }] }))).rejects.toThrow(/finished agent: a, b/);
     await expect(engine.decide('p', decision({ proceed: false, sendTo: 'a', instructions: 'x' }))).rejects.toThrow(/in fix/);
+    await expect(engine.decide('p', decision({ fix: [{ ...FIX, answer: 2 }] }))).rejects.toThrow(/no answer 2/);
+    await expect(engine.decide('p', decision({ fix: [FIX] }))).rejects.toThrow(/number of the answer/); // its own wish is not the user's
     expect((await run()).status).toBe('lead');
     asked = [];
-    await engine.decide('p', decision({ fix: [FIX] }));
+    await engine.decide('p', decision({ fix: [{ ...FIX, answer: 1 }] }));
     const later = await drive(engine, reaches('lead'));
     expect(toOwner()).toHaveLength(1);
-    expect(toOwner()[0].text).toMatch(/src\/a\/x:1[^]*expected rejects it; actual saves a wrong name\. The user asked for this/);
+    expect(toOwner()[0].text).toMatch(/src\/a\/x:1[^]*expected rejects it; actual saves a wrong name\. It follows from this answer of the user, which is final: "Fix now with a test"/);
     expect(rechecks()).toHaveLength(1);
     expect(rechecks()[0].prompt).toContain(`git diff ${before.head} ${later.head}`);
     expect(later).toMatchObject({ stage, defects: [] });
@@ -1149,15 +1151,66 @@ describe('the review stage', () => {
     expect(turns).toEqual({ a: 2, b: 1 });
   }, 120_000);
 
+  it.each([
+    ['review', { reviewers: ['security' as const] }],
+    ['integrate', {}],
+  ])('from ready, the user can ask for one more change (last stage %s)', async (_stage, over) => {
+    const { engine, id, q } = await askedUser(over);
+    await expect(engine.askChange(id, 'x')).rejects.toThrow(/does not wait for that/);
+    await engine.answer(id, q.id, 'Leave for later');
+    await drive(engine, reaches('lead'));
+    await engine.decide('p', decision({ noWork: 'later' }));
+    const ready = await drive(engine, reaches('ready'));
+    told = [];
+    await engine.askChange(id, 'reject the second quantity');
+    expect((await run()).status).toBe('lead');
+    await drive(engine, () => told.some((t) => /user answered: "reject the second quantity"/.test(t.text)));
+    await engine.decide('p', decision({ fix: [{ ...FIX, answer: 1 }] }));
+    lead = () => ({});
+    const end = await drive(engine, reaches('ready'));
+    expect(toOwner()).toHaveLength(1);
+    expect(end.head).not.toBe(ready.head);
+    expect(end.results.every((r) => r.commit === end.head)).toBe(true);
+    expect(turns).toEqual({ a: 2, b: 1 });
+  }, 120_000);
+
+  it('a ready run that lost an answer says so, once, and the user can still have it done', async () => {
+    const { engine, id, q } = await askedUser({ reviewers: ['security'] });
+    await engine.answer(id, q.id, 'Fix now');
+    await drive(engine, reaches('lead'));
+    await engine.tick().then(engine.settled);
+    const { decisions, ...rest } = await run();
+    // What the engine made of this before: ready, with only the decision to show for it.
+    const old: Run = { ...rest, status: 'ready', stage: 'ready', answered: undefined, decided: undefined, decisions: decisions.map(({ followed: _, ...d }) => d) };
+    await saveRun(old);
+    const asks = await drive(engine, reaches('user'));
+    expect(asks.questions).toMatchObject([{ options: ['Do it now', 'Leave it as it is'], text: expect.stringMatching(/nobody acted[^]*You answered: Fix now/) }]);
+    await engine.answer(id, asks.questions[0].id, 'Leave it as it is');
+    await drive(engine, reaches('ready'));
+    for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
+    expect((await run()).status).toBe('ready');
+    expect(turns.a).toBe(1);
+
+    told = [];
+    await saveRun(old);
+    const again = await drive(engine, reaches('user'));
+    await engine.answer(id, again.questions[0].id, 'Do it now');
+    await drive(engine, (r) => r.status === 'lead' && told.some((t) => /You answered: Fix now" The user answered: "Do it now"/.test(t.text)));
+    await engine.decide('p', decision({ fix: [{ ...FIX, answer: 1 }] }));
+    lead = () => ({});
+    await drive(engine, reaches('ready'));
+    expect(turns.a).toBe(2);
+  }, 120_000);
+
   it('what the user asked for is tried twice, and then only the user can leave it', async () => {
     const { engine, id, q } = await askedUser();
     reply = always();
     await engine.answer(id, q.id, 'Fix now');
     await drive(engine, reaches('lead'));
-    await engine.decide('p', decision({ fix: [FIX] }));
+    await engine.decide('p', decision({ fix: [{ ...FIX, answer: 1 }] }));
     const end = await drive(engine, reaches('exhausted'));
     expect(turns.a).toBe(3);
-    expect(end.note).toMatch(/you asked for it: src\/a\/x:1, unsafe/);
+    expect(end.note).toMatch(/an answer of yours: src\/a\/x:1, unsafe/);
     lead = () => ({});
     await engine.acceptFailure(id, 'good enough', { defectId: end.defects[0].id });
     await drive(engine, reaches('ready'));
@@ -1170,6 +1223,7 @@ describe('the review stage', () => {
     await engine.decide('p', decision({ noWork: 'it can wait' }));
     const end = await drive(engine, reaches('ready'));
     expect(end.decisions.at(-1)).toMatchObject({ by: 'lead', answer: 'Nothing.', why: 'it can wait' });
+    expect(toOwner()).toEqual([]);
     expect(turns.a).toBe(1);
     await saveRun({ ...end, status: 'lead', stage: 'integrate', reviewRounds: 2 });
     await expect(engine.decide('p', decision({ fix: [FIX] }))).rejects.toThrow(/no rounds left[^]*forUser/);

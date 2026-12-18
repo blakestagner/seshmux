@@ -126,9 +126,9 @@ export function createLeadMcpServer(
         sendTo: z.string().optional().describe('With proceed false: the key of the finished agent that gets the instructions, because it owns the files to change. One agent. Left out, they go to the foundation agent.'),
         instructions: z.string().optional().describe('For the agents of the next stage, or with proceed false for the agent that gets the work back.'),
         fix: z
-          .array(z.object({ agent: z.string(), location: z.string(), problem: z.string(), expected: z.string() }))
+          .array(z.object({ agent: z.string(), location: z.string(), problem: z.string(), expected: z.string(), answer: z.number().optional() }))
           .optional()
-          .describe('After the checks, with proceed true: changes to make now, such as what the user said must be fixed. agent = the key of the agent that owns the file, location = file:line. Each one is repaired by that agent, checked and read again, and then you are asked again.'),
+          .describe('After the checks, with proceed true: changes to make now, such as what the user said must be fixed. agent = the key of the agent that owns the file, location = file:line, answer = the number of the user\'s answer it follows from. Leave answer out for a change the user did not ask for. Each one is repaired by that agent, checked and read again, and then you are asked again.'),
         noWork: z.string().optional().describe('When the user answered your question and nothing has to change for it: why.'),
         lessons: z.string().optional().describe('At the end: what the next lead of this project should know.'),
       },

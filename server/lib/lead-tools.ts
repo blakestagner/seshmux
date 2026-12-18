@@ -49,7 +49,7 @@ const Decision = z.object({
     .default([]),
   instructions: z.string().transform(clean).pipe(z.string().max(MESSAGE_MAX)).default(''),
   sendTo: z.string().transform(clean).pipe(z.string().max(200)).optional(),
-  fix: z.array(z.object({ agent: line(200), location: line(200), problem: line(300), expected: line(300) })).max(10).optional(),
+  fix: z.array(z.object({ agent: line(200), location: line(200), problem: line(300), expected: line(300), answer: z.number().int().min(1).optional() })).max(10).optional(),
   noWork: line(1000).optional(),
   lessons: z.string().transform(clean).pipe(z.string().max(MESSAGE_MAX)).optional(),
 });

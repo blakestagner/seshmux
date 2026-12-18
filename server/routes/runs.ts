@@ -3,6 +3,7 @@
 // POST /api/runs/:id/approve-commands { hash }     the run's commandsOffered, as the user read it
 // POST /api/runs/:id/send-back-commands { reason }  the harness must change them, and they are offered again
 // POST /api/runs/:id/answer { questionId, text }  the user's answer to a question
+// POST /api/runs/:id/ask-change { text }         one more change in a run that is ready, in the user's own words
 // POST /api/runs/:id/accept { reason, checkId }   accept one failed check as it is,
 //                            { reason, defectId }  or one finding
 // POST /api/runs/:id/accept-review { agent, commit, reason }  the open findings of an agent that is
@@ -20,6 +21,7 @@ export interface RunActions {
   approveCommands(id: string, hash: string): Promise<unknown>;
   sendBackCommands(id: string, reason: string): Promise<unknown>;
   answer(id: string, questionId: string, text: string): Promise<unknown>;
+  askChange(id: string, text: string): Promise<unknown>;
   acceptFailure(id: string, reason: string, target: { checkId: string } | { defectId: string }): Promise<unknown>;
   acceptReview(id: string, agent: string, commit: string, reason: string): Promise<unknown>;
   oneMoreRound(id: string): Promise<unknown>;
@@ -54,6 +56,7 @@ export default async function runRoutes(f: FastifyInstance, { engine, onChanged 
       engine.sendBackCommands(id, text(reason, 'Say what must change in the commands')),
     answer: async (id, body) =>
       engine.answer(id, text(body.questionId, 'Which question is this for?'), text(body.text, 'Write an answer')),
+    'ask-change': async (id, body) => engine.askChange(id, text(body.text, 'Say what must change')),
     accept: async (id, { reason, checkId, defectId }) => {
       // Without one, the engine would accept everything that is open.
       const which = 'Say which failed check or finding to accept, one at a time';

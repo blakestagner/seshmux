@@ -267,6 +267,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     if (run.status === 'ready') {
       if (working) Object.assign(run, { status: 'running', stage: 'build' });
       else if (!stages.isProven(run, await stages.headOf(run))) Object.assign(run, { status: 'running', stage: 'integrate' });
+      else stages.askLost(run);
       return wants;
     }
     if (run.status === 'lead') await tellLead(run);
@@ -527,9 +528,21 @@ export function createRunEngine(deps: RunEngineDeps) {
         const answer = required(text, 'The answer');
         projectId = run.projectId;
         run.questions = run.questions.filter((q) => q !== question);
-        run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now(), ...(question.check && { commit: question.check.commit }) });
+        run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now(), followed: true, ...(question.check && { commit: question.check.commit }) });
         if (!(await chooseFiles(run, question, answer, await store.listTasks()))) await stages.useAnswer(run, question, answer, blockedAnswer);
         if (run.status === 'user' && !run.questions.length) run.status = 'running';
+      });
+      await copyDecisions(projectId);
+    },
+
+    /** A ready run goes back to the lead, which makes this a fix for the agent that owns the files. */
+    async askChange(id: string, text: string): Promise<void> {
+      let projectId = '';
+      await change(id, ['ready'], (run) => {
+        projectId = run.projectId;
+        const [question, answer] = ['What else should change, now that the run is ready?', required(text, 'The change')];
+        run.decisions.push({ from: 'ready', question, answer, why: '', by: 'user', at: Date.now(), followed: true });
+        stages.wish(run, question, answer);
       });
       await copyDecisions(projectId);
     },
