@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import {
   addEntry,
   removeByPtyId,
+  recordExit,
   readEntries,
   updateEntry,
   ledgerPath,
@@ -79,6 +80,25 @@ describe('add / read / remove', () => {
     await addEntry(entry({ ptyId: 'pty-1' }));
     // No removal call — the entry must still be there on a fresh read.
     expect((await readEntries()).map((e) => e.ptyId)).toEqual(['pty-1']);
+  });
+});
+
+describe('recordExit', () => {
+  it('forgets a session that was quit, keeps one that crashed', async () => {
+    await addEntry(entry({ ptyId: 'quit', sessionId: 's1' }));
+    await addEntry(entry({ ptyId: 'crashed', sessionId: 's2' }));
+    await recordExit('quit', 0);
+    await recordExit('crashed', 1);
+    const left = await readEntries();
+    expect(left.map((e) => e.ptyId)).toEqual(['crashed']);
+    expect(left[0].endedAt).toBeTypeOf('number');
+  });
+
+  it('resuming a crashed session replaces its entry', async () => {
+    await addEntry(entry({ ptyId: 'old', sessionId: 's1' }));
+    await recordExit('old', 1);
+    await addEntry(entry({ ptyId: 'new', sessionId: 's1' }));
+    expect((await readEntries()).map((e) => e.ptyId)).toEqual(['new']);
   });
 });
 

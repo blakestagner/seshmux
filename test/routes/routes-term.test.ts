@@ -208,6 +208,21 @@ describe('GET /api/sessions/live — scratch annotation', () => {
   });
 });
 
+describe('DELETE /api/term/:ptyId — closing a tab', () => {
+  it.each(['killed', 'already gone'])('forgets the session so it is not restored later (%s)', async (how) => {
+    const ledger = await import('../../server/lib/live-ledger');
+    await ledger.addEntry({ ptyId: 'pty-1', tmuxName: null, provider: 'claude', cwd: '/repo/a', startedAt: 1, sessionId: 's1' });
+    await ledger.recordExit('pty-1', 1); // a killed PTY exits non-zero
+    const kill = async () => {
+      if (how === 'already gone') throw new Error('unknown ptyId: pty-1');
+    };
+    const f = makeApp({ dialFn: (async () => ({ kill, close: () => {} })) as never });
+    const res = await f.inject({ method: 'DELETE', url: '/api/term/pty-1' });
+    expect(res.statusCode).toBe(200);
+    expect(await ledger.readEntries()).toEqual([]);
+  });
+});
+
 // A daemon that predates the additive `history` RPC is EXPECTED (the daemon outlives server
 // updates by design) and the UI degrades to the ring buffer — so it must NOT be an error
 // status: the browser logs any 4xx/5xx as a red console error on a perfectly healthy app.

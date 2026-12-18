@@ -441,40 +441,34 @@ describe('events-hub — hook status precedence (Spec 2)', () => {
     }
   }, 10000);
 
-  // Stage 3: a PTY exit is the ONLY trigger that drops its live-ledger entry.
-  it('removes the ledger entry when a PTY exits', async () => {
+  it('on PTY exit, forgets a clean quit and keeps a crash for the next start', async () => {
     const { createEventsHub } = await import('../../server/events-hub');
     const { addEntry, readEntries, _resetLedgerForTest } = await import('../../server/lib/live-ledger');
     _resetLedgerForTest(); // rebuild the store against this suite's SESHMUX_CONFIG_DIR
     const hub = await createEventsHub();
     try {
       const { dial } = await import('../../server/daemon-client');
-      const spawnConn = await dial();
-      const { ptyId } = await spawnConn.spawn({ cwd: os.tmpdir(), args: catArgs(), cols: 80, rows: 24 });
-      spawnConn.close();
+      const conn = await dial();
+      // Exits when told to, so the hub is attached first.
+      const start = async (code: number) => {
+        const script = `process.stdin.once('data', () => process.exit(${code}))`;
+        const { ptyId } = await conn.spawn({ cwd: os.tmpdir(), args: [process.execPath, '-e', script], cols: 80, rows: 24 });
+        await addEntry({ ptyId, tmuxName: null, provider: 'claude', cwd: os.tmpdir(), startedAt: Date.now() });
+        await trackAndAwaitAttach(hub, ptyId, 'working');
+        return ptyId;
+      };
+      const quit = await start(0);
+      const crashed = await start(3);
+      await conn.write(quit, '\r');
+      await conn.write(crashed, '\r');
+      conn.close();
 
-      await addEntry({ ptyId, tmuxName: null, provider: 'claude', cwd: os.tmpdir(), startedAt: Date.now() });
-      expect((await readEntries()).some((e) => e.ptyId === ptyId)).toBe(true);
-
-      // Attach first so the monitor connection is subscribed to the exit broadcast.
-      await trackAndAwaitAttach(hub, ptyId, 'working');
-
-      const killConn = await dial();
-      await killConn.kill(ptyId);
-      killConn.close();
-
-      // The exit-driven removeByPtyId is async; poll until the entry is gone.
-      // 15s window: ConPTY teardown + exit broadcast on loaded win32 CI blew a 5s one.
-      let gone = false;
-      const start = Date.now();
-      while (Date.now() - start < 15000) {
-        if (!(await readEntries()).some((e) => e.ptyId === ptyId)) {
-          gone = true;
-          break;
-        }
+      let entries = await readEntries();
+      const settled = () => !entries.some((e) => e.ptyId === quit) && !!entries.find((e) => e.ptyId === crashed)?.endedAt;
+      for (const t0 = Date.now(); !settled() && Date.now() - t0 < 15000; entries = await readEntries()) {
         await new Promise((r) => setTimeout(r, 25));
       }
-      expect(gone).toBe(true);
+      expect(settled()).toBe(true);
     } finally {
       await hub.close();
       _resetLedgerForTest();

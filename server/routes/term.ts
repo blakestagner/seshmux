@@ -18,7 +18,7 @@ import { getProviders, type ProviderId } from '../lib/providers/types';
 import { derivedWorkspaceParent, worktreeParent } from '../lib/store/scan';
 import { WrongAgentError } from '../lib/run-folder';
 import { startSession } from '../session-start';
-import { readEntries, type LedgerEntry } from '../lib/live-ledger';
+import { readEntries, removeByPtyId, type LedgerEntry } from '../lib/live-ledger';
 import { readScratchMap } from '../lib/scratch-store';
 import type { StatusExplain } from '../events-hub';
 
@@ -251,10 +251,14 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
     try {
       conn = await (deps.dialFn ?? dial)();
       await conn.kill(req.params.ptyId);
+      await removeByPtyId(req.params.ptyId);
       return { ok: true };
     } catch (e) {
       const msg = (e as Error).message;
-      if (msg.includes('unknown ptyId')) return { ok: true, alreadyGone: true };
+      if (msg.includes('unknown ptyId')) {
+        await removeByPtyId(req.params.ptyId);
+        return { ok: true, alreadyGone: true };
+      }
       return reply.code(500).send({ error: msg });
     } finally {
       conn?.close();

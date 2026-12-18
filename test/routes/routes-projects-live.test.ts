@@ -144,6 +144,11 @@ describe('GET /api/projects — live sessions with no transcript yet', () => {
     expect(out[0].missing).toBe(true);
   });
 
+  it('does not call a project live because of a crashed session', async () => {
+    ledger = [entry(REAL_DIR, { endedAt: 2 })];
+    expect(await list()).toEqual([]);
+  });
+
   it('names the project after its folder', async () => {
     ledger = [entry(REAL_DIR)];
     expect((await list())[0].name).toBe('seshmux');
