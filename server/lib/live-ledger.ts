@@ -16,6 +16,9 @@ export interface LedgerEntry {
   label?: string; // display only (basename(cwd)); never identity
   startedAt: number;
   sessionId?: string; // absent at spawn for new/plan/continue; filled by §1a binding
+  // How it was launched, so a restore launches it the same way.
+  model?: string;
+  noSubagents?: boolean;
 }
 
 interface Ledger {

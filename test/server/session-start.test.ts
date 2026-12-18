@@ -314,6 +314,34 @@ describe('startSession ledger add', () => {
     expect(spawnCalls[1].args.some((a) => a.startsWith('--id='))).toBe(false);
   });
 
+  it('a model and the subagent limit reach the command and the ledger, fresh and resumed', async () => {
+    const provider = makeProvider(true);
+    Object.assign(provider.commands, {
+      withModel: ([bin, ...rest]: string[], m: string) => [bin, `model=${m}`, ...rest],
+      withoutSubagents: ([bin, ...rest]: string[]) => [bin, 'alone', ...rest],
+    });
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([provider]);
+    const { startSession } = await import('../../server/session-start');
+    const { readEntries } = await import('../../server/lib/live-ledger');
+    const at = { projectPath: '/tmp/repo', provider: 'claude' as const };
+
+    await startSession({ ...at, model: 'haiku', noSubagents: true });
+    await startSession({ ...at, resumeId: 's', model: 'haiku', noSubagents: true });
+    await startSession({ ...at, resumeId: 's' });
+
+    expect(spawnCalls.map((c) => c.args.slice(1))).toEqual([
+      ['alone', 'model=haiku'],
+      ['alone', 'model=haiku', '--resume=s'],
+      ['--resume=s'],
+    ]);
+    const [fresh, resumed, plain] = await readEntries();
+    expect(fresh).toMatchObject({ model: 'haiku', noSubagents: true });
+    expect(resumed).toMatchObject({ model: 'haiku', noSubagents: true });
+    expect(plain).not.toHaveProperty('model');
+    expect(plain).not.toHaveProperty('noSubagents');
+  });
+
   it('a resume start is born bound (sessionId = resumeId)', async () => {
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(false)]);

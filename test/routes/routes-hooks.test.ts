@@ -32,7 +32,10 @@ function fakeProvider(id: 'claude' | 'codex', statusHooks?: StatusHookSupport): 
     activity: async () => [],
     search: async () => [],
     usage: async () => ({ sessions: 0, totalTokens: 0, cacheReads: 0, estCostUsd: 0, byProject: [], byProvider: [] }),
+    models: async () => [],
     commands: {
+      withModel: (argv) => argv,
+      withoutSubagents: (argv) => argv,
       fresh: () => [id],
       continue: () => [id],
       resume: () => [id],

@@ -227,7 +227,13 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
   let restored = 0;
   for (const entry of toRestore) {
     try {
-      await startSessionFn({ projectPath: entry.cwd, provider: entry.provider, resumeId: entry.sessionId });
+      await startSessionFn({
+        projectPath: entry.cwd,
+        provider: entry.provider,
+        resumeId: entry.sessionId,
+        model: entry.model,
+        noSubagents: entry.noSubagents,
+      });
       await removeByPtyId(entry.ptyId); // the spawn's addEntry stands under the new ptyId
       restored++;
     } catch (e) {

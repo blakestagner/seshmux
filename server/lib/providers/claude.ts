@@ -47,6 +47,7 @@ import type {
   Ctx,
   DetectResult,
   ListSessionOpts,
+  ModelOption,
   Msg,
   Project,
   ProviderCommands,
@@ -202,6 +203,16 @@ export class ClaudeProvider implements AgentProvider {
     return aggregateUsage(days, this.root, this.id);
   }
 
+  // The CLI's own aliases: each one is the latest model of its family.
+  async models(): Promise<ModelOption[]> {
+    return [
+      { id: 'haiku', label: 'Haiku' },
+      { id: 'sonnet', label: 'Sonnet' },
+      { id: 'opus', label: 'Opus' },
+      { id: 'fable', label: 'Fable' },
+    ];
+  }
+
   commands: ProviderCommands = {
     fresh: () => [CLAUDE_BIN],
     // A bare positional prompt starts the interactive TUI with that prompt already
@@ -216,6 +227,9 @@ export class ClaudeProvider implements AgentProvider {
       `--allowedTools=mcp__${name}`,
       ...rest,
     ],
+    withModel: ([bin, ...rest], model) => [bin, `--model=${model}`, ...rest],
+    // Glued with `=`: the flag takes a list, so a separate value would swallow what follows.
+    withoutSubagents: ([bin, ...rest]) => [bin, '--disallowedTools=Agent,Task,Workflow', ...rest],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.

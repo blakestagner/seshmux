@@ -169,6 +169,13 @@ describe('reconcile', () => {
     providersFn: makeProviders({ 'sess-1': NOW }),
   });
 
+  it('restores a session on its own model and subagent limit', async () => {
+    await ledger.addEntry(entry({ ptyId: 'old', cwd: existingCwd, model: 'haiku', noSubagents: true }));
+    const startSessionFn = makeStartSession();
+    await reconcile({ ...baseDeps(), dialFn: makeDial([]), startSessionFn: startSessionFn as any });
+    expect(startSessionFn.mock.calls[0][0]).toMatchObject({ resumeId: 'sess-1', model: 'haiku', noSubagents: true });
+  });
+
   it('happy path: one lost holder entry with a fresh, resumable session is re-spawned once; old entry removed', async () => {
     await ledger.addEntry(entry({ ptyId: 'old', cwd: existingCwd, sessionId: 'sess-1' }));
     const startSessionFn = makeStartSession();

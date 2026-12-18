@@ -57,12 +57,22 @@ async function defaultBase(dir: string, branch?: string): Promise<string> {
 const defaultChanged = async (dir: string, base: string, commit: string) =>
   (await git(dir, ['diff', '--name-only', '--no-renames', '-z', base, commit])).split('\0').filter(Boolean);
 
-/** Prefers a different agent than the one that did the work; falls back to the same one. */
-async function defaultAsk(task: Task, prompt: string): Promise<{ provider: ProviderId; text: string }> {
+/**
+ * Prefers a different agent than the one that did the work; falls back to the same one.
+ * With a chosen model there is no fallback: it runs on exactly that, without subagents.
+ */
+export async function defaultAsk(
+  task: Task,
+  prompt: string,
+  chosen?: { provider: ProviderId; model: string },
+): Promise<{ provider: ProviderId; text: string }> {
   const providers = await getProviders();
   const ordered = [...providers].sort((a, b) => Number(a.id === task.provider) - Number(b.id === task.provider));
   for (const provider of ordered) {
-    const [bin, ...args] = provider.commands.headlessPlan(task.dir!, prompt);
+    if (chosen && provider.id !== chosen.provider) continue;
+    let argv = provider.commands.headlessPlan(task.dir!, prompt);
+    if (chosen) argv = provider.commands.withoutSubagents(provider.commands.withModel(argv, chosen.model));
+    const [bin, ...args] = argv;
     const resolved = await whichBin(bin);
     // A Windows .cmd shim can't take this text safely (see win-args.ts).
     if (!resolved || (process.platform === 'win32' && !/\.exe$/i.test(resolved))) continue;

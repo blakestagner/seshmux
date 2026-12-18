@@ -36,6 +36,10 @@ export interface StartSessionInput {
   linkSrc?: { sessionId: string; kind: 'handoff' | 'review' };
   // Start this session as a project's lead agent (leads.ts). Resuming one needs no flag.
   leadToken?: string;
+  // Unset = the CLI's default, also on resume: pass them again to keep them. Run checkModel
+  // (providers/types.ts) on a model that came from a user or an agent first.
+  model?: string;
+  noSubagents?: boolean;
 }
 
 export interface TabMeta {
@@ -126,7 +130,7 @@ function argvFor(
  * (routes/term.ts validateStart) — bridge callers pass server-derived paths.
  */
 export async function startSession(input: StartSessionInput): Promise<StartSessionResult> {
-  const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc } = input;
+  const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc, model, noSubagents } = input;
   const leadToken = input.leadToken ?? (resumeId && (await listLeads()).find((l) => l.sessionId === resumeId)?.token);
 
   const providers = await getProviders();
@@ -155,6 +159,8 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
   if (leadToken && provider.commands.withMcpConfig) {
     args = provider.commands.withMcpConfig(args, await writeLeadConfig(leadToken, providerId), LEAD_SERVER);
   }
+  if (model) args = provider.commands.withModel(args, model);
+  if (noSubagents) args = provider.commands.withoutSubagents(args);
   if (resolved) args[0] = resolved;
 
   // Auto tmux tier when tmux is present (tier-2 persistence).
@@ -189,6 +195,8 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
       label: path.basename(projectPath),
       startedAt: Date.now(),
       ...(sessionId ? { sessionId } : {}),
+      ...(model ? { model } : {}),
+      ...(noSubagents ? { noSubagents } : {}),
     }).catch((e) => console.error('[seshmux] ledger add failed:', e));
 
     if (firstPrompt && !seedViaArgv && typeFirstPrompt) {
