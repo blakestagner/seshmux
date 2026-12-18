@@ -412,7 +412,10 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     else if (newLead) setNewLeadFor(project);
     else if (kind === 'lead') void act(project, async () => showLead(project, await reopenLead(projectId)));
     else if (runId && !taskId) setAsk({ runId, questionId, kind: questionId ? 'question' : (kind as RunAsk['kind']) });
-    else if (kind === 'waiting' && taskId) void act({ id: taskId }, () => sendTaskGoal(taskId));
+    else if (kind === 'start') {
+      const task = tasks?.find((t) => t.id === taskId);
+      if (task) void act(task, () => start(task));
+    } else if (kind === 'waiting' && taskId) void act({ id: taskId }, () => sendTaskGoal(taskId));
     else boardRef.current?.querySelector<HTMLElement>(`[data-flip-id="${CSS.escape(taskId ?? id)}"]`)?.focus();
   }
 

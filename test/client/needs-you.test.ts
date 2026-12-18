@@ -152,4 +152,16 @@ describe('needsYou for runs', () => {
     const list = needsYou(boardItems([agent('x', 'waiting')], [t], []), [], [run({ taskIds: { a: 't' } })]);
     expect(list).toMatchObject([{ kind: 'waiting', text: '"Admin" is waiting in its terminal', ptyId: 'x' }]);
   });
+
+  it('offers to start what the lead suggests, after everything else', () => {
+    const suggested = task('s', { fromLead: true, state: 'todo' });
+    const texts = (t: Task, runs: Run[] = []) => needsYou(boardItems([], [t], []), [], runs).map((n) => [n.kind, n.taskId]);
+    expect(texts(suggested)).toEqual([['start', 's']]);
+    expect(texts({ ...suggested, queued: true })).toEqual([]); // the user started it, it waits for others
+    expect(texts({ ...suggested, fromLead: undefined })).toEqual([]); // the user's own
+    expect(texts({ ...suggested, state: 'started', promptSent: true })).toEqual([]);
+    expect(texts(suggested, [run({ taskIds: { a: 's' } })])).toEqual([]); // the run starts it
+    const all = needsYou(boardItems([], [suggested, task('r', { reviewNote: 'failed' })], []), [], []);
+    expect(all.map((n) => n.kind)).toEqual(['blocked', 'start']);
+  });
 });

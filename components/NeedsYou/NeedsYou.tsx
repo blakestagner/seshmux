@@ -24,6 +24,7 @@ const ACTION: Partial<Record<Need['kind'], string>> = {
   lead: 'Reopen it',
   ready: 'Read',
   waiting: 'Send goal',
+  start: 'Start',
 };
 
 function actionFor(need: Need): string {

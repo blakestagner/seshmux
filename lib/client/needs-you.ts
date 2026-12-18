@@ -4,10 +4,10 @@ import type { ClosedLead, Lead, Plan } from './api';
 import { blockReasons, checkName, isManaged, stuckReviews, taskName, type Run } from './runs';
 import type { BoardItem } from './task-board';
 
-export type NeedKind = 'plan' | 'commands' | 'question' | 'waiting' | 'blocked' | 'exhausted' | 'lead' | 'unverified' | 'ready';
+export type NeedKind = 'plan' | 'commands' | 'question' | 'waiting' | 'blocked' | 'exhausted' | 'lead' | 'unverified' | 'ready' | 'start';
 
 /** `ptyId` set = its terminal is the place to act. A 'waiting' need with only a `taskId` is a
- *  goal that still has to be sent. */
+ *  goal that still has to be sent, and a 'start' is a task the lead suggests. */
 export interface Need {
   id: string;
   projectId: string;
@@ -34,6 +34,12 @@ function needOf({ id, projectId = '', task, agent, column }: BoardItem): Need | 
     return { id, projectId, kind: 'blocked', text: `${name}: ${task.reviewNote}`, taskId: task.id };
   }
   return null;
+}
+
+/** A task the lead suggests waits for the user, unless its run starts it. */
+function suggestionOf({ id, projectId = '', task }: BoardItem, runs: Run[]): Need | null {
+  if (!task?.fromLead || task.state !== 'todo' || task.queued || isManaged(runs, task)) return null;
+  return { id, projectId, kind: 'start', text: `The lead agent suggests: "${taskName(task)}"`, taskId: task.id };
 }
 
 function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedLead[]): Need[] {
@@ -93,7 +99,8 @@ export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], le
     .filter((n) => n !== null)
     // What went wrong with a task is its run's to say. A terminal that waits is not: only the user can answer there.
     .filter((n) => n.kind !== 'blocked' || !n.taskId || !isManaged(runs, { id: n.taskId }));
-  return [...unapproved, ...ofRuns, ...ofItems];
+  const suggested = items.map((i) => suggestionOf(i, runs)).filter((n) => n !== null); // last: nothing is stuck without them
+  return [...unapproved, ...ofRuns, ...ofItems, ...suggested];
 }
 
 /** What a closed lead's card offers. */
