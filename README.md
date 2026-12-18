@@ -110,18 +110,46 @@ Start, continue, or resume sessions in embedded xterm.js terminals.
 
 A third view (next to Tabs and Grid) that answers *"what are all my agents doing?"* at a glance.
 
-- **One board per project** — five columns: **to do · idle · working · waiting · review**. Cards show title, provider, branch, age, and duration, and slide to the next column when their status changes. Click an agent's card to jump to its tab.
-- **Saved tasks** — write down a goal, the checks that mean it's done, and which agent should do it. **Start** gives the agent its own [worktree and branch](#workspaces--parallel-agents-via-git-worktrees) and the goal. When the agent goes quiet the task moves to **Review**, never to done: you tick the checks and mark it done. Merge from the workspace chip as usual. If the agent can't take the goal at launch (Codex), open its session, answer any folder-trust question, then press **Send goal**.
-- **File ownership** — a task can list the only files or folders its agent may change. A change anywhere else shows up as a problem in review.
-- **Lead agent** — pick a project and press **Start lead agent**. It splits up the work and suggests other agents, which appear in **To do**; nothing runs until you press **Start**. It can see its agents' progress, message the idle ones and have their finished work reviewed. It can have up to 10 unfinished suggestions, and two that run at the same time may not own the same files. Its tools exist only in that session; your global agent config isn't touched.
-- **Plan** — give a project a contract: goal, decisions, what must not change, what done means. You write it, or the lead agent proposes it and you approve it. Every agent and reviewer is given it. Until you approve, the lead's agents can't start, and any later change needs your approval again. It is saved in `.seshmux/contract.md`.
-- **Shared branch** — a plan can name a branch where work is combined. New agents start from it, and work that passes review with every check confirmed is merged into it. Conflicts go back to the agent. Your own branch never changes until you press **Finish branch**.
-- **Tasks that wait** — a task can start after others. Press **Start when ready** and it starts by itself once they are done.
-- **Review** — another agent checks the committed work read-only, using the other provider when it is installed. Problems go back to the agent that did the work, for up to 3 reviews. The result belongs to one commit, so later changes mark it out of date, and it is shown again when you merge. Only you merge into your own branch.
+- **One board per project**, with five columns: **to do · idle · working · waiting · review**. Every agent seshmux is running has a card, also when its tab is closed. Click a card to open its terminal. Choose one project at the top to see only that one.
+- **Needs you** lists everything that waits for you in any project: plans and commands to approve, questions, agents waiting in their terminal, and runs that are stuck or finished. Each has one button that takes you to the right place.
+- **Small job.** Press **New task**, write the goal, pick an agent and a model, and press **Start now**. The agent gets its own [worktree and branch](#workspaces--parallel-agents-via-git-worktrees). When it goes quiet the task moves to **Review**, never to done: you decide that. Under **More options** you can add checks, limit which files it may change, or let it wait for other tasks.
+- **Send goal.** An agent that can't take its goal at launch (Codex) shows this button. First open its terminal and answer any question, such as trusting the folder.
+- **Review.** Another agent reads the committed work without changing it, using the other provider when it is installed. Problems go back to the agent that did the work, for up to 3 reviews. A result belongs to one commit, so later changes mark it out of date.
 - **Agent characters** — every agent gets its own coloured pixel character. It blinks at rest, walks while working and hops when it needs you. A working agent that has written nothing for 3 minutes is marked **quiet**.
 - **Live thoughts** — each card shows the agent's latest thought and current tool call; click it for recent history. Agents usually don't save readable reasoning, so most of the time this is the agent's latest message instead.
 - **Four-state counter in the top nav** — the same rollup as a compact segmented counter, visible from every view; zero segments hide themselves. Counter and board read agent status from one selector; the board files finished agents under Review.
 - Status truth comes from the same classifier as the rail dots — including the guarantee that *viewing* a finished agent never flips it back to "working" (repaints don't count as activity; only real output does).
+
+#### Larger work: a lead agent and a run
+
+For work that splits into parts, a lead agent writes a plan, you approve it, and seshmux carries it out in stages. This is called a run. A project has one run at a time.
+
+1. **Plan.** Talk the work through in an ordinary Claude chat, then press **Plan with agents** in its status bar. The chat becomes the project's lead agent and keeps its conversation. Its terminal closes and opens again, and shells opened beside it close. You can also press **Start lead agent** on the board to begin from nothing.
+2. **Approve.** The plan shows the contract (goal, decisions, what must not change), the shared branch, each agent with its files, the models, the checks, and why it needs this many agents. You can change all of it. Nothing starts before you approve, and any later change needs your approval again.
+3. **Follow it.** A strip on the board shows the stages:
+
+| Stage | What happens |
+| --- | --- |
+| Harness (optional) | One agent writes the check scripts and no product code. You approve the commands, then seshmux runs them on the starting code to see that they do what the agent said |
+| Foundation (optional) | One agent builds what the others depend on. After that its files are frozen for them |
+| Build | Builders work side by side on separate files. Each one's work is reviewed, then merged into the shared branch |
+| Integrate | seshmux runs every check on the combined work. Failures go back to the agent whose files cause them, and then every check runs again |
+| Review (optional) | Reviewers look at the whole branch for security, correctness or performance problems |
+| Ready | You read the results, then press **Finish branch** to bring the work into your own branch |
+
+After each stage the lead decides whether to go on, and answers agents that are stuck. It can't accept a failed check, or a finding about security or data loss. Those come to you.
+
+**Why you approve the check commands.** seshmux runs them itself, outside any agent and its permission prompts. If a command or one of the harness agent's files changes, you are asked again. A check such as `npm test` also runs code the agents wrote, and approval does not cover that code. Without a harness agent, approving the plan approves its commands.
+
+- **Models.** The plan sets one model for each role, and every agent and reviewer is launched on it. You pick the lead's own model when you start it. Run agents and the lead can't start subagents, which could use another model. If you type `/model` in a terminal, that agent does change.
+- **Limits.** 8 agents working at once across all projects (change it in **Settings**), 2 repair rounds for failed checks (change it in the plan), and 15 minutes for each check command. Tasks you start yourself count towards the 8 but never wait.
+- **Pause and Stop.** After either, nothing new starts or merges. Agents that are working keep going, and no files are deleted.
+- **Your own tasks stay separate.** A task you start during a run begins from your default branch and is never merged into the run's branch.
+- **Your own branch** changes only when you press **Finish branch**.
+
+You can also save a plan without agents: a contract every agent is given, and a shared branch that reviewed work is merged into. The lead can suggest single agents too. Each waits in **To do** until you press **Start**.
+
+Only Claude can be the lead for now. Codex can build and review. Runs have not been tested with live Codex agents or on Windows.
 
 ### Subagent viewer
 
@@ -310,6 +338,7 @@ By default seshmux binds `127.0.0.1`, so it's only reachable on the machine runn
 Other postures:
 
 - All git and `osascript` invocations use `execFile` with argument arrays — no shell, no string interpolation of user/agent-derived values.
+- The one exception is a run's [check commands](#larger-work-a-lead-agent-and-a-run), which are shell commands. They run only after you approve them.
 - Cross-agent MCP calls can require in-UI approval before executing.
 - Everything stays on your machine. The only outbound call is an optional 6-hour version check against the npm registry (offline-safe — never blocks or fails the app).
 
@@ -336,7 +365,7 @@ All endpoints require the per-process token. The interesting ones:
 | `PORT` | `4700` | server port |
 | `SESHMUX_CONFIG_DIR` | `~/.config/seshmux` | holds daemon/bridge sockets, workspace records, manifest overrides, status files. **Keep it short** — macOS caps unix-socket paths at ~104 chars |
 
-In-app **Settings** cover theme (light/dark), macOS notifications, notify-on-done, and the status-hook integration.
+In-app **Settings** cover theme (light/dark), macOS notifications, notify-on-done, the status-hook integration, and how many agents may work at once.
 
 ## Development
 

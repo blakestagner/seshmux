@@ -15,52 +15,86 @@ Read this first. It replaces the pre-build handoff (which opened with "nothing h
 | Tests | `npm test` = lint:styles gate, then vitest |
 | CI | `.github/workflows/ci.yml` — ubuntu + macOS + Windows × node 20/22. Installs tmux, because the daemon's tmux-tier tests **silently SKIP** without it (a CI that gates on nothing looks green). |
 
-## Current work: the Agents view (updated 2026-12-16)
+## Current work: agent runs (updated 2026-12-18)
 
-Goal: a board per project, and a lead agent that can start other agents and see them all working.
+Goal: a board for every agent, a lead agent that plans, and seshmux carrying out an approved plan in stages. Everything below is on `feat/lead-agent`. The design is `docs/superpowers/specs/2026-12-18-agent-runs-design.md`, and the build plan is in `docs/superpowers/plans/` under the same date.
 
 | Step | State |
 | --- | --- |
-| 1. Board per project, with each agent's latest thoughts on its card | merged, #75 |
-| 2. Each tab matched to its own session | merged, #76 |
-| 3. Saved tasks | merged, #77 |
-| 4. Lead agent | built on `feat/lead-agent` |
-| 5. Review loop | built on `feat/lead-agent` |
-| 6. Plans, shared branch, tasks that wait | built on `feat/lead-agent` |
+| Board per project, sessions matched to tabs, saved tasks | merged, #75 to #77 |
+| Lead agent, review loop, plans, shared branch, tasks that wait | on the branch |
+| Runs: structured plan, stages, checks, models per role, Needs you, Plan with agents | on the branch |
+| A live run with real agents | not done |
+| Codex as lead | the next PR |
 
-**Lead agent.** A normal Claude session started with its own MCP config file (`server/lib/leads.ts`), so nothing goes into the user's global config. Its tools are `propose_plan`, `start_agent`, `list_agents`, `message_agent` and `review_agent` (`server/lib/bridge/lead-mcp.ts`, `server/lib/lead-tools.ts`). `start_agent` only saves a To do card; the user pressing Start is the approval. `message_agent` reaches only agents the lead suggested, and only while idle, because typing at a question would answer it. One lead per project, at most 10 unfinished suggestions.
-
-**File ownership.** `Task.owns` lists the only paths an agent may change. The lead can't suggest two unfinished agents with overlapping paths, unless one waits for the other. Review compares the branch's changed files with the list using git, so it doesn't depend on the reviewer noticing. It is checked at review, not enforced while the agent works.
-
-**Review loop** (`server/lib/review.ts`). A verdict is tied to a commit and goes stale when the code changes. Defects go back to the worker, at most 3 reviews, and the loop stops early if the worker answers without a new commit. Evidence is shown at merge. Loops live in memory, so a server restart ends them.
-
-**Plans** (`server/lib/plans.ts`). The contract is `<repo>/.seshmux/contract.md`. Approval is a hash of its text in `plans.json`, so any edit, including one made straight in the file, needs approval again. The lead's agents can't start while the plan is unapproved.
-
-**Shared branch.** It has its own worktree, so merges never touch the user's checkout. `Task.base` records it, and reviews compare against it. A review merges by itself only when every check is "met"; with an unverified check the user presses Merge. The exact reviewed commit is merged. A conflict is undone and sent back to the agent. The user finishes the branch through the normal workspace finish, and the plan notices because the worktree is gone.
-
-**Tasks that wait** (`Task.after`, `server/lib/task-start.ts`). Start marks the task `queued`. It starts when everything it waits for is done: after a merge, an edit, a plan approval or a server start. A deleted dependency still blocks, because its work never arrived.
-
-Rules: an idle agent means Review, never Done. A task is done when the user says so, or when its reviewed work is merged into the shared branch. Only the user merges into their own branch.
+Rules: an idle agent means Review, never Done. Only the user merges into their own branch. Nothing is typed into an agent that is not idle, because it would answer a question. A gate that can't get an answer stays closed.
 
 ### How it fits together
 
-- `lib/client/task-board.ts` `boardItems` pairs a task with its agent and picks the column: To do, Idle, Working, Waiting, Review, Done.
-- The **server** owns the tab/session match and announces it with `session-bound`. New Claude sessions launch with an id seshmux chose. Codex and `claude --continue` can't take one, so they are matched by exact folder when their transcript first appears.
-- A goal goes in the launch command when the provider has `freshPrompt` and, on Windows, the CLI is a real `.exe` and the prompt is under 16,000 characters. Otherwise nothing is typed, since that could answer a folder-trust question, and the card shows **Send goal**.
+| File (`server/lib/` unless noted) | Owns |
+| --- | --- |
+| `run-engine.ts` | The only writer of run state: ticks, jobs, agents, and what the user and the lead may do |
+| `run-stages.ts` | The gates: when a stage is finished, repairs, and which decisions the lead may take |
+| `runs.ts` | The `Run` type and `runs.json`, one run per project |
+| `run-spec.ts` | The structured part of a plan: reading and validating it |
+| `run-checks.ts` | Running approved commands, and the hash their approval is tied to |
+| `run-report.ts` | Reading `.seshmux/report.json`, which each run agent writes |
+| `run-prompts.ts` | Every prompt of a run, and reading the reviewers' replies |
+| `agent-slots.ts` | The limit across projects, and who is next |
+| `plans.ts` | The contract file, approval, the shared branch, and merging into it |
+| `tasks.ts`, `task-start.ts` | Saved tasks, and starting an agent for one |
+| `review.ts` | Reviewing one task. The loop for tasks outside a run, and the single review a run uses |
+| `leads.ts`, `lead-tools.ts`, `bridge/lead-mcp.ts` | The lead's record, its tools, and their descriptions |
+| `lead-promote.ts` | Plan with agents: ends a chat's terminal and resumes the session as the lead |
+| `server/routes/{tasks,runs}.ts` | Tasks, plans and leads; the user's actions on a run |
+| `lib/client/{task-board,needs-you,runs,promote}.ts` | Pure board logic: columns, Needs you, the stage strip, the button |
+
+**A run.** `harness -> foundation -> build -> integrate -> review -> ready`. Stages the plan does not use are skipped. A tick runs each time something changes and moves each run at most one step, then saves it. Slow work (starting an agent, a review, the checks) is a job outside the tick. Its result is dropped if the run was paused or its plan changed meanwhile. Jobs live in memory: after a restart the saved state asks for the same job again, so each must be safe to repeat.
+
+Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`, `paused`, `blocked`, `exhausted`, `ready` or `stopped`. After harness, foundation, build, integrate and review it waits for the lead's `decide_stage`.
+
+**An agent in a run** goes `todo -> working -> review -> merging -> merged`, or `blocked`. Its report decides, never the fact that it went quiet, and a report for another commit does not count. One missing report gets one reminder. A blocked agent gets one answer from the lead, then the user is asked. After 3 reviews with problems it is stuck and needs the user.
+
+**Checks.** A result counts only for the commit the shared branch is on now, so every merge makes all checks run again. Approval covers the commands, the setup command and the harness's files, both committed and on disk. Anything it can't cover is refused: links, ignored files, files git is told to hide. A check without a command is judged by a reviewer, and the user is asked when the reviewer can't confirm it.
+
+**Plans.** The contract is `<repo>/.seshmux/contract.md`. Approval is a hash in `plans.json`: of the contract alone when the plan has no agents, else of contract, branch and spec. A caller that leaves out the spec of a plan that has one is refused, so agents are never dropped or approved unseen. An agent that has started keeps its role, files and model. The shared branch has its own worktree, so merges never touch the user's checkout.
+
+**Models.** `withModel` and `withoutSubagents` in `server/lib/providers/` add the options to any launch. The live ledger and the lead record keep them, so restores and resumes launch the same way. `startSession` does not check that a model exists: its callers run `checkModel` first.
+
+**Plan with agents.** The order in `lead-promote.ts` matters: every refusal first, save the lead, end the terminal, wait until it is known to be gone, resume. A resume that fails reopens the chat as it was. If nobody can tell whether the old terminal is gone, nothing is resumed and the user gets the session id.
+
+**Single tasks during a run** are marked `standalone` at start: default branch, no contract, also after the run ends. A task from before the run can't be merged into the branch the run uses.
+
+**Sessions and tabs.** The server owns the match and announces it with `session-bound`. New Claude sessions launch with an id seshmux chose. Codex and `claude --continue` can't take one, so they are matched by exact folder when their transcript first appears. A goal goes in the launch command when the provider has `freshPrompt` and, on Windows, the CLI is a real `.exe` and the prompt is under 16,000 characters. Otherwise the card shows **Send goal**.
 
 ### Known limits
 
+Runs:
+
+- No run has been done with live agents yet. Live Codex agents and Windows are untested.
+- Only Claude can lead. A Codex agent in a run needs **Send goal**, because Codex can't take its goal at launch.
+- A user who types `/model` changes that agent's model. Plan with agents does not see such a change: it passes only a model seshmux launched the chat with.
+- Codex exits on a feature name it doesn't know. A version without `multi_agent_v2` would not start a run agent.
+- Approval does not cover project code that a check runs, such as the tests behind `npm test`.
+- `.env` and other ignored files are not copied into worktrees, so checks that need them fail.
+- File ownership is checked at review with git. It is not enforced while an agent works.
+- Plan with agents also closes the chat's side shells, and takes at least 2.5 seconds, because the resumed chat must stay open that long to count.
+- Reopening a closed lead does not check that it stays open. Leads saved before their folder was recorded are resumed from the project folder.
+- Run worktrees are kept until the user removes them.
+- The lead can have at most 10 unfinished agents that it suggested (`MAX_WORKERS` in `lead-tools.ts`).
+
+Tasks and sessions:
+
+- The review loop of a task outside a run lives in memory, so a server restart ends it. Its reviewer is read-only, so a check such as "tests pass" usually stays unverified and needs the user's Merge.
 - Two Codex agents started in one folder can be swapped if the older one is prompted first.
 - After `/clear`, a tab stays on the old session until reload. Reload doesn't fix it if another Claude agent shares the folder. A newer session is only followed if it began after the tab's own went quiet, so an agent in a plain terminal in the same folder is normally not mistaken for it.
-- The reviewer sees only what is committed and is read-only, so a check such as "tests pass" usually stays unverified and needs the user's Merge.
-- A lead agent is Claude only.
-- A queued task whose goal can't go in the launch command waits for **Send goal**.
 - `createCodexLineParser` doesn't read the `item_completed` records Codex 0.174 writes.
 - On Windows, a restored tab with no known project shows its full path (`split('/')` in `app/page.tsx`).
 - **Send goal** has only been tested with a fake agent.
 
 ### Testing notes
 
+- Run tests use real git repos and the real store, but fake agents and reviewers. Plan with agents is tested with fake terminals only. So green tests say nothing about how a real agent follows the prompts.
 - A global install can be a separate copy, not a link to the repo. Then a repo build does not change it. Check with `ls -la "$(npm root -g)/seshmux"`. To try a branch, stop the installed app and run `npm run build && node bin/seshmux.js` from the repo.
 - Every test file gets its own config dir (`test/isolate-config-dir.ts`). Before #76, tests wrote to the real `~/.config/seshmux`.
 - Running tests from a terminal inside seshmux fails 3 cases in `bridge-registry.test.ts`, because `SESHMUX_BIN` is set there. Use `env -u SESHMUX_BIN npx vitest run …`.
