@@ -59,6 +59,10 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
             until you approve it.
           </p>
           <p className={styles.text}>
+            The lead plans and hands out work. It can&apos;t edit files itself, so every change is made by an agent and
+            reviewed.
+          </p>
+          <p className={styles.text}>
             Its terminal closes and opens again in the same tab. The conversation is kept. Shells you opened beside this
             chat close too, with anything running in them.
           </p>

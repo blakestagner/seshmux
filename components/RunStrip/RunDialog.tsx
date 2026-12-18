@@ -365,7 +365,7 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
             ) : null}
             <label className={styles.field}>
               <span className={styles.dim}>
-                The lead agent hands it to the agent that owns the files. Then the checks run again, and the run comes back to Ready.
+                Want something changed? Describe it here, or ask the lead in its terminal. An agent makes the change, the checks run again, and the run comes back to Ready.
               </span>
               <TextInput value={note} onChange={setNote} multiline={3} placeholder="What should change?" />
             </label>
