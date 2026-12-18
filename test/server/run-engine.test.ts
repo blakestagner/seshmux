@@ -476,6 +476,151 @@ describe('agents', () => {
     expect(started).toEqual(['a']);
   }, 60_000);
 
+  describe('an agent that needs a file of another agent', () => {
+    const owners = () => [agent('f', { role: 'foundation', owns: ['lib'] }), agent('b'), agent('a', { after: ['b'] })];
+    const LET = 'Let Agent a change lib/shared';
+    const isQuestion = (r: Run) => r.status === 'user' && r.questions.length > 0;
+    /** `a` is blocked until `go`, and then does `then`. The lead's one answer does not help it. */
+    const blockedOn = async (question: string, then: Act, changed?: string) => {
+      let go = false;
+      acts.f = ({ dir, turn }) => (commit(dir, 'lib/shared', `v${turn}`), { status: 'done' });
+      acts.a = (x) => {
+        if (go) return then(x);
+        if (changed) commit(x.dir, changed, 'mine');
+        return { status: 'blocked', questions: [question], summary: `try ${x.turn}, after verify.js and src/b/x` };
+      };
+      await approve({ agents: owners() });
+      const { engine } = build();
+      const { id } = await engine.startRun('p');
+      const now = await drive(engine, isQuestion);
+      go = true;
+      return { engine, id, now, q: now.questions[0] };
+    };
+    const done = (file: string): Act => ({ dir }) => (commit(dir, 'src/a/x', 'good'), commit(dir, file, 'changed'), { status: 'done' });
+
+    it('the user lets it change exactly that file, and the review and the merge honour it', async () => {
+      const { engine, id, q } = await blockedOn('May I change it?', done('lib/shared'), 'lib/shared'); // git says which file
+      expect(q.options).toEqual([LET, 'Send this to Agent f']);
+      expect(q.text).toMatch(/Your own words do not let it change files of another agent/);
+      // As saved by a server that did not know these options.
+      const old = await run();
+      const { choices: _, ...plain } = old.questions[0];
+      await saveRun({ ...old, questions: [{ ...plain, text: 'Agent a is still blocked', options: [] }] });
+      await engine.tick();
+      expect((await run()).questions[0].options).toEqual(q.options);
+
+      [asked, told] = [[], []];
+      await engine.answer(id, q.id, `${LET}\nonly the colour`);
+      expect((await run()).agents.a.granted).toEqual(['lib/shared']);
+      const end = await drive(engine, reaches('ready'));
+      expect(git(end.dir, 'show', 'HEAD:lib/shared')).toBe('changed');
+      expect(told.find((t) => t.to !== 'lead')!.text).toMatch(/only the colour[^]*The user let this agent change these files of another agent, so doing that is right: lib\/shared\./);
+      expect(asked.find((x) => x.prompt.startsWith('Review another'))!.prompt).toContain('so doing that is right: lib/shared.');
+      expect(end.decisions.at(-1)).toMatchObject({ by: 'user', answer: expect.stringContaining(LET) });
+      expect((await taskOf('f')).review!.attempt).toBe(1); // its owner had nothing to do
+    }, 120_000);
+
+    it('that does not let it change another one', async () => {
+      const { engine, id, q } = await blockedOn('May I change lib/shared?', done('lib/other'));
+      expect(q.options[0]).toBe(LET); // it changed nothing yet, so its words say which of the owner's files
+      await engine.answer(id, q.id, LET);
+      await drive(engine, (r) => r.agents.a.attempts > 0);
+      expect((await taskOf('a')).review!.outside).toEqual(['lib/other']);
+    }, 60_000);
+
+    it('a free answer allows nothing', async () => {
+      const { engine, id, q } = await blockedOn('May I change lib/shared?', done('lib/shared'));
+      told = [];
+      await engine.answer(id, q.id, 'Yes, you may change lib/shared');
+      await drive(engine, (r) => r.agents.a.attempts > 0);
+      expect((await run()).agents.a.granted).toBeUndefined();
+      expect(told[0].text).toContain('Nothing else written above gives you files of another agent');
+      expect((await taskOf('a')).review!.outside).toEqual(['lib/shared']);
+    }, 60_000);
+
+    it.each([
+      ['foundation', 'lib/shared', 'f', 'lib/shared'],
+      ['builder', 'src/b/x', 'b', 'src/b/more'],
+    ])('sends it to the %s that owns it, with the note, and the agent waits for the result', async (_role, file, owner, made) => {
+      const { engine, id, q } = await blockedOn(`${file} has no undo, and ${file}2 neither`, ({ dir, text }) => {
+        expect(git(dir, 'show', `feature/x:${made}`)).toBe('v2'); // told only after that was merged
+        expect(text).toMatch(/You were blocked[^]*<for-the-owner>[^]*add undo please[^]*<\/for-the-owner>[^]*do not do it yourself/);
+        return done('src/a/y')({ dir, text, turn: 0 });
+      });
+      const asOwner = acts[owner];
+      acts[owner] = ({ dir, text, turn }) => {
+        if (turn === 1) return asOwner({ dir, text, turn });
+        expect(text).toMatch(/The user sent you this[^]*Agent a is blocked[^]*has no undo[^]*The user says:\nadd undo please/);
+        commit(dir, made, 'v2');
+        return { status: 'done' };
+      };
+      await engine.answer(id, q.id, `Send this to Agent ${owner}\nadd undo please`);
+      const end = await drive(engine, reaches('ready'));
+      expect(turns[owner]).toBe(2);
+      expect(end.agents.a.waitsFor).toBeUndefined();
+      expect(end.agents.a.granted).toBeUndefined();
+    }, 120_000);
+
+    it.each([
+      ['nothing else', []],
+      ['another finding', [{ level: 'blocking', text: 'src/a/x:1 - loses data' }]],
+    ])('asks by itself when an agent insists until it is out of reviews, with %s open', async (_name, defects) => {
+      acts.f = writes('lib/shared');
+      let allowed = false;
+      acts.a = ({ dir, text }) => {
+        allowed = text.includes('so doing that is right');
+        if (allowed && defects.length) expect(text).toMatch(/This is also still open:[^]*src\/a\/x:1 - loses data/);
+        if (allowed) expect(text).not.toContain('undo your own changes');
+        commit(dir, 'src/a/x', 'good');
+        commit(dir, 'lib/shared', 'mine');
+        return { status: 'done', summary: `it was allowed ${allowed}, checked with node verify.js` };
+      };
+      reply = (p) => (p.includes('<goal>\na\n') && !allowed ? { checks: [{ n: 1, result: 'met', evidence: '' }], defects } : undefined);
+      await approve({ agents: owners().filter((x) => x.key !== 'b').map((x) => ({ ...x, after: [] })) });
+      const { engine } = build();
+      const { id } = await engine.startRun('p');
+      const now = await drive(engine, isQuestion);
+      expect(now.questions).toMatchObject([{ agent: 'a', options: [LET, 'Send this to Agent f'], text: expect.stringMatching(/rejects that every time: lib\/shared\.[^]*It says: it was allowed false/) }]);
+      expect(now.agents.a).toMatchObject({ phase: 'blocked', attempts: 3 });
+      // The same for a run that was saved as blocked before the engine asked this.
+      const { stuck: _, ...a } = now.agents.a;
+      await saveRun({ ...now, status: 'blocked', note: 'x', questions: [], agents: { ...now.agents, a: { ...a, phase: 'working', stuck: 'out of reviews' } } });
+      const again = await drive(engine, isQuestion);
+      expect(again.questions[0].options).toEqual(now.questions[0].options);
+      await engine.answer(id, again.questions[0].id, LET);
+      await drive(engine, reaches('ready'));
+    }, 120_000);
+
+    it('offers nothing while the owner works, and refuses a choice that is too late', async () => {
+      const { engine, id, q, now } = await blockedOn('May I change lib/shared?', done('lib/shared'));
+      const working = { ...now, agents: { ...now.agents, f: { ...now.agents.f, phase: 'blocked' as const } } };
+      await saveRun(working);
+      for (const option of q.options) await expect(engine.answer(id, q.id, option)).rejects.toThrow(/is working again/);
+      await saveRun({ ...working, questions: [{ ...q, text: 'x', options: [], choices: undefined }] });
+      await engine.tick();
+      expect((await run()).questions[0]).toMatchObject({ options: [], text: expect.stringContaining('your own words do not allow that') });
+      await saveRun({ ...(await run()), agents: now.agents });
+      await engine.tick();
+      const later = (await run()).questions[0];
+      await saveRun({ ...(await run()), agents: working.agents });
+      await engine.tick();
+      expect((await run()).questions[0]).toMatchObject({ options: [], choices: [] }); // it works again
+      expect(later.options).toEqual(q.options);
+      expect(later.text.match(/own words/g)).toHaveLength(1);
+    }, 60_000);
+
+    it('also works for a question the lead passes on', async () => {
+      lead = (r) =>
+        r.asking.length ? { forUser: [{ question: 'Should it change lib/shared?', options: ['Yes', 'No'], recommendation: 'Yes' }] } : {};
+      const { engine, id, q } = await blockedOn('the shared part has no undo', done('lib/shared'));
+      expect(q.options).toEqual(['Yes', 'No', LET, 'Send this to Agent f']);
+      told = [];
+      await engine.answer(id, q.id, LET);
+      await drive(engine, reaches('ready'));
+      expect(told.find((t) => t.to !== 'lead')!.text).toContain('so doing that is right: lib/shared.');
+    }, 120_000);
+  });
+
   describe('an agent that is out of reviews', () => {
     const finding = { level: 'blocking', text: 'src/a/x:1 - too strict' };
     const review = (result = 'met', defects: unknown[] = [finding]) => (p: string) =>
@@ -530,7 +675,8 @@ describe('agents', () => {
       reply = review();
       acts.a = ({ dir, turn }) => (commit(dir, 'src/a/x', String(turn)), { status: 'done' });
       arrange();
-      const { engine, id, read } = await outOf();
+      // Its owner is not finished, so the user can't be asked about the file either.
+      const { engine, id, read } = await outOf({ agents: [agent('a'), agent('z', { owns: ['lib'], after: ['a'] })] });
       await expect(engine.acceptReview(id, 'a', read.commit, 'fine')).rejects.toThrow(message);
       expect((await run()).status).toBe('blocked');
     }, 60_000);
@@ -1139,7 +1285,7 @@ describe('the shared branch', () => {
     };
     const { engine } = build();
     const { head } = await engine.startRun('p');
-    await drive(engine, (r) => !!r.agents.a.message || !!r.agents.a.stuck);
+    await drive(engine, (r) => !!r.agents.a.message || r.status === 'user');
     expect(asked[0].prompt).toContain(`git diff ${head} `);
     expect((await taskOf('a')).review).toMatchObject({ verdict: 'defects', defects: [expect.stringContaining('package.json')] });
     expect(await defaultBase((await taskOf('a')).dir!, 'feature/x')).toBe(head); // a single task's review too

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
 import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, outsideIn, readHead, reviewWork } from './review';
 import { followMerge, isAncestor, isUnmoved } from './run-head';
-import { decisionsText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
+import { decisionsText, grantedText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
 import { readReport, type AgentReport } from './run-report';
 import type { RunModel, RunRole } from './run-spec';
 import { setCommands } from './run-stages';
@@ -62,6 +62,21 @@ export interface AgentStepDeps {
   onMerged?: () => void;
   quietMs: number;
   graceMs: number;
+}
+
+const isMerged = (run: Run, commit: string) => isAncestor(run.dir, commit, run.head);
+const startOf = (run: Run, state: AgentState) => state.base ?? run.startCommit;
+
+/** What `commit` is compared with, and the files only their owner may change, unless the user allowed it. */
+export async function scopeOf(run: Run, key: string, task: Task, commit: string) {
+  // Commits the user kept may be this agent's own, and then they are part of what is reviewed.
+  // Unless it started from them: what came after is other agents' reviewed work.
+  const start = startOf(run, run.agents[key]);
+  const othersOnly = run.heads.includes(run.head) || (!!run.kept && (await isAncestor(run.dir, run.kept, start)));
+  const ref = othersOnly && !(await isMerged(run, commit)) ? run.head : start;
+  const from = await forkPoint(task.dir!, ref, commit);
+  const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
+  return { from, commit, frozen, granted: run.agents[key].granted };
 }
 
 export function createAgentSteps(deps: AgentStepDeps) {
@@ -123,7 +138,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
     spoken.set(task.id, Date.now());
     idleSince.delete(task.id);
     return (now) => {
-      if (now.agents[key]?.message === text) now.agents[key].message = undefined;
+      if (now.agents[key]?.message === text) Object.assign(now.agents[key], { message: undefined, waitsFor: undefined });
     };
   }
 
@@ -165,28 +180,13 @@ export function createAgentSteps(deps: AgentStepDeps) {
     if (report!.commands && report!.status === 'done' && roleOf(run, key) === 'harness') setCommands(run, report!.commands);
   }
 
-  const isMerged = (run: Run, commit: string) => isAncestor(run.dir, commit, run.head);
-  const startOf = (run: Run, state: AgentState) => state.base ?? run.startCommit;
-
-  /** What `commit` is compared with, and the files nobody but their owner may change. */
-  async function scopeOf(run: Run, key: string, task: Task, commit: string) {
-    // Commits the user kept may be this agent's own, and then they are part of what is reviewed.
-    // Unless it started from them: what came after is other agents' reviewed work.
-    const start = startOf(run, run.agents[key]);
-    const othersOnly = run.heads.includes(run.head) || (!!run.kept && (await isAncestor(run.dir, run.kept, start)));
-    const ref = othersOnly && !(await isMerged(run, commit)) ? run.head : start;
-    const from = await forkPoint(task.dir!, ref, commit);
-    const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
-    return { from, commit, frozen };
-  }
-
   async function reviewAgent(run: Run, key: string, task: Task, contract: string): Promise<Apply> {
     const { commit, summary } = run.agents[key].report!;
     const review = await reviewWork(
       task,
       {
         ...(await scopeOf(run, key, task, commit)),
-        attempt: run.agents[key].attempts + 1, contract: [contract, decisionsText(run)].join('\n\n'), answer: summary,
+        attempt: run.agents[key].attempts + 1, contract: [contract, decisionsText(run), grantedText(run, key)].join('\n\n'), answer: summary,
       },
       { ask: (t, prompt) => ask(t.dir!, prompt, run.spec.models.reviewer), changed: defaultChanged },
     );
@@ -261,6 +261,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
         if (status !== 'idle') idleSince.delete(task.id);
         // Without its goal yet, the user must press Send goal: it may be asking them something.
         if (status !== 'idle' || isWorking(task, ptyId) || !task.promptSent) return null;
+        if (state.waitsFor && run.agents[state.waitsFor.agent] && run.agents[state.waitsFor.agent].phase !== 'merged') return null;
         if (state.message) return want(() => sendMessage(key, task, ptyId, state.message!), true);
         since(idleSince, task.id);
         await readAgent(run, key, task);

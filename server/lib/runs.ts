@@ -57,6 +57,15 @@ export interface RunQuestion {
   agent?: string; // the answer goes to this agent
   check?: { id: string; commit: string }; // the answer is this check's result
   moved?: string; // the shared branch was moved to here by someone else (run-head.ts)
+  choices?: FileChoice[]; // those of `options` that are about files of other agents (run-files.ts)
+}
+
+/** With an owner: the owner does the work. Without: the user lets `agent` change exactly these files. */
+export interface FileChoice {
+  option: string;
+  agent: string;
+  files: string[];
+  owner?: string;
 }
 
 /** What the lead decides between two stages, or about agents that are blocked. */
@@ -81,6 +90,8 @@ export interface AgentState {
   retried?: boolean; // it was blocked and got the lead's answer
   stuck?: string; // why it needs the user
   relaunch?: boolean;
+  granted?: string[]; // files of others the user lets it change
+  waitsFor?: { agent: string; told: string }; // the owner of the files it needed, and what that was told
 }
 
 export interface Run {

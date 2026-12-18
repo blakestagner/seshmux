@@ -18,8 +18,9 @@ import type { ProviderId } from './providers/types';
 import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
 import { ApprovalChanged, commandsHash, runChecks } from './run-checks';
+import { askAboutFiles, blockedAnswer, chooseFiles, offerFiles } from './run-files';
 import { checkGit, checkHead, isUnmoved } from './run-head';
-import { addLessons, answerPrompt, knownFindings, leadPrompt, nameOf, writeDecisions } from './run-prompts';
+import { addLessons, knownFindings, leadPrompt, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
 import { activeRun, isSendBack, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
@@ -82,6 +83,7 @@ export function createRunEngine(deps: RunEngineDeps) {
 
   async function save(run: Run, before?: string): Promise<void> {
     await offer(run);
+    if (run.status === 'user') await offerFiles(run, await store.listTasks()).catch((e) => console.error('[seshmux] could not look for files of other agents:', e));
     if (run.status !== 'lead') run.leadSilent = undefined;
     // Kept, because a later change of the commands takes the approval away again.
     if (run.commandsApproved) for (const d of run.decisions) if (isSendBack(d)) d.settled = true;
@@ -256,6 +258,10 @@ export function createRunEngine(deps: RunEngineDeps) {
     if (!(await checkHead(run, tasks))) return [];
 
     const wants = await agents.stepAgents(run, tasks, ptys, plan.contract);
+    if ((run.status === 'running' || run.status === 'blocked') && (await askAboutFiles(run, tasks))) {
+      Object.assign(run, { status: 'user', note: undefined });
+      return wants;
+    }
     const states = Object.entries(run.agents);
     const working = states.some(([key]) => agents.isOpen(run, key)) || [...jobs.values()].some((j) => j.run === run.id);
     if (run.status === 'ready') {
@@ -271,7 +277,7 @@ export function createRunEngine(deps: RunEngineDeps) {
       return wants;
     }
     if (run.decided) {
-      stages.carryOut(run, run.asking.filter((k) => run.agents[k]?.phase === 'blocked'), answerPrompt);
+      stages.carryOut(run, run.asking.filter((k) => run.agents[k]?.phase === 'blocked'), blockedAnswer);
       return wants;
     }
     const stopped = states.filter(([, a]) => a.stuck);
@@ -522,7 +528,7 @@ export function createRunEngine(deps: RunEngineDeps) {
         projectId = run.projectId;
         run.questions = run.questions.filter((q) => q !== question);
         run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now(), ...(question.check && { commit: question.check.commit }) });
-        await stages.useAnswer(run, question, answer, answerPrompt);
+        if (!chooseFiles(run, question, answer, await store.listTasks())) await stages.useAnswer(run, question, answer, blockedAnswer);
         if (run.status === 'user' && !run.questions.length) run.status = 'running';
       });
       await copyDecisions(projectId);

@@ -16,7 +16,7 @@ const INSTRUCTIONS = `You are the lead agent for this project in seshmux. The us
 - Write each goal as a brief: the result wanted and why, not how to do it. An agent knows only its goal, its checks and the contract, so make them complete.
 - For a large or unfamiliar change, first start read-only agents that each answer one question. Check their most surprising claims yourself before you repeat them.
 - The user approves the plan on the Agents board. That starts its agents. seshmux then runs the stages, reviews, merges, checks and repairs, so do not do those yourself.
-- After a stage, or when an agent is blocked, seshmux asks you to call decide_stage. Read the reports, defects and questions in list_agents first. Decide only inside the approved plan, and pass anything about scope, models, limits or the user's own decisions on in forUser. You can accept a reviewer's finding with a reason, but never a failed check, or a data or security finding. You cannot give an agent files it does not own, because its review rejects that every time: send the work to the agent that owns them.
+- After a stage, or when an agent is blocked, seshmux asks you to call decide_stage. Read the reports, defects and questions in list_agents first. Decide only inside the approved plan, and pass anything about scope, models, limits or the user's own decisions on in forUser. You can accept a reviewer's finding with a reason, but never a failed check, or a data or security finding. You cannot give an agent files it does not own, because its review rejects that every time: send the work to the agent that owns them. Only the user can allow it: ask in forUser, and name the file with its path.
 - start_agent suggests one agent. It waits until the user presses Start on the Agents board, so tell them. Each gets its own git worktree and branch. Agents that run at the same time must not edit the same file. Pass ids in after when work builds on other work.
 - For agents outside a run: when one says it is finished, not merely idle, call review_agent. Problems go back to it, up to 3 times. If the plan has a shared branch, work that passes is merged into it. Otherwise the user merges it.
 - list_agents shows the plan, the run and every agent. Call it first when you are resumed. Pass waitSec to wait for a change instead of calling it repeatedly.
@@ -121,7 +121,7 @@ export function createLeadMcpServer(
         forUser: z
           .array(z.object({ question: z.string(), options: z.array(z.string()), recommendation: z.string() }))
           .optional()
-          .describe('Questions only the user can answer.'),
+          .describe('Questions only the user can answer. For a change in a file of another agent, name the file with its path: seshmux then adds the options to allow it, or to send it to the owner.'),
         instructions: z.string().optional().describe('For the agents of the next stage, or with proceed false for the agent that gets the work back.'),
         lessons: z.string().optional().describe('At the end: what the next lead of this project should know.'),
       },

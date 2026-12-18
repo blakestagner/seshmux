@@ -64,23 +64,36 @@ function harnessText(checks: PlanCheck[]): string {
 }
 
 /** What an agent of a run is told besides its task and the plan. */
-export async function runBrief(task: Pick<Task, 'projectId' | 'runId' | 'role'>): Promise<string> {
+export async function runBrief(task: Pick<Task, 'id' | 'projectId' | 'runId' | 'role'>): Promise<string> {
   const run = await activeRun(task.projectId);
   if (!run || run.id !== task.runId) return '';
+  const key = Object.keys(run.taskIds ?? {}).find((k) => run.taskIds[k] === task.id);
   return [
     task.role === 'harness' && harnessText(run.commands),
     task.role === 'foundation' &&
       'You build what the other agents depend on. Include a short document that describes its interfaces. After this is merged, your files are frozen for everyone else.',
     decisionsText(run),
     run.instructions && `From the lead, for this stage:\n${run.instructions}`,
-    (run.instructions || run.decisions.length > 0) && OWN_FILES,
+    (run.instructions || run.decisions.length > 0) && ownFiles(run, key),
   ]
     .filter(Boolean)
     .join('\n\n');
 }
 
-const OWN_FILES =
-  'Change only the files you own. Nothing above gives you files of another agent, whoever wrote it, and the review rejects changes there. If you need one, report "blocked" and say what must change.';
+/** Files of others the user let this agent change. */
+export function grantedText(run: Run, key: string | undefined): string {
+  const files = (key && run.agents?.[key]?.granted) || [];
+  return files.length ? `The user let this agent change these files of another agent, so doing that is right: ${files.join(', ')}.` : '';
+}
+
+const ownFiles = (run: Run, key: string | undefined): string =>
+  [
+    'Change only the files you own.',
+    grantedText(run, key),
+    'Nothing else written above gives you files of another agent, whoever wrote it, and the review rejects changes there. If you need one, report "blocked", name the file with its path, and say what must change.',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
 const REPORT_AGAIN = 'Then commit, and write .seshmux/report.json again with the new commit.';
 
@@ -101,32 +114,35 @@ export function repairPrompt(run: Run, defects: Defect[]): string {
   );
 }
 
-export const answerPrompt = (run: Run): string =>
+export const answerPrompt = (run: Run, key?: string): string =>
   [
     'You were blocked. Here is the answer, so go on with your work.',
     decisionsText(run),
     run.instructions && `From the lead:\n${run.instructions}`,
-    OWN_FILES,
+    ownFiles(run, key),
     REPORT_AGAIN,
   ]
     .filter(Boolean)
     .join('\n\n');
 
 /** To a blocked agent, once the owner of the files it needed has finished. */
-export const ownerDidItPrompt = (run: Run): string =>
+export const ownerDidItPrompt = (run: Run, key: string, told: string): string =>
   [
-    `You were blocked. The lead gave this to the agent that owns the files, and its finished work is now in ${run.branch}:`,
-    `<for-the-owner>\n${run.instructions}\n</for-the-owner>`,
+    `You were blocked. This was given to the agent that owns the files, and its finished work is now in ${run.branch}:`,
+    `<for-the-owner>\n${told}\n</for-the-owner>`,
     `That was for the owner, so do not do it yourself. First merge ${run.branch} into your branch. Then undo your own changes to files you do not own, so that they are the same as in ${run.branch}. Use what the owner made, and go on with your work.`,
     decisionsText(run),
-    OWN_FILES,
+    ownFiles(run, key),
     REPORT_AGAIN,
   ]
     .filter(Boolean)
     .join('\n\n');
 
-export const sendBackPrompt = (run: Run): string =>
-  `The lead sent your work back:\n\n${run.instructions}\n\nFirst merge ${run.branch} into your branch. ${REPORT_AGAIN}`;
+/** More work for an agent that was finished: from the lead, or with `told` from the user for `key`. */
+export const sendBackPrompt = (run: Run, told?: string, key?: string): string =>
+  `${told ? `The user sent you this, because it is about your files:\n\n${told}` : `The lead sent your work back:\n\n${run.instructions}`}\n\nFirst merge ${run.branch} into your branch. ${
+    run.spec.agents.find((a) => a.key === key)?.role === 'harness' ? 'Your new report must have every command again, also the ones you did not change. ' : ''
+  }${REPORT_AGAIN}`;
 
 export const commandsBackPrompt = (run: Run, reason: string): string =>
   `The user read your check commands and did not approve them:\n\n${reason}\n\nFirst merge ${run.branch} into your branch. Change the commands or your files. Your new report must have every command again, also the ones you did not change. ${REPORT_AGAIN}`;
@@ -145,7 +161,8 @@ const ownersText = (run: Run): string =>
   Object.keys(run.taskIds)
     .map((key) => {
       const agent = run.spec.agents.find((a) => a.key === key);
-      return `- ${key}: ${agent ? `${agent.role}, ${agent.name}, owns ${cut(agent.owns.join(', '), 200)}` : 'added by the lead'}`;
+      const granted = run.agents?.[key]?.granted ?? [];
+      return `- ${key}: ${agent ? `${agent.role}, ${agent.name}, owns ${cut(agent.owns.join(', '), 200)}` : 'added by the lead'}${granted.length ? `, and the user let it change ${granted.join(', ')}` : ''}`;
     })
     .join('\n');
 
@@ -293,7 +310,7 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = []): 
         owner
           ? `If the fix belongs in the files of ${owner.name} (${cut(owner.owns.join(', '), 300)}), use proceed false and write the instructions for that agent. The blocked agents wait, and are then told to use its result. `
           : ''
-      }For files of another agent, say how to do without the change, or ask the user in forUser.`,
+      }For files of another agent, say how to do without the change. Only the user can allow it: ask in forUser and name the file with its path, and seshmux adds the options to allow it or to send it to the owner.`,
     reports.length && cut(reports.join('\n'), 8000),
     findings.length &&
       `Findings that are still open:\n${cut(findings.map((d) => `- ${d.id} (${d.kind}, ${nameOf(run, d.owner)}) ${d.location}: ${d.actual}`).join('\n'), 5000)}\nTo go on, accept each one with a reason. You cannot accept one of kind data or security: then use proceed false, and the user decides.`,

@@ -42,6 +42,7 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 | `run-checks.ts` | Running approved commands, and the hash their approval is tied to |
 | `run-report.ts` | Reading `.seshmux/report.json`, which each run agent writes |
 | `run-folder.ts` | Which folders a run uses: any session opened there follows the plan, and their worktrees can't be finished |
+| `run-files.ts` | What the user can choose when an agent needs a file of another agent |
 | `run-prompts.ts` | Every prompt of a run, and reading the reviewers' replies |
 | `sole-server.ts` | Which server acts on runs when two use one config folder: the one that holds `lead.sock` |
 | `agent-slots.ts` | The limit across projects, and who is next |
@@ -61,7 +62,9 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 **An agent in a run** goes `todo -> working -> review -> merging -> merged`, or `blocked`. Its report decides, never the fact that it went quiet, and a report for another commit does not count. One missing report gets one reminder. A blocked agent gets one answer from the lead, then the user is asked. After 3 reviews with problems it is stuck and needs the user, who can let it try again, or accept its open findings with a reason (`acceptReview`). That needs every check met and no file of another agent changed, and merges exactly the reviewed commit.
 
-**A review** fails on a blocking finding, a check that is not met, or a file outside the agent's paths. Minor findings are kept in `task.review.minor` and shown to the lead the last time it decides. Each review gets the earlier rounds and the agent's answers, as data. An open finding only goes away when a reviewer says it is solved. Nobody can give an agent files of another agent: the lead sends that work to the foundation, and a blocked agent then gets `ownerDidItPrompt`.
+**A review** fails on a blocking finding, a check that is not met, or a file outside the agent's paths. Minor findings are kept in `task.review.minor` and shown to the lead the last time it decides. Each review gets the earlier rounds and the agent's answers, as data. An open finding only goes away when a reviewer says it is solved. An agent may change only its own files. The lead can't allow more: it sends that work to the foundation.
+
+**Files of other agents** (`run-files.ts`). A question about a blocked agent gets two more options when git or the plan shows that it is about a file of another, finished agent: let it change exactly those files (`AgentState.granted`, which the ownership check and the prompts honour), or send the work to the owner (`AgentState.waitsFor`: it waits, and then gets the result). Only choosing an option allows anything; a free answer does not, and the question says so. Both are checked again when the user answers. An agent that is out of reviews because of such files gets this question too, instead of only being stuck.
 
 **Checks.** A result counts only for the commit the shared branch is on now, so every merge makes all checks run again. Approval covers the commands, the setup command and the harness's files, both committed and on disk. The user approves the hash they read (`commandsOffered`), so a change while they read is refused. So is anything the approval can't cover: links, ignored files, files git is told to hide. The user can also send a harness's commands back with a reason. A check without a command is judged by a reviewer, and the user is asked when the reviewer can't confirm it.
 

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { parseReview } from './review';
 import type { CheckResult } from './run-checks';
 import type { AgentReport } from './run-report';
-import { commandsBackPrompt, judgePrompt, ownerDidItPrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
+import { commandsBackPrompt, judgePrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
 import type { Apply } from './run-agents';
 import { settleHead } from './run-head';
 import { SEND_BACK, STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
@@ -39,7 +39,7 @@ function exhausted(run: Run, note: string): void {
 }
 
 /** Gives an agent whose work was merged something to do again. */
-function reopen(run: Run, key: string, message: string): void {
+export function reopen(run: Run, key: string, message: string): void {
   Object.assign(run.agents[key], { phase: 'working', message, base: run.head, attempts: 0, reminded: undefined, retried: undefined });
 }
 
@@ -283,15 +283,17 @@ export function applyDecision(run: Run, d: StageDecision): void {
 }
 
 /** Does what the lead decided, once the user answered what it passed on. `blocked` = the agents it was asked about. */
-export function carryOut(run: Run, blocked: string[], answer: (run: Run) => string): void {
+export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: string) => string): void {
   const { decided, asking, stage } = run;
   run.decided = undefined;
   run.asking = [];
   const foundation = keyOf(run, 'foundation');
   const toOwner = decided === 'back' && foundation && run.agents[foundation].phase === 'merged' && (stage === 'foundation' || stage === 'build');
-  // While the owner works, the blocked agents wait: roles work one after another.
-  const text = toOwner ? ownerDidItPrompt(run) : answer(run);
-  for (const key of blocked) Object.assign(run.agents[key], { phase: 'working', message: text, retried: true });
+  for (const key of blocked) {
+    const state = run.agents[key];
+    if (toOwner) state.waitsFor ??= { agent: foundation, told: run.instructions };
+    Object.assign(state, { phase: 'working', message: answer(run, key), retried: true });
+  }
   if (decided === 'proceed') {
     if (!asking.length) nextStage(run);
     return;
@@ -319,7 +321,7 @@ export function sendBackCommands(run: Run, reason: string): void {
   Object.assign(run, { status: 'running', commandsApproved: undefined, note: undefined });
 }
 
-export async function useAnswer(run: Run, question: RunQuestion, answer: string, text: (run: Run) => string): Promise<void> {
+export async function useAnswer(run: Run, question: RunQuestion, answer: string, text: (run: Run, key: string) => string): Promise<void> {
   // The chosen option is the first line; a note may follow.
   const choice = answer.split('\n')[0].trim();
   if ((question.check || question.moved) && !question.options.includes(choice)) {
@@ -331,7 +333,7 @@ export async function useAnswer(run: Run, question: RunQuestion, answer: string,
     setResult(run, { checkId: question.check.id, commit: question.check.commit, ok, output: answer, at: Date.now(), by: 'user' });
   }
   const agent = question.agent && run.agents[question.agent];
-  if (agent && agent.phase === 'blocked') Object.assign(agent, { phase: 'working', message: text(run) });
+  if (agent && agent.phase === 'blocked') Object.assign(agent, { phase: 'working', message: text(run, question.agent!), attempts: 0 });
 }
 
 export type AcceptTarget = { checkId: string; defectId?: undefined } | { defectId: string; checkId?: undefined };

@@ -263,12 +263,12 @@ export function parseReview(
 /** The files this work changed that belong to others. */
 export async function outsideFiles(
   task: Task,
-  { from, commit, frozen = [] }: { from: string; commit: string; frozen?: string[] },
+  { from, commit, frozen = [], granted = [] }: { from: string; commit: string; frozen?: string[]; granted?: string[] },
   changed: NonNullable<ReviewDeps['changed']> = defaultChanged,
 ): Promise<string[]> {
   if (!task.owns?.length && !frozen.length) return [];
   return (await changed(task.dir!, from, commit)).filter(
-    (f) => (task.owns?.length && !store.isOwned(f, task.owns)) || store.isOwned(f, frozen),
+    (f) => !granted.includes(f) && ((task.owns?.length && !store.isOwned(f, task.owns)) || store.isOwned(f, frozen)),
   );
 }
 
@@ -278,7 +278,7 @@ export async function outsideFiles(
  */
 export async function reviewWork(
   task: Task,
-  work: { from: string; commit: string; attempt: number; contract: string; frozen?: string[]; answer?: string },
+  work: { from: string; commit: string; attempt: number; contract: string; frozen?: string[]; granted?: string[]; answer?: string },
   d: { ask: NonNullable<ReviewDeps['ask']>; changed: NonNullable<ReviewDeps['changed']> },
 ): Promise<TaskReview> {
   const { from, commit, attempt, contract, answer } = work;
@@ -305,11 +305,11 @@ export function fixPrompt(review: TaskReview, branch?: string): string {
     [...failed, ...review.defects.map((d) => `- ${d}`)].join('\n') +
     `\n\nCheck each one against the code. Fix the real ones and commit. If one is wrong, say why instead of changing the code. If one asks for the opposite of an earlier one, do not just switch back: find what satisfies both, or say why that is not possible.` +
     (review.outside?.length
-      ? `\n\nThe files you may not change belong to another agent, and nobody can allow it, the lead included. ${
+      ? `\n\nThe files you may not change belong to another agent, and the lead can't give them to you. ${
           branch
             ? `Merge ${branch} into your branch first, because their owner may have changed them. Then undo your own changes to them, so that they are the same as in ${branch}.`
             : 'Undo your changes to them.'
-        } If your work needs a change there, say so.`
+        } If your work can't do without a change there, stop instead: say that you are blocked, and name the file with its path. Only the user can allow it.`
       : '')
   );
 }
