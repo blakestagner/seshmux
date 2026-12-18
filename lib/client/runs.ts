@@ -175,7 +175,9 @@ export function reviewLeftovers(run: Run, tasks: Task[]) {
   const of = runAgents(run, tasks);
   return {
     accepted: of.flatMap((a) => (a.task?.review?.accepted ?? []).map(({ text, reason }) => ({ name: a.name, text, reason }))),
-    minor: of.flatMap((a) => (a.task?.review?.minor ?? []).map((text) => ({ name: a.name, text }))),
+    minor: of.flatMap(({ name, task }) =>
+      (task?.review?.minor ?? []).map((text) => ({ name, text, commit: task!.review!.commit, at: task!.review!.at })),
+    ),
   };
 }
 

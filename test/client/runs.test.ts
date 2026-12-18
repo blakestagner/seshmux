@@ -72,7 +72,7 @@ describe('findings of an agent that is out of reviews', () => {
   it('stay listed at the end, apart from the minor ones', () => {
     const left = reviewLeftovers(blocked, task({ verdict: 'pass', defects: [], minor: ['typo'], accepted: [{ text: 'bad', reason: 'rare', at: 1 }] }));
     expect(left.accepted).toMatchObject([{ text: 'bad', reason: 'rare' }]);
-    expect(left.minor).toMatchObject([{ text: 'typo' }]);
+    expect(left.minor).toMatchObject([{ text: 'typo', commit: 'c1', at: 1 }]);
     expect(reviewLeftovers(blocked, task())).toEqual({ accepted: [], minor: [] }); // saved before these fields
   });
 });

@@ -324,7 +324,13 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
             {run.defects.length || leftovers.accepted.length || leftovers.minor.length ? null : (
               <div>The reviews left no findings.</div>
             )}
-            <MinorNotes notes={leftovers.minor} />
+            <MinorNotes
+              old
+              notes={leftovers.minor.map(({ name, text, commit, at }) => ({
+                text,
+                from: `${name}, on ${commit.slice(0, 8)}, ${new Date(at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`,
+              }))}
+            />
             {answers.unsure.length ? (
               <>
                 <h4 className={styles.heading}>Your answers after the checks</h4>
