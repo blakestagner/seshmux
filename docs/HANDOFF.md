@@ -24,7 +24,7 @@ Goal: a board for every agent, a lead agent that plans, and seshmux carrying out
 | Board per project, sessions matched to tabs, saved tasks | merged, #75 to #77 |
 | Lead agent, review loop, plans, shared branch, tasks that wait | on the branch |
 | Runs: structured plan, stages, checks, models per role, Needs you, Plan with agents | on the branch |
-| A live run with real agents | not done |
+| A live run with real agents | done on 2026-12-18: Claude Haiku 5.5, macOS, a small Next.js app, from plan to Ready |
 | Codex as lead | the next PR |
 
 Rules: an idle agent means Review, never Done. Only the user merges into their own branch. Nothing is typed into an agent that is not idle, because it would answer a question. A gate that can't get an answer stays closed.
@@ -84,7 +84,7 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 ### Next PR: Codex as lead
 
-- `canLead` in `leads.ts` decides who can lead: today a provider needs `withMcpConfig` and `withSessionId`. `POST /api/leads` in `routes/tasks.ts` takes the first provider that has both, so it needs a choice.
+- `canLead` in `leads.ts` decides who can lead: today a provider needs `withMcpConfig`, `withoutEditing` and `withSessionId`. `POST /api/leads` in `routes/tasks.ts` takes the first provider that has all three, so it needs a choice.
 - Codex can't be given a session id at launch. So its lead must be saved once its session binds, because `liveLeads` and the resume lookup in `session-start.ts` match by session id.
 - `writeLeadConfig` in `leads.ts` writes Claude-style JSON. Pass neutral data instead (command, arguments, environment) and let each provider's `withMcpConfig` format it. The token must never be on the command line.
 - Codex 0.155.1 accepts `-c mcp_servers.<name>.*` overrides, including `default_tools_approval_mode="approve"`.
@@ -94,7 +94,15 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 Runs:
 
-- No run has been done with live agents yet. Live Codex agents and Windows are untested.
+- One live run so far, with Claude Haiku 5.5 on macOS. Codex agents, Windows and Linux are untested in a run.
+- Only tested with fake agents: **Send this to** the owner of a file, the lead's `sendTo`, **Accept as it is**, **Leave it as it is** on a finding, the question about uncommitted files, and the message about a lead that is older than the server.
+- A lead has no editing tools, but it can still change files with shell commands. Its instructions forbid that. In the folder of the shared branch the run notices it, elsewhere nothing does.
+- A lead that is older than the server is only noticed when it calls `decide_stage`.
+- The lead's conversation grows with every question of a run. The live lead passed 200k tokens. Haiku 5.5 costs five times as much for prompts over 100k, so start a new lead for a new big job.
+- A review starts again from the beginning after a server restart.
+- Files the user lets an agent change stay allowed until the run ends.
+- "Not checked" at Ready can list too much: a check that does the same with other arguments does not count for a script. `lint:css` is not listed when `lint` exists, and packages are only found through `workspaces` in package.json.
+- Minor notes at Ready may be solved already. They say so, because nothing knows which ones are.
 - Only Claude can lead. A Codex agent in a run needs **Send goal**, because Codex can't take its goal at launch.
 - A user who types `/model` changes that agent's model. Plan with agents does not see such a change: it passes only a model seshmux launched the chat with.
 - Codex exits on a feature name it doesn't know. A version without `multi_agent_v2` would not start a run agent.
@@ -119,12 +127,17 @@ Tasks and sessions:
 - `createCodexLineParser` doesn't read the `item_completed` records Codex 0.174 writes.
 - On Windows, a restored tab with no known project shows its full path (`split('/')` in `app/page.tsx`).
 - **Send goal** has only been tested with a fake agent.
+- The question layout of Claude's multiple-choice prompt is only tested with a hand-written screen. A Codex agent that quotes a question may show as waiting after a server restart.
+- After a server restart or a page reload, idle agents can show as working for some seconds, until their screen was read.
+- The cost estimate in `store/usage.ts` uses one price per model family and is out of date for the 5.5 models (too high, for small Haiku prompts about ten times).
+- A page that is older than the server offers a reload, but only in the installed app, and only for tabs opened after this is installed. Not tried with a real update: do that in the release check, with a second tab open.
 
 ### Testing notes
 
-- Run tests use real git repos and the real store, but fake agents and reviewers. Plan with agents is tested with fake terminals only. So green tests say nothing about how a real agent follows the prompts.
+- Run tests use real git repos and the real store, but fake agents and reviewers. Plan with agents is tested with fake terminals only. So green tests say nothing about how a real agent follows the prompts: the live run found many problems that they had not.
 - A global install can be a separate copy, not a link to the repo. Then a repo build does not change it. Check with `ls -la "$(npm root -g)/seshmux"`. To try a branch, stop the installed app and run `npm run build && node bin/seshmux.js` from the repo.
 - Every test file gets its own config dir and its own tmux server (`test/isolate-config-dir.ts`). Before #76, tests wrote to the real `~/.config/seshmux`.
+- `routes-projects-live.test.ts` fails when the repo is in a temp folder, because the server hides projects there.
 - Running tests from a terminal inside seshmux fails 3 cases in `bridge-registry.test.ts`, because `SESHMUX_BIN` is set there. Use `env -u SESHMUX_BIN npx vitest run …`.
 - Known flake: `routes-env.test.ts` can time out under full load. macOS CI jobs also get cancelled when GitHub has no runner; rerun those.
 
