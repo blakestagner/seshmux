@@ -10,7 +10,8 @@ import type {
   SubagentDetail,
   PrRef,
 } from './types';
-import type { RunSpec } from './run-plan';
+import type { RunRole, RunSpec } from './run-plan';
+import type { Run } from './runs';
 import { dismissalKey } from './store';
 import { addDismissed, removeDismissed } from './dismissed';
 
@@ -499,6 +500,9 @@ export type Task = {
   base?: string; // the shared branch its work merges into
   merged?: boolean; // its work is in that branch
   owns?: string[]; // the only files and folders its agent may change
+  name?: string;
+  runId?: string; // the run it is part of, and its role there
+  role?: RunRole;
   fromLead?: boolean; // suggested by the project's lead agent
   review?: {
     commit: string;
@@ -523,7 +527,7 @@ export function getModels(): Promise<Models> {
 }
 
 /** A project's running lead agent. */
-export type Lead = { projectId: string; ptyId: string };
+export type Lead = { projectId: string; ptyId: string; provider?: ProviderId; model?: string };
 
 /** What a project's agents work to. `dir` is set once its shared branch exists. */
 export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string; spec?: RunSpec };
@@ -537,8 +541,9 @@ export function mergeTask(id: string): Promise<{ ok: boolean }> {
   return req(`/api/tasks/${id}/merge`, { method: 'POST' });
 }
 
-export function getTasks(): Promise<{ tasks: Task[]; leads: Lead[]; plans: Plan[] }> {
-  return req('/api/tasks');
+export async function getTasks(): Promise<{ tasks: Task[]; leads: Lead[]; plans: Plan[]; runs: Run[] }> {
+  const r = await req<{ tasks: Task[]; leads: Lead[]; plans: Plan[]; runs?: Run[] }>('/api/tasks');
+  return { ...r, runs: r.runs ?? [] }; // a server from before runs sends none
 }
 
 export function createTask(task: TaskFields & { projectId: string }): Promise<Task> {
@@ -560,6 +565,16 @@ export function startTask(id: string): Promise<TaskStart | { queued: true }> {
 
 export function startLead(projectId: string, model: string): Promise<{ ptyId: string; tabMeta: TabMeta; sessionId?: string }> {
   return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId, model }) });
+}
+
+/** Makes an idle chat the lead. Its session moves to a new terminal. `error` = it was reopened,
+ *  but as an ordinary chat. */
+export function promoteLead(
+  projectId: string,
+  ptyId: string,
+  model: string,
+): Promise<{ ptyId: string; tabMeta: TabMeta; error?: string }> {
+  return req('/api/leads/promote', { method: 'POST', body: JSON.stringify({ projectId, ptyId, model }) });
 }
 
 export function reviewTask(id: string): Promise<{ ok: boolean }> {

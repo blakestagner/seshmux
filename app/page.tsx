@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, dismissalKey, type Tab } from '../lib/client/store';
-import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, startScratchTerminal, killScratchTerminal, endTermSession, type SearchHit, type LiveSession } from '../lib/client/api';
+import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, startScratchTerminal, killScratchTerminal, endTermSession, promoteLead, type SearchHit, type LiveSession } from '../lib/client/api';
 import { openLive, pruneDismissed, readDismissed } from '../lib/client/dismissed';
 import { readTabLayout, persistTabLayout, orderByLayout, minimizedFromLayout, type TabLayoutEntry } from '../lib/client/tab-layout';
 import { openEventsSocket } from '../lib/client/ws';
@@ -45,6 +45,8 @@ import type { ProviderId } from '../lib/client/types';
 import { DetectedProvidersProvider, providersFromEnv } from '../lib/client/providers';
 import Card from '../components/ui/Card/Card';
 import Button from '../components/ui/Button/Button';
+import Notice from '../components/ui/Notice/Notice';
+import PlanWithAgents from '../components/PlanWithAgents/PlanWithAgents';
 import { clampSize, readPersistedSize, clampSplit, shouldSnapClosed } from '../lib/client/drag-resize';
 import { persistDebounced } from '../lib/client/persist';
 import { useDragResize } from '../lib/client/use-drag-resize';
@@ -938,6 +940,24 @@ function AppShell() {
   // preserved — a nested component type would remount both panes every render.
   // Every reference is parameterized on `tab`, never the closed-over activeTab,
   // so it renders correctly for either side of a split.
+  // Here, not in the tab: the tab's terminal, and with it everything below, is replaced.
+  const [promoting, setPromoting] = useState(false);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
+  async function handlePromote(projectId: string, ptyId: string, model: string) {
+    if (promoting) return;
+    setPromoting(true);
+    setPromoteError(null);
+    try {
+      const { ptyId: by, error } = await promoteLead(projectId, ptyId, model);
+      dispatch({ type: 'replaceTerm', ptyId, by });
+      if (error) setPromoteError(error);
+    } catch (e) {
+      setPromoteError(e instanceof Error ? e.message : 'could not turn this chat into the lead');
+    } finally {
+      setPromoting(false);
+    }
+  }
+
   function renderPane(tab: Tab) {
     // A rail session marked "live" (recent jsonl) that seshmux did NOT
     // spawn has no daemon PTY, so it opens as a term tab with no ptyId.
@@ -980,6 +1000,22 @@ function AppShell() {
           onOpenBrowser={tab.projectId ? () => handleTogglePanel(tab.id, 'browser') : undefined}
           onOpenMemory={tab.projectId ? () => handleTogglePanel(tab.id, 'memory') : undefined}
           onOpenTerminal={tab.ptyId ? () => handleOpenTerminal(tab) : undefined}
+          actions={
+            tab.projectId ? (
+              <PlanWithAgents
+                chat={{
+                  projectId: tab.projectId,
+                  ptyId: tab.ptyId,
+                  sessionId: tab.sessionId,
+                  provider: tab.provider,
+                  status: statuses[tab.ptyId],
+                }}
+                taskPing={taskPing}
+                busy={promoting}
+                onPromote={(model) => void handlePromote(tab.projectId!, tab.ptyId!, model)}
+              />
+            ) : undefined
+          }
         />
       );
     }
@@ -1131,6 +1167,11 @@ function AppShell() {
           </div>
         )}
         <main className={styles.main}>
+          {promoteError ? (
+            <Notice tone="error" onDismiss={() => setPromoteError(null)}>
+              {promoteError}
+            </Notice>
+          ) : null}
           {/* Settings short-circuits BEFORE the grid/tabs branches — the grid
               branch used to win, so opening settings from grid rendered nothing.
               Full-page: no tab bar either. */}

@@ -1,0 +1,79 @@
+'use client';
+// "Plan with agents": turns this chat into its project's lead agent, after a confirm. The page
+// does the work and shows failures, because this chat's terminal is replaced on the way.
+
+import { useCallback, useEffect, useState } from 'react';
+import { getTasks } from '../../lib/client/api';
+import { promoteState, type Board, type Chat } from '../../lib/client/promote';
+import ModelSelect from '../ModelSelect/ModelSelect';
+import Button from '../ui/Button/Button';
+import Modal from '../ui/Modal/Modal';
+import styles from './PlanWithAgents.module.scss';
+
+export type PlanWithAgentsProps = {
+  chat: Chat;
+  taskPing: number; // bumped each time a task, plan, lead or run changes
+  busy: boolean; // a chat is being turned into a lead now
+  onPromote: (model: string) => void;
+};
+
+export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: PlanWithAgentsProps) {
+  const [board, setBoard] = useState<Board | null>(null);
+  const [open, setOpen] = useState(false);
+  const [model, setModel] = useState('');
+  const load = useCallback(() => {
+    getTasks()
+      .then(setBoard)
+      .catch(() => {}); // the button stays off; pointing at it tries again
+  }, []);
+  useEffect(load, [load, taskPing, chat.status]);
+
+  const { show, blocked } = promoteState(chat, board);
+  if (!show) return null;
+  return (
+    // The title sits here because a disabled button takes no pointer. A lead that closed sends no
+    // event, so pointing at the button looks again.
+    <span
+      title={blocked ?? 'Make this chat the lead agent: it plans the work and suggests agents to do it'}
+      onMouseEnter={load}
+    >
+      <Button variant="chip" disabled={busy || !!blocked} onClick={() => setOpen(true)}>
+        {busy ? 'Reopening…' : 'Plan with agents'}
+      </Button>
+      <Modal open={open} title="Plan with agents" onClose={() => setOpen(false)}>
+        <div className={styles.body}>
+          <p className={styles.text}>
+            This chat becomes the lead agent of its project. It can then propose a plan and suggest agents. Nothing starts
+            until you approve it.
+          </p>
+          <p className={styles.text}>
+            Its terminal closes and opens again in the same tab. The conversation is kept. Shells you opened beside this
+            chat close too, with anything running in them.
+          </p>
+          <label className={styles.model}>
+            <span>Model</span>
+            <ModelSelect provider="claude" value={model} onChange={setModel} emptyLabel="Keep this chat's model" />
+          </label>
+          {blocked ? (
+            <p className={styles.text} role="status">
+              {blocked}
+            </p>
+          ) : null}
+          <div className={styles.actions}>
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              disabled={busy || !!blocked}
+              onClick={() => {
+                setOpen(false);
+                onPromote(model);
+              }}
+            >
+              Close and reopen as lead
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </span>
+  );
+}

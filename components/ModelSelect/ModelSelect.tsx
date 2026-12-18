@@ -9,9 +9,9 @@ export type ModelSelectProps = {
   provider: ProviderId;
   value: string; // '' = CLI default
   onChange: (model: string) => void;
-  required?: boolean; // '' means nothing is chosen yet, not the CLI default
+  emptyLabel?: string; // what '' means here, when it is not the CLI default
 };
 
-export default function ModelSelect({ provider, value, onChange, required }: ModelSelectProps) {
-  return <Select options={modelOptions(useModels()[provider], value, required ? 'Choose a model' : undefined)} value={value} onChange={onChange} />;
+export default function ModelSelect({ provider, value, onChange, emptyLabel }: ModelSelectProps) {
+  return <Select options={modelOptions(useModels()[provider], value, emptyLabel)} value={value} onChange={onChange} />;
 }

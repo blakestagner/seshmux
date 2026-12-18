@@ -168,7 +168,7 @@ export default function PlanSpec({ spec, onChange }: PlanSpecProps) {
               <label>
                 <span className={styles.srOnly}>Model for {role}</span>
                 <ModelSelect
-                  required
+                  emptyLabel="Choose a model"
                   provider={provider}
                   value={spec.models[role]?.model ?? ''}
                   onChange={(model) => setModel(role, provider, model)}

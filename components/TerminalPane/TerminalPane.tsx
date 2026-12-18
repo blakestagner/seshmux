@@ -8,7 +8,7 @@
 // events-ws wave (Tasks 15/16); until then status is driven by the socket
 // lifecycle (live → done on exit).
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 // xterm's stylesheet — a static CSS side-effect import. Next handles CSS at
 // build time (not executed as JS), so this is SSR-safe even in a client
 // component; the xterm JS itself is still dynamically imported below.
@@ -89,6 +89,8 @@ export type TerminalPaneProps = {
   // Opens the agent-memory panel in the right pane. The panel owns the search, the
   // budget and the load — this pane only knows how to ask for it to be shown.
   onOpenMemory?: () => void;
+  // More actions for this session, shown at the end of the single-pane statusbar.
+  actions?: ReactNode;
   // Clicking the `>_` chip opens (idempotently spawns) a scratch shell in this
   // session's cwd, in the right-pane tab strip. Absent → no chip (grid tiles,
   // and the scratch pane's own TerminalPane, which passes no owner context).
@@ -140,6 +142,7 @@ export default function TerminalPane({
   onOpenPorts,
   onOpenBrowser,
   onOpenMemory,
+  actions,
   onOpenTerminal,
   visible = true,
 }: TerminalPaneProps) {
@@ -1072,6 +1075,7 @@ export default function TerminalPane({
         ) : null}
         {/* Bridge actions cluster on the right, before the tail. In grid the
             two buttons collapse to glyph + provider via CSS. */}
+        {variant !== 'grid' ? actions : null}
         {bridgeActions}
         {/* Gated on the RECORD, not on `isWorkspace`: that's now true for any
             branch (see above), so an ordinary main-repo session would otherwise
