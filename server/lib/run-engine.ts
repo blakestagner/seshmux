@@ -493,8 +493,8 @@ export function createRunEngine(deps: RunEngineDeps) {
       await copyDecisions(projectId);
     },
 
-    /** One failed check or finding, or without `target` everything that is open now. */
-    async acceptFailure(id: string, reason: string, target?: { checkId?: string; defectId?: string }): Promise<void> {
+    /** One failed check or finding. The run goes on once none is open. */
+    async acceptFailure(id: string, reason: string, target: stages.AcceptTarget): Promise<void> {
       let projectId = '';
       await change(id, ['exhausted'], async (run) => {
         projectId = run.projectId;

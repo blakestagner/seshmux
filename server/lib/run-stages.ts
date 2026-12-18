@@ -312,17 +312,18 @@ export function useAnswer(run: Run, question: RunQuestion, answer: string, text:
   if (agent && agent.phase === 'blocked') Object.assign(agent, { phase: 'working', message: text(run) });
 }
 
-/**
- * The user accepts a failed check or a finding as it is on this commit, or without `target` all
- * that is open. True when nothing is open any more.
- */
-export async function accept(run: Run, reason: string, target?: { checkId?: string; defectId?: string }): Promise<boolean> {
+export type AcceptTarget = { checkId: string; defectId?: undefined } | { defectId: string; checkId?: undefined };
+
+/** The user accepts one failed check or finding as it is on this commit. True when nothing is open any more. */
+export async function accept(run: Run, reason: string, target: AcceptTarget): Promise<boolean> {
+  // Also checked here, because an empty target must never be read as "everything".
+  if (!!target?.checkId === !!target?.defectId) throw new Error('Choose one failed check or one finding to accept');
   const commit = await headOf(run);
   const harness = run.stage === 'harness'; // there a "failure" is a command that does not do what it said
   const failed = harness ? [] : run.results.filter((r) => r.commit === commit && !r.ok && !isAccepted(run, r.checkId, commit));
   const open = harness ? run.defects.filter((d) => !d.accepted) : findings(run);
-  const checks = failed.filter((r) => !target || r.checkId === target.checkId);
-  const defects = open.filter((d) => !target || d.id === target.defectId || (harness && d.check === target.checkId));
+  const checks = failed.filter((r) => r.checkId === target.checkId);
+  const defects = open.filter((d) => d.id === target.defectId || (harness && d.check === target.checkId));
   if (!checks.length && !defects.length) throw new Error('There is nothing like that to accept. Look at the run again.');
 
   for (const r of checks) {

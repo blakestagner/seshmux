@@ -499,8 +499,8 @@ describe('integrate', () => {
     expect(turns.a).toBe(2);
     await engine.oneMoreRound(id);
     await drive(engine, (r) => r.status === 'exhausted' && turns.a === 3);
-    await expect(engine.acceptFailure(id, ' ')).rejects.toThrow(/reason/);
-    await engine.acceptFailure(id, 'good enough');
+    await expect(engine.acceptFailure(id, ' ', { checkId: 'a' })).rejects.toThrow(/reason/);
+    await engine.acceptFailure(id, 'good enough', { checkId: 'a' });
     const end = await drive(engine, reaches('ready'));
     expect(end.accepted).toMatchObject([{ checkId: 'a', reason: 'good enough', commit: git(end.dir, 'rev-parse', 'HEAD') }]);
     expect(end.results[0].ok).toBe(false);
@@ -517,6 +517,13 @@ describe('integrate', () => {
     const { engine } = build();
     const { id } = await engine.startRun('p');
     await drive(engine, reaches('exhausted'));
+    for (const target of [undefined, {}, { checkId: '' }, { checkId: 'a', defectId: 'x' }]) {
+      await expect(engine.acceptFailure(id, 'fine', target as never)).rejects.toThrow(/Choose one/);
+    }
+    for (const target of [{ checkId: 'zz' }, { defectId: 'zz' }]) {
+      await expect(engine.acceptFailure(id, 'fine', target)).rejects.toThrow(/nothing like that/);
+    }
+    expect((await run()).accepted).toEqual([]);
     await engine.acceptFailure(id, 'fine', { checkId: 'a' });
     expect(await run()).toMatchObject({ status: 'exhausted', accepted: [{ checkId: 'a' }] });
     await expect(engine.acceptFailure(id, 'fine', { checkId: 'a' })).rejects.toThrow(/nothing like that/);
@@ -620,7 +627,7 @@ describe('the review stage', () => {
     await engine.decide('p', decision({ proceed: false, instructions: 'not safe' }));
     await drive(engine, reaches('exhausted'));
     lead = () => ({});
-    await engine.acceptFailure(waits.id, 'known');
+    await engine.acceptFailure(waits.id, 'known', { defectId: waits.defects[0].id });
     expect((await drive(engine, reaches('ready'))).defects).toMatchObject([{ accepted: { by: 'user' } }]);
   }, 120_000);
 });
