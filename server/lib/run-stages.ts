@@ -12,7 +12,7 @@ import { commandsBackPrompt, judgePrompt, nameOf, parseDefects, recheckPrompt, r
 import type { Apply } from './run-agents';
 import { settleHead } from './run-head';
 import { SEND_BACK, STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
-import { isOwned } from './tasks';
+import { isOwned, type Task } from './tasks';
 import { git } from './workspaces';
 
 const REVIEW_ROUNDS = 2;
@@ -436,17 +436,20 @@ export function wish(run: Run, question: string, answer: string): void {
 const LEAVE = 'Leave it as it is';
 
 /** A run from before answers were followed up can be ready without what the user asked for. Asks once. */
-export function askLost(run: Run): void {
+export function askLost(run: Run, tasks: Task[]): void {
+  // Or an agent was added for it, after the run was ready.
+  const added = tasks.filter((t) => Object.hasOwn(run.agents, t.id)).map((t) => t.createdAt);
   const lost = run.decisions.filter(
     (d, i) =>
       d.by === 'user' && !d.followed && !d.commit && (d.from === 'integrate' || d.from === 'review') &&
       !/^Accepted|^The shared branch|is still blocked: /.test(d.question) &&
-      !run.decisions.slice(i + 1).some((x) => x.by === 'lead' || x.from === 'ready'),
+      !run.decisions.slice(i + 1).some((x) => x.by === 'lead' || x.from === 'ready') &&
+      !added.some((at) => at > d.at),
   );
   if (!lost.length) return;
   run.questions.push({
     id: randomUUID(), lost: true, options: ['Do it now', LEAVE], recommendation: '',
-    text: `The run went on to Ready, but nobody acted on this answer of yours. Should it be done now?\n\n${lost.map((d) => `Asked: ${d.question}\nYou answered: ${d.answer}`).join('\n\n')}`,
+    text: `The run went on to Ready, but I can't see that anyone acted on this answer of yours. Should it be done now?\n\n${lost.map((d) => `Asked: ${d.question}\nYou answered: ${d.answer}`).join('\n\n')}`,
   });
   run.status = 'user';
 }

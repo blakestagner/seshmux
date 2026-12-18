@@ -267,7 +267,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     if (run.status === 'ready') {
       if (working) Object.assign(run, { status: 'running', stage: 'build' });
       else if (!stages.isProven(run, await stages.headOf(run))) Object.assign(run, { status: 'running', stage: 'integrate' });
-      else stages.askLost(run);
+      else stages.askLost(run, tasks);
       return wants;
     }
     if (run.status === 'lead') await tellLead(run);

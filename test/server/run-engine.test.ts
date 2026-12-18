@@ -1184,12 +1184,18 @@ describe('the review stage', () => {
     const old: Run = { ...rest, status: 'ready', stage: 'ready', answered: undefined, decided: undefined, decisions: decisions.map(({ followed: _, ...d }) => d) };
     await saveRun(old);
     const asks = await drive(engine, reaches('user'));
-    expect(asks.questions).toMatchObject([{ options: ['Do it now', 'Leave it as it is'], text: expect.stringMatching(/nobody acted[^]*You answered: Fix now/) }]);
+    expect(asks.questions).toMatchObject([{ options: ['Do it now', 'Leave it as it is'], text: expect.stringMatching(/can't see that anyone acted[^]*You answered: Fix now/) }]);
     await engine.answer(id, asks.questions[0].id, 'Leave it as it is');
     await drive(engine, reaches('ready'));
     for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
     expect((await run()).status).toBe('ready');
     expect(turns.a).toBe(1);
+
+    // An agent the lead added later did it: nothing to ask.
+    const later = await addTask({ projectId: 'p', goal: 'x', checks: [], provider: 'claude' });
+    await saveRun({ ...old, taskIds: { ...old.taskIds, [later.id]: later.id }, agents: { ...old.agents, [later.id]: { phase: 'merged', attempts: 0 } } });
+    for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
+    expect((await run()).status).toBe('ready');
 
     told = [];
     await saveRun(old);
