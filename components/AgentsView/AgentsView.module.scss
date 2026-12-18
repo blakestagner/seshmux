@@ -11,12 +11,9 @@
   background: var(--bg);
 }
 
-.project {
-  min-width: 900px; // five readable columns; narrower screens scroll sideways
-}
-
 .projectHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin: 0 4px 8px;
@@ -28,9 +25,15 @@
 
 .board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(170px, 1fr)); // readable; a narrower screen scrolls sideways
   gap: 12px;
   align-items: start;
+
+  // Only the columns scroll there, so the lead and the run above them stay in view. Not on wide
+  // screens: a card that slides in from outside the columns would be cut off.
+  @media (max-width: 640px) {
+    overflow: auto hidden;
+  }
 }
 
 .column {
@@ -89,7 +92,7 @@
 }
 
 button.cardMain,
-.activity {
+.preview {
   cursor: pointer;
 }
 
@@ -97,6 +100,14 @@ button.cardMain,
   border-top: 1px solid var(--border);
   max-height: 320px;
   overflow-y: auto;
+}
+
+.agentActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 0 11px 9px;
 }
 
 .thinking,

@@ -635,6 +635,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         <button
           type="button"
           className={styles.cardMain}
+          title="Open terminal"
           onClick={() => openCard(card.ptyId)}
         >
           <span className={styles.cardTop}>
@@ -673,18 +674,11 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           </span>
         </button>
         {items.length > 0 ? (
-          <button
-            type="button"
-            className={styles.activity}
-            aria-expanded={open}
-            title={open ? 'Show latest only' : 'Show recent activity'}
-            onClick={() =>
-              setExpanded((cur) => {
-                const next = new Set(cur);
-                if (!next.delete(card.ptyId)) next.add(card.ptyId);
-                return next;
-              })
-            }
+          // The preview opens the terminal like the title does. Opened up, it is text to read and select.
+          <div
+            id={`activity-${id}`}
+            className={`${styles.activity} ${open ? '' : styles.preview}`}
+            onClick={open ? undefined : () => openCard(card.ptyId)}
           >
             {open ? (
               items.map((item, i) => (
@@ -698,8 +692,29 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                 {last.kind === 'tool' ? <span className={`${styles.tool} ${styles.oneLine}`}>{last.text}</span> : null}
               </>
             )}
-          </button>
+          </div>
         ) : null}
+        <div className={styles.agentActions}>
+          <Button variant="chip" onClick={() => openCard(card.ptyId)}>
+            Open terminal
+          </Button>
+          {items.length > 0 ? (
+            <Button
+              variant="link"
+              aria-expanded={open}
+              aria-controls={`activity-${id}`}
+              onClick={() =>
+                setExpanded((cur) => {
+                  const next = new Set(cur);
+                  if (!next.delete(card.ptyId)) next.add(card.ptyId);
+                  return next;
+                })
+              }
+            >
+              {open ? 'Show less' : 'Show more'}
+            </Button>
+          ) : null}
+        </div>
       </>
     );
   };
