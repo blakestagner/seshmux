@@ -216,7 +216,7 @@ describe('commandsHash', () => {
     symlinkSync(outside, join(dir, 'checks', 'linked'), 'junction');
     await expect(hashOf([check('ok')])).rejects.toThrow();
     writeFileSync(join(outside, 'x.js'), 'x');
-    await expect(commandsHash(dir, {} as RunSpec, [], ['checks/linked'])).rejects.toThrow(/lists no files/);
+    await expect(commandsHash(dir, {} as RunSpec, [], ['checks/linked/x.js'])).rejects.toThrow(/lists no files/);
     rmSync(join(dir, 'checks', 'linked'), { recursive: true });
     commit('.gitignore', 'local/');
     put('local/run.js', 'x');
