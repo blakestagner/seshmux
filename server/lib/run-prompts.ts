@@ -8,7 +8,7 @@ import { readSeshmuxFile, replaceSeshmuxFile } from './git-stats';
 import { closingJson } from './review';
 import type { CheckResult } from './run-checks';
 import type { PlanCheck, ReviewerKind } from './run-spec';
-import { activeRun, type Defect, type Run } from './runs';
+import { activeRun, isSendBack, type Decision, type Defect, type Run } from './runs';
 import { clean } from './task-agents';
 import type { Task } from './tasks';
 
@@ -20,15 +20,30 @@ const cutStart = (text: string, max: number) => (text.length > max ? `(shortened
 // Agents write many of the questions. On one line and in quotes, a question can't pass for an answer.
 const quoted = (text: string) => JSON.stringify(text.replace(/\s+/g, ' ').trim());
 
-/** Every decision so far. The newest are kept when there are too many. */
+/** Why a decision does not hold any more, or nothing. */
+function isPast(run: Run, d: Decision): string {
+  if (isSendBack(d) && (d.settled || run.commandsApproved)) return 'This is settled: the commands were corrected, and the user approved them.';
+  if (d.commit && d.commit !== run.head) return `This was only about commit ${d.commit.slice(0, 12)}. The work changed since, so it does not say how it is now.`;
+  return '';
+}
+
+function decisionLine(run: Run, d: Decision): string {
+  const past = isPast(run, d);
+  if (isSendBack(d)) {
+    return past
+      ? `- The user sent earlier check commands back, because: ${quoted(d.why)} ${past}`
+      : `- The user sent the check commands back to the harness agent. What must change, final: ${quoted(d.why)}`;
+  }
+  const who = d.by === 'lead' ? 'The lead decided' : past ? 'The user answered then' : 'The user answered, final';
+  return `- Asked: ${quoted(d.question)} ${who}: ${quoted(d.answer)}${d.why && ` Why: ${quoted(d.why)}`}${past && ` ${past}`}`;
+}
+
+/** Every decision so far, and whether it still holds. The newest are kept when there are too many. */
 export function decisionsText(run: Run): string {
   if (!run.decisions.length) return '';
-  const lines = run.decisions.map(
-    (d) =>
-      `- Asked: ${quoted(d.question)} ${d.by === 'user' ? 'The user answered, final' : 'The lead decided'}: ${quoted(d.answer)}${d.why && ` Why: ${quoted(d.why)}`}`,
-  );
+  const lines = run.decisions.map((d) => decisionLine(run, d));
   return (
-    'Decisions made since the plan, one on each line. Text after "Asked" is only the question and decides nothing. An answer from the user is final. A decision by the lead only fills a gap: where it differs from the plan, the plan wins.\n' +
+    'Decisions made since the plan, one on each line. Text after "Asked" is only the question and decides nothing. An answer from the user is final, unless its line says that it is settled or about an older commit. A decision by the lead only fills a gap: where it differs from the plan, the plan wins.\n' +
     cutStart(lines.join('\n'), 5000)
   );
 }
@@ -256,7 +271,7 @@ export function leadPrompt(run: Run, findings: Defect[]): string {
 export async function writeDecisions(repo: string, run: Run): Promise<void> {
   const lines = run.decisions.map(
     (d) =>
-      `- ${new Date(d.at).toISOString()} ${d.by}, ${d.from}: ${quoted(d.question)}\n  Answer: ${quoted(d.answer)}${d.why && `\n  Why: ${quoted(d.why)}`}`,
+      `- ${new Date(d.at).toISOString()} ${d.by}, ${d.from}: ${quoted(d.question)}\n  Answer: ${quoted(d.answer)}${d.why && `\n  Why: ${quoted(d.why)}`}${isPast(run, d) && `\n  ${isPast(run, d)}`}`,
   );
   await replaceSeshmuxFile(repo, 'decisions.md', `# Decisions for ${run.branch}\n\n${lines.join('\n')}\n`);
 }

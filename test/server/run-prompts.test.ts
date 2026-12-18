@@ -25,6 +25,34 @@ it('a question cannot pass for an answer by the user', () => {
   ]);
 });
 
+const sentBack = decision({ from: 'harness', question: 'Approve the check commands?', answer: 'No', why: 'use tsc', by: 'user' });
+
+it('commands the user sent back are open until others are approved, also in a run saved before that was kept', async () => {
+  const open = decisionsText(run(sentBack));
+  expect(open).toContain('What must change, final: "use tsc"');
+  for (const now of [
+    { ...run(sentBack), commandsApproved: 'hash' } as Run, // an old entry
+    run({ ...sentBack, settled: true }), // the approval was taken away again by a later change
+  ]) {
+    const text = decisionsText(now);
+    expect(text).toMatch(/earlier check commands back, because: "use tsc" This is settled/);
+    expect(text).not.toMatch(/"No"|, final:/);
+    await writeDecisions(repo, now);
+    expect(readFileSync(join(repo, '.seshmux/decisions.md'), 'utf8')).toMatch(/Answer: "No"\n  Why: "use tsc"\n  This is settled/);
+  }
+  // Sent back once more: only the new reason is open.
+  const again = decisionsText(run({ ...sentBack, settled: true }, { ...sentBack, why: 'add lint' }));
+  expect(again.match(/, final: .*/g)).toEqual([', final: "add lint"']);
+});
+
+it('an answer about one commit is final only for that commit', () => {
+  const d = decision({ question: 'Is it true?', answer: 'No', by: 'user', commit: 'aaa' });
+  expect(decisionsText({ ...run(d), head: 'aaa' })).toContain('The user answered, final: "No"');
+  const later = decisionsText({ ...run(d), head: 'bbb' });
+  expect(later).toContain('The user answered then: "No" This was only about commit aaa.');
+  expect(later).not.toContain(', final:');
+});
+
 it('keeps decisions and adds lessons in .seshmux', async () => {
   await writeDecisions(repo, run(decision()));
   await addLessons(repo, run(), 'first');

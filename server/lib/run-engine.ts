@@ -22,7 +22,7 @@ import { checkGit, checkHead, isUnmoved } from './run-head';
 import { addLessons, answerPrompt, leadPrompt, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
-import { activeRun, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
+import { activeRun, isSendBack, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
 import { agentPtys, clean, tell, type ListLivePtys, type WritePty } from './task-agents';
 import * as store from './tasks';
 import type { Task } from './tasks';
@@ -83,6 +83,8 @@ export function createRunEngine(deps: RunEngineDeps) {
   async function save(run: Run, before?: string): Promise<void> {
     await offer(run);
     if (run.status !== 'lead') run.leadSilent = undefined;
+    // Kept, because a later change of the commands takes the approval away again.
+    if (run.commandsApproved) for (const d of run.decisions) if (isSendBack(d)) d.settled = true;
     if (JSON.stringify(run) === before) return;
     await saveRun(run);
     deps.onChanged();
@@ -489,7 +491,9 @@ export function createRunEngine(deps: RunEngineDeps) {
     /** `hash` is the run's commandsOffered as the user read it, so nothing newer gets approved by it. */
     async approveCommands(id: string, hash: string): Promise<void> {
       let same = false;
+      let projectId = '';
       await change(id, ['approve-commands'], async (run) => {
+        projectId = run.projectId;
         same = !!hash && hash === run.commandsOffered && hash === (await approvalHash(run));
         if (!same) return; // saving offers what is there now
         run.commandsApproved = hash;
@@ -497,6 +501,7 @@ export function createRunEngine(deps: RunEngineDeps) {
         run.note = undefined;
       });
       if (!same) throw new Error('The commands or their files changed while you were reading. Look at them again.');
+      await copyDecisions(projectId);
     },
 
     async sendBackCommands(id: string, reason: string): Promise<void> {
@@ -516,7 +521,7 @@ export function createRunEngine(deps: RunEngineDeps) {
         const answer = required(text, 'The answer');
         projectId = run.projectId;
         run.questions = run.questions.filter((q) => q !== question);
-        run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now() });
+        run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now(), ...(question.check && { commit: question.check.commit }) });
         await stages.useAnswer(run, question, answer, answerPrompt);
         if (run.status === 'user' && !run.questions.length) run.status = 'running';
       });

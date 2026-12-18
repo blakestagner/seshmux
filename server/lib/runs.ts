@@ -42,7 +42,12 @@ export interface Decision {
   why: string;
   by: 'lead' | 'user';
   at: number;
+  commit?: string; // it says something about this commit only
+  settled?: true; // the commands the user sent back were corrected and approved
 }
+
+export const SEND_BACK = 'Approve the check commands?';
+export const isSendBack = (d: Decision): boolean => d.by === 'user' && d.question === SEND_BACK && d.answer === 'No';
 
 export interface RunQuestion {
   id: string;

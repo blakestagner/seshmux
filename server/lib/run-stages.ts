@@ -11,7 +11,7 @@ import type { AgentReport } from './run-report';
 import { commandsBackPrompt, judgePrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
 import type { Apply } from './run-agents';
 import { settleHead } from './run-head';
-import { STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
+import { SEND_BACK, STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
 import { git } from './workspaces';
 
 const REVIEW_ROUNDS = 2;
@@ -312,7 +312,7 @@ export function sendBackCommands(run: Run, reason: string): void {
   const harness = keyOf(run, 'harness');
   if (!harness) throw new Error('These commands are from the plan. Change them there.');
   reopen(run, harness, commandsBackPrompt(run, reason));
-  run.decisions.push({ from: run.stage, question: 'Approve the check commands?', answer: 'No', why: reason, by: 'user', at: Date.now() });
+  run.decisions.push({ from: run.stage, question: SEND_BACK, answer: 'No', why: reason, by: 'user', at: Date.now() });
   Object.assign(run, { status: 'running', commandsApproved: undefined, note: undefined });
 }
 
@@ -354,7 +354,7 @@ export async function accept(run: Run, reason: string, target: AcceptTarget): Pr
     ...checks.map((r) => run.commands.find((c) => c.id === r.checkId)?.name ?? r.checkId),
     ...defects.map((d) => `${d.location}, ${d.actual}`),
   ];
-  run.decisions.push({ from: run.stage, question: `Accepted: ${names.join('; ')}`, answer: 'Left as it is.', why: reason, by: 'user', at: Date.now() });
+  run.decisions.push({ from: run.stage, question: `Accepted: ${names.join('; ')}`, answer: 'Left as it is.', why: reason, by: 'user', at: Date.now(), ...(checks.length && { commit }) });
   const done = checks.length === failed.length && defects.length === open.length;
   if (done && harness) run.baseline = true;
   return done;

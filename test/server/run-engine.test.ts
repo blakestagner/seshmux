@@ -10,6 +10,7 @@ import { _resetPlansForTest, approvePlan, getPlan, proposePlan } from '../../ser
 import { createReviewer, defaultBase } from '../../server/lib/review';
 import { createRunEngine } from '../../server/lib/run-engine';
 import type { PlanAgent, RunSpec } from '../../server/lib/run-spec';
+import { runBrief } from '../../server/lib/run-prompts';
 import { setCommands } from '../../server/lib/run-stages';
 import { _resetRunsForTest, activeRun, listRuns, saveRun, type Run, type StageDecision } from '../../server/lib/runs';
 import { createStarter } from '../../server/lib/task-start';
@@ -314,11 +315,22 @@ describe('a run', () => {
     await engine.sendBackCommands(id, 'use verify.js');
     const second = await drive(engine, (r) => !!r.commandsOffered && r.commandsOffered !== first.commandsOffered);
     expect(told.at(-1)!.text).toContain('did not approve them:\n\nuse verify.js');
+    const task = await taskOf('h');
+    expect(await runBrief(task)).toContain('What must change, final: "use verify.js"'); // also when it has to be opened again
     expect(second).toMatchObject({ results: [], commands: [{ command: has('src/a/x', 'good') }, {}], decisions: [{ answer: 'No', why: 'use verify.js', by: 'user' }] });
     await expect(engine.approveCommands(id, first.commandsOffered!)).rejects.toThrow(/Look at them again/);
     await approveNow(engine);
     await expect(engine.sendBackCommands(id, 'too late')).rejects.toThrow(/does not wait for that/);
-    await drive(engine, (r) => r.stage === 'build');
+    expect(readFileSync(join(repo, '.seshmux/decisions.md'), 'utf8')).toContain('This is settled');
+    [asked, launches] = [[], []];
+    await drive(engine, (r) => r.agents.b.phase === 'merged');
+    const prompts = [...launches.map((l) => l.firstPrompt), ...asked.map((x) => x.prompt)];
+    expect(launches.length).toBeGreaterThan(2);
+    expect(asked.length).toBeGreaterThan(2);
+    for (const p of prompts) {
+      expect(p).toContain('because: "use verify.js" This is settled');
+      expect(p).not.toContain('final: "No"');
+    }
   }, 60_000);
 
   it('asks for approval again when a check file changes later, and runs nothing until then', async () => {
@@ -571,6 +583,7 @@ describe('integrate', () => {
     }
     expect((await run()).accepted).toEqual([]);
     await engine.acceptFailure(id, 'fine', { checkId: 'a' });
+    expect((await run()).decisions).toMatchObject([{ commit: (await run()).head }]);
     expect(await run()).toMatchObject({ status: 'exhausted', accepted: [{ checkId: 'a' }] });
     await expect(engine.acceptFailure(id, 'fine', { checkId: 'a' })).rejects.toThrow(/nothing like that/);
     await engine.acceptFailure(id, 'fine too', { checkId: 'b' });
@@ -617,6 +630,7 @@ describe('integrate', () => {
     await expect(engine.answer(id, asks.questions[0].id, 'Yes and no')).rejects.toThrow(/Choose one of/);
     await engine.answer(id, asks.questions[0].id, 'Yes\nLooked at it on my phone');
     expect((await drive(engine, reaches('ready'))).results).toMatchObject([{ checkId: 'look', ok: true, by: 'user' }]);
+    expect((await run()).decisions).toMatchObject([{ commit: asks.head }]); // and for no later one
   }, 60_000);
 
   describe('a harness that replaces its commands without a new commit', () => {
