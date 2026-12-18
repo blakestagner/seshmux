@@ -92,7 +92,7 @@ describe('parseSpec', () => {
   it('refuses commands that would not show exactly as they run', () => {
     const command = (c: string) => () => parseSpec(spec({ checks: [{ ...spec().checks[0], command: c }] }));
     expect(command('npm test && echo ok')).not.toThrow();
-    for (const bad of ['', 'a\nb', 'a\rb', 'a\u001b[2Kb', 'a\u202eb', 'a\u200bb', 'a\u2028b', 'x'.repeat(1001)]) {
+    for (const bad of ['', 'a\nb', 'a\rb', 'a\u001b[2Kb', 'a\u202eb', 'a\u200bb', 'a\u2028b', 'a\u3164b', 'a\ufe0fb', 'a\u2800b', 'a\u00a0b', 'x'.repeat(1001)]) {
       expect(command(bad), JSON.stringify(bad.slice(0, 9))).toThrow(/command of check unit/);
     }
     expect(() => parseSpec(spec({ setup: 'a\nb' }))).toThrow(/setup/);

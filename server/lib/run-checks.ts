@@ -3,17 +3,16 @@
 // and a result only counts for a commit that was there, unchanged, from start to end.
 //
 // Approval covers the command text and the harness's files. It does not cover the rest of the
-// project, which a command such as `npm test` also runs, nor harness files that git ignores.
+// project, which a command such as `npm test` also runs.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { lstat, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { PlanCheck, RunSpec } from './run-spec';
 import { clean } from './task-agents';
-import { isOwned } from './tasks';
+import { isOwned, sharedPath } from './tasks';
 import { git } from './workspaces';
 
 export interface CheckResult {
@@ -92,14 +91,20 @@ export async function commandsHash(
   const owns = harnessOwns.map((p) => p.toLowerCase());
   const covered = (file: string) => isOwned(file.toLowerCase(), owns);
   const names = async (...args: string[]) => (await git(dir, ['ls-files', '-z', ...args])).split('\0');
-  const [tree, index, untracked] = await Promise.all([treeOf(dir), names(), names('-o', '--exclude-standard')]);
+  const [tree, index, untracked, ignored] = await Promise.all([
+    treeOf(dir),
+    names(),
+    names('-o', '--exclude-standard'),
+    names('-o', '-i', '--exclude-standard', '--directory'), // a fully ignored folder is one entry
+  ]);
+  // Refused, not hashed: they differ between worktrees, so approving again would not help.
+  const hidden = ignored
+    .map((p) => p.replace(/\/$/, ''))
+    .find((p) => p && path.posix.basename(p) !== '.DS_Store' && sharedPath([p.toLowerCase()], owns));
+  if (hidden) throw new Error(`git ignores ${hidden}, so approval cannot cover it. Keep it out of the check files.`);
 
   const head = tree.filter((entry) => covered(pathOf(entry)));
   const files = [...new Set([...head.map(pathOf), ...index, ...untracked])].filter(covered).sort();
-  const unseen = harnessOwns.find(
-    (own) => existsSync(path.join(dir, own)) && !files.some((f) => isOwned(f.toLowerCase(), [own.toLowerCase()])),
-  );
-  if (unseen) throw new Error(`git does not list ${unseen}, so approval cannot cover it. Is it ignored?`);
 
   const disk: [string, string][] = [];
   for (const file of files) disk.push([file, await diskHash(dir, file)]);
@@ -140,7 +145,9 @@ process.on('exit', () => active.forEach(killTree));
 /** What seshmux sets for itself is not the user's: `npm ci` skips dev packages in production. */
 function userEnv(): NodeJS.ProcessEnv {
   const own = /^(SESHMUX_.*|NODE_ENV|PORT)$/i;
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !own.test(name))) as NodeJS.ProcessEnv;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !own.test(name)));
+  // Python's cache files beside a check script would be files that approval cannot cover.
+  return { ...env, PYTHONDONTWRITEBYTECODE: '1' } as unknown as NodeJS.ProcessEnv;
 }
 
 function runCommand(dir: string, command: string, timeoutMs: number): Promise<{ ok: boolean; output: string }> {
@@ -206,6 +213,21 @@ const LOCKFILES = new Set([
   'poetry.lock', 'uv.lock', 'Pipfile.lock', 'pdm.lock', 'requirements.txt', 'gradle.lockfile', 'Podfile.lock',
 ]);
 
+/** Throws when what is on disk is not the commit, because a result would not be about it. */
+async function mustMatchCommit(dir: string, untracked: 'normal' | 'no'): Promise<void> {
+  const [flags, status] = await Promise.all([
+    git(dir, ['ls-files', '-v', '-z']),
+    git(dir, [
+      'status', '--porcelain', '-z', '--no-renames', `--untracked-files=${untracked}`, '--', '.', ':(exclude).seshmux',
+    ]),
+  ]);
+  // Lower case is assume-unchanged and S is skip-worktree: git status leaves both out.
+  const hidden = flags.split('\0').filter((l) => /^[a-zS] /.test(l)).map((l) => l.slice(2));
+  if (hidden.length) throw new Error(`git is told to ignore changes in: ${hidden.slice(0, 5).join(', ')}`);
+  const files = status.split('\0').filter(Boolean).map((l) => l.slice(3));
+  if (files.length) throw new Error(`The results would not count, because these are not committed: ${files.slice(0, 5).join(', ')}`);
+}
+
 /**
  * Runs the setup command when it is due, then each command in order. `hash` must be commandsHash
  * over these same commands; it is asked again right before each one runs. Throws ApprovalChanged
@@ -224,20 +246,14 @@ export async function runChecks(
   const run = async (command: string) => {
     if (!approved || (await opts.hash()) !== approved) throw new ApprovalChanged();
     if ((await headOf(dir)) !== commit) throw new HeadMoved();
+    await mustMatchCommit(dir, 'no'); // the command before this one may have changed a file
     const result = await runCommand(dir, command, timeoutMs);
     if ((await headOf(dir)) !== commit) throw new HeadMoved();
     return result;
   };
 
   if (!approved || (await opts.hash()) !== approved) throw new ApprovalChanged();
-  // With other changes on disk, a result would not be about the commit.
-  const dirty = await git(dir, [
-    'status', '--porcelain', '-z', '--no-renames', '--untracked-files=normal', '--', '.', ':(exclude).seshmux',
-  ]);
-  if (dirty) {
-    const files = dirty.split('\0').filter(Boolean).map((l) => l.slice(3));
-    throw new Error(`The checks did not run, because these are not committed: ${files.slice(0, 5).join(', ')}`);
-  }
+  await mustMatchCommit(dir, 'normal');
 
   if (setup) {
     const locks = (await treeOf(dir)).filter((entry) => LOCKFILES.has(path.posix.basename(pathOf(entry))));
@@ -257,5 +273,6 @@ export async function runChecks(
     const { ok, output } = await run(command);
     results.push({ checkId: id, commit, ok, output, at: Date.now(), by: 'command' });
   }
+  await mustMatchCommit(dir, 'no');
   return { results };
 }

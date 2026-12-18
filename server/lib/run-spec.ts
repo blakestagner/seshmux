@@ -94,7 +94,7 @@ export function parseCommand(v: unknown, what: string): string {
   const out = typeof v === 'string' ? v.trim() : '';
   if (!out) throw new Error(`${what} is missing`);
   if (out.length > COMMAND_MAX) throw new Error(`${what} is over ${COMMAND_MAX} characters`);
-  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(out)) throw new Error(`${what} must be one line without hidden characters`);
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/u.test(out)) throw new Error(`${what} must be one line without hidden characters`);
   return out;
 }
 

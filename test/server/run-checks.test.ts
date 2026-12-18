@@ -129,6 +129,27 @@ describe('runChecks', () => {
     expect(logged()).toBe('ok');
   });
 
+  it('refuses a change that git status is told to leave out', async () => {
+    commit('src/a.js', 'x');
+    for (const flag of ['assume-unchanged', 'skip-worktree']) {
+      git('update-index', `--${flag}`, 'src/a.js');
+      put('src/a.js', 'changed');
+      await expect(run([check('ok')])).rejects.toThrow(/ignore changes in: src\/a\.js/);
+      git('update-index', `--no-${flag}`, 'src/a.js');
+      git('checkout', '-q', 'src/a.js');
+    }
+    expect(logged()).toBe('');
+  });
+
+  it('throws everything away when a command changes a committed file', async () => {
+    commit('src/a.js', 'x');
+    script('edit', `require('fs').writeFileSync('src/a.js', 'changed')`);
+    await expect(run([check('edit'), check('ok')])).rejects.toThrow(/not committed: src\/a\.js/);
+    expect(logged()).toBe('');
+    git('checkout', '-q', 'src/a.js');
+    await expect(run([check('ok'), check('edit')])).rejects.toThrow(/not committed: src\/a\.js/);
+  });
+
   it('runs setup first, and again only when a lockfile changes', async () => {
     script('setup', note('setup'));
     const go = () => run([check('ok')], { setup: 'node checks/setup.js' });
@@ -192,7 +213,10 @@ describe('commandsHash', () => {
     rmSync(join(dir, 'checks', 'linked'), { recursive: true });
     commit('.gitignore', 'local/');
     put('local/run.js', 'x');
-    await expect(commandsHash(dir, {} as RunSpec, [], ['local'])).rejects.toThrow(/does not list local/);
+    await expect(commandsHash(dir, {} as RunSpec, [], ['local'])).rejects.toThrow(/git ignores local/);
+    writeFileSync(join(dir, '.git', 'info', 'exclude'), 'planted.js\n');
+    put('checks/planted.js', 'x');
+    await expect(hashOf([check('ok')])).rejects.toThrow(/git ignores checks\/planted\.js/);
     await expect(commandsHash(join(dir, 'checks'), {} as RunSpec, [], [])).rejects.toThrow(/not the root/);
     await expect(commandsHash(outside, {} as RunSpec, [], [])).rejects.toThrow();
   });
