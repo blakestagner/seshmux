@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { boardItems, botColors, suggestProject } from '../../lib/client/task-board';
+import { agentLabel, boardItems, botColors, suggestProject } from '../../lib/client/task-board';
 import type { Task } from '../../lib/client/api';
 import { mergeLive, rollup, type AgentCardData } from '../../lib/client/status-rollup';
 
@@ -86,4 +86,13 @@ describe('suggestProject', () => {
     expect(suggestProject('', [], choices)).toBe('');
     expect(suggestProject('q', items, [{ id: 'first' }, { id: 'p' }])).toBe('');
   });
+});
+
+it('titles an agent tab from what the server knows, so a reload changes nothing', () => {
+  const label = (ptyId: string, branch: string | null = 'main') =>
+    agentLabel('app', { ptyId, branch }, [task('t', { ptyId: 'a', branch: 'agent/parser' })], [{ projectId: 'p', ptyId: 'l' }]);
+  expect(label('l')).toBe('app · lead');
+  expect(label('a', null)).toBe('app · agent/parser'); // its session is not known yet
+  expect(label('w', 'agent/other')).toBe('app · agent/other'); // started without a task
+  expect(label('chat')).toBe('app');
 });

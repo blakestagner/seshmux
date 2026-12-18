@@ -17,6 +17,19 @@ export interface BoardItem {
   column: BoardColumn;
 }
 
+/** An agent's tab title, the same when it starts and after a reload. */
+export function agentLabel(
+  project: string,
+  agent: { ptyId: string; branch?: string | null },
+  tasks: Task[],
+  leads: Lead[],
+): string {
+  if (leads.some((l) => l.ptyId === agent.ptyId)) return `${project} · lead`;
+  const own = agent.branch?.startsWith('agent/') ? agent.branch : null; // not the project's own branch
+  const branch = tasks.find((t) => t.ptyId === agent.ptyId)?.branch ?? own;
+  return branch ? `${project} · ${branch}` : project;
+}
+
 function columnOf(task: Task | undefined, agent: AgentCardData | undefined): BoardColumn {
   if (!agent) {
     if (task?.state !== 'started') return 'todo';

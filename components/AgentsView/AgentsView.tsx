@@ -13,7 +13,7 @@ import { boardsByProject, mergeLive, rollup, type AgentCardData } from '../../li
 import { openLive } from '../../lib/client/dismissed';
 import { closedLeadActions, leadState, needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
 import type { NIStatus } from '../../lib/client/ws';
-import { boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
+import { agentLabel, boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
   CONNECTION_LOST,
   ConnectionLost,
@@ -401,7 +401,10 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     const tab = state.tabs.find((t) => t.kind === 'term' && t.ptyId === ptyId);
     const session = live.find((l) => l.ptyId === ptyId);
     if (tab) dispatch({ type: 'activateTab', id: tab.id });
-    else if (session) openLive(session, state.projects, dispatch);
+    else if (session) {
+      const project = state.projects.find((p) => p.id === session.projectId)?.name;
+      openLive(session, state.projects, dispatch, project && agentLabel(project, session, tasks ?? [], leads));
+    }
     else return;
     dispatch({ type: 'setView', view: 'tabs' });
   }

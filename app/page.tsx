@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, dismissalKey, type Tab } from '../lib/client/store';
 import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, getTasks, isOutdated, startScratchTerminal, killScratchTerminal, endTermSession, promoteLead, type SearchHit, type LiveSession } from '../lib/client/api';
 import { openLive, pruneDismissed, readDismissed } from '../lib/client/dismissed';
+import { agentLabel } from '../lib/client/task-board';
 import { readTabLayout, persistTabLayout, orderByLayout, minimizedFromLayout, type TabLayoutEntry } from '../lib/client/tab-layout';
 import { openEventsSocket } from '../lib/client/ws';
 import {
@@ -530,8 +531,9 @@ function AppShell() {
     Promise.all([
       getProjects(),
       getLive().catch(() => ({ live: [] as LiveSession[], authoritative: false })),
+      getTasks().catch(() => ({ tasks: [], leads: [] })), // only for the titles
     ])
-      .then(([projects, liveRes]) => {
+      .then(([projects, liveRes, { tasks, leads }]) => {
         const { live } = liveRes;
         dispatch({ type: 'setProjects', projects });
         // An empty live list means "nothing is running" ONLY when the server
@@ -567,7 +569,7 @@ function AppShell() {
           // equals any project.path (folded into the parent), so the path match alone
           // left the tab keyed on a raw cwd that no bridge/session lookup understands.
           const proj = projects.find((p) => p.id === s.projectId) ?? projects.find((p) => p.path === s.cwd);
-          const label = proj?.name ?? s.cwd.split('/').filter(Boolean).pop() ?? 'session';
+          const label = agentLabel(proj?.name ?? s.cwd.split('/').filter(Boolean).pop() ?? 'session', s, tasks, leads);
           dispatch({
             type: 'openTerm',
             ptyId: s.ptyId,
@@ -962,7 +964,8 @@ function AppShell() {
     setPromoteError(null);
     try {
       const { ptyId: by, error } = await promoteLead(projectId, ptyId, model);
-      dispatch({ type: 'replaceTerm', ptyId, by });
+      const name = state.projects.find((p) => p.id === projectId)?.name;
+      dispatch({ type: 'replaceTerm', ptyId, by, label: name && `${name} · lead` });
       if (error) setPromoteError(error);
     } catch (e) {
       setPromoteError(e instanceof Error ? e.message : 'could not turn this chat into the lead');

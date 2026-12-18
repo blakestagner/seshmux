@@ -456,6 +456,7 @@ describe('replaceTerm', () => {
     expect(s.tabs[1].ni).toBeUndefined(); // the old terminal's status and tmux name are not the new one's
     expect(s.tabs[1].tmuxName).toBeNull();
     expect(s.activeTab).toBe('term-n');
+    expect(reducer(s, { type: 'replaceTerm', ptyId: 'n', by: 'm', label: 'app · lead' }).tabs[1].label).toBe('app · lead');
   });
 
   it('leaves another active tab alone, never doubles a tab, and ignores an unknown terminal', () => {
