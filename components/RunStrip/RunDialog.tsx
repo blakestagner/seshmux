@@ -34,6 +34,8 @@ const TITLE = {
   stop: 'Stop this run?',
 };
 
+const SEND_BACK = 'send-back';
+
 export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
   const radio = useId();
   // The commands as they were when this opened: they may not change under the reader's eyes, and
@@ -41,7 +43,7 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
   const [read, setRead] = useState(run);
   const [option, setOption] = useState('');
   const [note, setNote] = useState('');
-  const [accepting, setAccepting] = useState<string | null>(null); // the failure whose reason is being written
+  const [reasonFor, setReasonFor] = useState<string | null>(null); // the failure being accepted, or SEND_BACK
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,7 +53,7 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
     try {
       await runAction(run.id, action, body);
       if (!stay) onClose();
-      setAccepting(null);
+      setReasonFor(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'something went wrong');
     }
@@ -63,6 +65,7 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
   const changed = ask.kind === 'commands' && run.commandsOffered !== read.commandsOffered;
   const commands = read.commands.filter((c) => c.command);
   const judged = read.commands.length - commands.length;
+  const hasHarness = run.spec.agents.some((a) => a.role === 'harness'); // only it can offer new ones
   const failures = openFailures(run);
   const untested = notTested(run, tasks);
   const agentName = question?.agent ? runAgents(run, tasks).find((a) => a.key === question.agent)?.name : undefined;
@@ -95,6 +98,15 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
             <div className={styles.dim}>
               If a command or one of the harness agent&apos;s files changes later, you are asked again.
             </div>
+            {reasonFor === SEND_BACK ? (
+              <label className={styles.field}>
+                <span>What must change?</span>
+                <span className={styles.dim}>
+                  The harness agent gets this and will offer new commands. None of these runs, and you are asked again.
+                </span>
+                <TextInput value={note} onChange={setNote} multiline={3} autoFocus />
+              </label>
+            ) : null}
             {changed ? (
               <div role="alert">
                 <Notice tone="warning">
@@ -158,14 +170,14 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
                   <li key={key} className={styles.failure}>
                     {row ? <CheckResults rows={[row]} /> : null}
                     <Defects run={run} tasks={tasks} defects={defects} />
-                    {accepting === key ? (
+                    {reasonFor === key ? (
                       <>
                         <label className={styles.field}>
                           <span className={styles.dim}>Why is this acceptable? The reason is kept with the results.</span>
                           <TextInput value={note} onChange={setNote} multiline={2} autoFocus />
                         </label>
                         <div className={styles.actions}>
-                          <Button disabled={busy} onClick={() => setAccepting(null)}>
+                          <Button disabled={busy} onClick={() => setReasonFor(null)}>
                             Don&apos;t accept
                           </Button>
                           <Button
@@ -184,7 +196,7 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
                           disabled={busy}
                           title={`Accept ${name}`}
                           onClick={() => {
-                            setAccepting(key);
+                            setReasonFor(key);
                             setNote('');
                           }}
                         >
@@ -238,14 +250,30 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
         <div className={styles.actions}>
           <Button onClick={onClose}>{ask.kind === 'ready' ? 'Close' : 'Cancel'}</Button>
           {ask.kind === 'blocked' || ask.kind === 'exhausted' ? stop : null}
-          {ask.kind === 'commands' ? (
+          {ask.kind === 'commands' && reasonFor === SEND_BACK ? (
             <Button
               variant="primary"
-              disabled={busy || changed || !read.commandsOffered}
-              onClick={() => void send('approve-commands', { hash: read.commandsOffered })}
+              disabled={busy || changed || !note.trim()}
+              onClick={() => void send('send-back-commands', { reason: note.trim() })}
             >
-              Approve and run
+              Send back
             </Button>
+          ) : null}
+          {ask.kind === 'commands' && reasonFor !== SEND_BACK ? (
+            <>
+              {hasHarness ? (
+                <Button disabled={busy || changed} onClick={() => setReasonFor(SEND_BACK)}>
+                  Send back…
+                </Button>
+              ) : null}
+              <Button
+                variant="primary"
+                disabled={busy || changed || !read.commandsOffered}
+                onClick={() => void send('approve-commands', { hash: read.commandsOffered })}
+              >
+                Approve and run
+              </Button>
+            </>
           ) : null}
           {ask.kind === 'question' && question ? (
             <Button

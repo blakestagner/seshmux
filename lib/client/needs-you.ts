@@ -56,8 +56,12 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
           : need('question', `Question: ${q.text}`, { questionId: q.id }),
       );
     }
-  } else if (status === 'lead' && !leads.some((l) => l.projectId === projectId)) {
-    out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
+  } else if (status === 'lead') {
+    const lead = leads.find((l) => l.projectId === projectId);
+    if (!lead) out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
+    else if (run.leadSilent) {
+      out.push(need('lead', 'The lead agent was asked twice and has not decided how the run goes on', { ptyId: lead.ptyId }));
+    }
   } else if (status === 'blocked') {
     out.push(need('blocked', run.note ?? 'The run stopped and needs you'));
   } else if (status === 'exhausted') {

@@ -55,6 +55,7 @@ export interface Run {
   reviewRounds: number;
   taskIds: Record<string, string>; // agent key -> task id. An agent added later has its task id as key.
   agents: Record<string, AgentState>;
+  leadSilent?: boolean; // the lead was asked twice and did not decide
   commandsOffered?: string; // fingerprint of the commands waiting for approval
   commands: PlanCheck[];
   results: CheckResult[];

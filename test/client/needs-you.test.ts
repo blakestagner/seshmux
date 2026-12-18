@@ -87,6 +87,14 @@ describe('needsYou for runs', () => {
     expect(of({ status: 'ready' })[0][0]).toBe('ready');
   });
 
+  it('opens the terminal of a lead that did not answer, and reopens a closed one', () => {
+    const leads: Lead[] = [{ projectId: 'q', ptyId: 'other' }, { projectId: 'p', ptyId: 'l' }];
+    const silent = run({ status: 'lead', leadSilent: true });
+    expect(needsYou([], [], [silent], leads)).toMatchObject([{ kind: 'lead', ptyId: 'l', runId: 'r' }]);
+    expect(needsYou([], [], [silent], [])[0].ptyId).toBeUndefined();
+    expect(of({ status: 'running', leadSilent: true }, leads)).toEqual([]);
+  });
+
   it('lists each question, and a check nobody could confirm', () => {
     const q = { options: [], recommendation: '' };
     expect(

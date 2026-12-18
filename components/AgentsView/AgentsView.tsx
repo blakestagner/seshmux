@@ -587,14 +587,19 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               <div key={id} className={styles.doneRow}>
                 <span className={styles.doneGoal}>{task!.goal}</span>
                 {task!.merged ? <span className={styles.owns}>in {task!.base}</span> : null}
-                <Button
-                  variant="link"
-                  disabled={busy.has(id)}
-                  onClick={() => void act(task!, () => updateTask(id, { state: 'open' }))}
-                >
-                  Reopen
-                </Button>
-                {renderDelete(task!)}
+                {/* A run goes by its tasks: without one, or with one opened again, it would wait forever. */}
+                {isManaged(runs, task!) ? null : (
+                  <>
+                    <Button
+                      variant="link"
+                      disabled={busy.has(id)}
+                      onClick={() => void act(task!, () => updateTask(id, { state: 'open' }))}
+                    >
+                      Reopen
+                    </Button>
+                    {renderDelete(task!)}
+                  </>
+                )}
               </div>
             ))
           : null}

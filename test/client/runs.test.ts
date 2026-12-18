@@ -81,6 +81,13 @@ it('a run is over once it is stopped or its branch is finished', () => {
   expect(currentRuns([run({ status: 'stopped' })], [plan({})])).toEqual([]);
 });
 
+it('keeps hold of its finished tasks until it is over', () => {
+  const plans: Plan[] = [{ projectId: 'p', contract: '', approved: true, branch: 'f', dir: '/wt' }];
+  const held = (over: Partial<Run>) => isManaged(currentRuns([run(over)], plans), { id: 'ta' }); // 'a' is merged
+  expect(['running', 'paused', 'ready'].map((status) => held({ status: status as Run['status'] }))).toEqual([true, true, true]);
+  expect(held({ status: 'stopped' })).toBe(false);
+});
+
 it('collects what agents did not test, knows its own tasks, and puts the chosen option on the first line', () => {
   const r = run();
   r.agents.a.report = { status: 'done', commit: 'c', summary: '', notTested: ['Safari'], questions: [] };
