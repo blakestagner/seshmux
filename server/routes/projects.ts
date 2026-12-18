@@ -63,7 +63,7 @@ async function liveOnlyProjects(known: Iterable<Project>): Promise<Project[]> {
   const entries = await readEntries().catch(() => []);
   const out = new Map<string, Project>();
   for (const e of entries) {
-    if (!e.cwd) continue;
+    if (!e.cwd || e.endedAt) continue; // crashed: kept only for the next start
     // A WORKTREE session's ledger cwd is the worktree dir (workspaces.ts spawns with
     // projectPath: dir), while scan.ts folds such a project onto its PARENT repo path
     // and never lists the worktree on its own — "no rail sprout of one project group

@@ -9,7 +9,7 @@ import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
 import { _resetTasksForTest, updateTask } from '../../server/lib/tasks';
 import type { PromoteDeps } from '../../server/lib/lead-promote';
 import { _resetLeadsForTest, listLeads, saveLead } from '../../server/lib/leads';
-import { _resetLedgerForTest, addEntry, updateEntry } from '../../server/lib/live-ledger';
+import { _resetLedgerForTest, addEntry, readEntries, updateEntry } from '../../server/lib/live-ledger';
 import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
 import { _resetRunsForTest, saveRun, type Run } from '../../server/lib/runs';
 import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
@@ -398,6 +398,7 @@ describe('POST /api/leads/promote', () => {
 
   it('saves the lead, ends the old terminal, and only then resumes the session with the tools', async () => {
     expect(await promote()).toMatchObject({ code: 200, body: { ptyId: 'new-1' } });
+    expect((await readEntries()).some((e) => e.ptyId === 'chat')).toBe(false); // or its exit could restore it as a crash
     expect(log).toEqual(['kill chat, lead sess', 'resume sess lead sonnet true, 0 open']);
     expect(await listLeads()).toMatchObject([{ projectId: 'p', sessionId: 'sess', model: 'sonnet' }]);
   });

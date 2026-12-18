@@ -27,7 +27,7 @@ import {
 } from './lib/needs-input';
 import { renderScreen } from './lib/render-screen';
 import { startWatching, type WatchEvent, type Watcher } from './lib/store/watch';
-import { removeByPtyId } from './lib/live-ledger';
+import { recordExit } from './lib/live-ledger';
 import { bindSessionFromWatch } from './lib/ledger-binding';
 import { scratchPtyIds as defaultScratchPtyIds } from './lib/scratch-store';
 import { handleScratchOnExit } from './lib/scratch';
@@ -378,10 +378,10 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         if (soFar !== undefined) unread.set(e.ptyId, soFar + e.data);
         else classifyData(e.ptyId, e.data);
       } else if (e.event === 'exit') {
-        // Any PTY exit (clean finish or user kill) drops its ledger entry — the
-        // ONLY removal trigger. Tab-close reaches it the same way as any other
-        // kill: it ends the PTY, and the exit does the removal.
-        void removeByPtyId(e.ptyId).catch(() => {});
+        // A clean exit drops the ledger entry; a crash keeps it for the next start.
+        // Tab close drops it in DELETE /api/term/:ptyId, since a killed PTY exits non-zero.
+        console.error(`[seshmux] pty ${e.ptyId} exited with code ${e.code}`);
+        void recordExit(e.ptyId, e.code).catch((err) => console.error('[seshmux] ledger exit failed:', err));
         statusByPty.delete(e.ptyId);
         niStateByPty.delete(e.ptyId);
         attached.delete(e.ptyId);

@@ -20,6 +20,7 @@ async function syncLedgerAtShutdown(): Promise<void> {
       const { ptys } = await withTimeout(conn.list(), 500, 'list timed out');
       const entries = await readEntries();
       for (const en of entries) {
+        if (en.endedAt) continue; // interrupted: the next start restores it
         const hit = en.tmuxName
           ? ptys.find((p) => p.tmuxName === en.tmuxName)
           : ptys.find((p) => p.ptyId === en.ptyId);
@@ -428,6 +429,9 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   const nextUpgrade = app.getUpgradeHandler();
   f.setNotFoundHandler((req, reply) => {
     reply.hijack();
+    // Chrome groups pages by site and ignores the port, so a busy localhost:3000 in the preview
+    // panel would share this page's thread and freeze every terminal. This asks for our own process.
+    reply.raw.setHeader('Origin-Agent-Cluster', '?1');
     if ((req.raw.headers.upgrade ?? '').toLowerCase() === 'websocket') {
       nextUpgrade(req.raw, req.raw.socket, Buffer.alloc(0));
       return;

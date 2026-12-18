@@ -185,10 +185,12 @@ proc.onData((data) => {
   send({ event: 'data', data });
 });
 
-proc.onExit(({ exitCode }) => {
-  exited = { code: exitCode };
+proc.onExit(({ exitCode, signal }) => {
+  // posix reports a signal kill as exit code 0; use the shell's 128+signal so it isn't a clean exit.
+  const code = exitCode || (signal ? 128 + signal : 0);
+  exited = { code };
   if (client && !client.destroyed) exitKnown = true;
-  send({ event: 'exit', code: exitCode });
+  send({ event: 'exit', code });
   scheduleCleanup(exitKnown ? EXIT_GRACE_KNOWN_MS : EXIT_GRACE_MS);
 });
 

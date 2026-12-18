@@ -303,10 +303,11 @@ export default function TerminalPane({
     let unregisterSend: (() => void) | null = null;
 
     (async () => {
-      const [{ Terminal }, { FitAddon }, { WebLinksAddon }] = await Promise.all([
+      const [{ Terminal }, { FitAddon }, { WebLinksAddon }, { WebglAddon }] = await Promise.all([
         import('@xterm/xterm'),
         import('@xterm/addon-fit'),
         import('@xterm/addon-web-links'),
+        import('@xterm/addon-webgl'),
       ]);
       if (disposed || !mountRef.current) return;
 
@@ -335,6 +336,12 @@ export default function TerminalPane({
         }),
       );
       term.open(mountRef.current);
+      // GPU drawing. Without WebGL, or once the browser drops the context, xterm uses the DOM.
+      try {
+        const webgl = new WebglAddon();
+        webgl.onContextLoss(() => webgl.dispose());
+        term.loadAddon(webgl);
+      } catch {}
       focusRef.current = () => term?.focus();
       // The reveal effect above already fired (its rAF beats these dynamic
       // imports), so claim focus here too — otherwise a freshly opened tab

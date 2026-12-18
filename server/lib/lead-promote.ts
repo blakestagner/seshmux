@@ -8,7 +8,7 @@
 import { dial } from '../daemon-client';
 import type { startSession, StartSessionResult } from '../session-start';
 import { canLead, listLeads, newLeadToken, removeLead, saveLead } from './leads';
-import { readEntries, type LedgerEntry } from './live-ledger';
+import { readEntries, removeByPtyId, type LedgerEntry } from './live-ledger';
 import type { NIStatus } from './needs-input';
 import { getProviders, type ProviderId } from './providers/types';
 import { readScratchMap } from './scratch-store';
@@ -154,6 +154,8 @@ export async function promoteLead(
       if (!/unknown ptyId/.test(e.message)) throw e;
     });
     if (!(await ended(ptyId, deps.endMs ?? 10_000))) throw new Error('its terminal did not close');
+    // Ended on purpose. Left in, its exit could be saved as a crash and the chat opened twice at the next start.
+    await removeByPtyId(ptyId, entry.startedAt);
   } catch (e) {
     await undo();
     throw new PromoteError(
