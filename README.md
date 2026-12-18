@@ -78,6 +78,7 @@ Updating also upgrades the session daemon, but only when nothing would be lost �
 | Node ≥ 20 + npm | required | everything |
 | `claude` CLI (Claude Code) | required | if no agent CLI is found, seshmux shows a setup screen |
 | `codex` CLI | optional | Codex sessions + the cross-agent bridge |
+| `git` ≥ 2.38 | for agent runs | plans with several agents; an older git is refused when the run starts |
 | `tmux` | optional | tier-2 persistence: sessions survive even a daemon restart |
 | `git` | optional | Workspaces (worktree isolation) |
 | `rg` (ripgrep) | optional | faster full-text search (falls back to a built-in scan) |
