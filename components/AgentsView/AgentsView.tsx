@@ -319,7 +319,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   // '' = all. Not cleared from storage when missing: the project list may still be loading.
   const only = filterOptions.find((p) => p.id === savedProject);
   const filter = only?.id ?? '';
-  const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id && !l.closed));
+  const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id));
   // The user's pick counts only under the filter it was made with. The suggestion follows the
   // board, but is held while the pointer or the focus is here, so it can't change under a click.
   const leadPicked =

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
 import { _resetTasksForTest, updateTask } from '../../server/lib/tasks';
 import type { PromoteDeps } from '../../server/lib/lead-promote';
+import { getProviders } from '../../server/lib/providers/types';
 import { _resetLeadsForTest, listLeads, saveLead } from '../../server/lib/leads';
 import { _resetLedgerForTest, addEntry, readEntries, updateEntry, removeByPtyId } from '../../server/lib/live-ledger';
 import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
@@ -347,6 +348,90 @@ describe('/api/tasks', () => {
     expect((await resume()).body.error).toMatch(/folder is gone/);
     expect(start).toHaveBeenCalledTimes(1);
     _resetLedgerForTest();
+  });
+
+  describe('a closed lead', () => {
+    let ptys: { ptyId: string; cwd: string; alive: boolean; args?: string[] }[] | null;
+    let run: { id: string; status: string } | null;
+    let written: string[]; // sessions with a transcript
+    const lead = { token: 't', projectId: 'p', sessionId: 's', model: 'haiku', provider: 'claude' as const };
+    const entry = { ptyId: 'l', tmuxName: null, provider: 'claude' as const, startedAt: 1, sessionId: 's' };
+    const shown = { projectId: 'p', provider: 'claude', model: 'haiku', closed: true };
+    const list = async () => (await app(true, over())('GET', '')).body.leads;
+    const forget = (id = 'p') => app(true, over())('DELETE', `/api/leads/${id}`);
+    const over = (): Partial<TaskRouteDeps> => ({
+      activeRun: (async () => run) as unknown as TaskRouteDeps['activeRun'],
+      promote: {
+        terminals: {
+          list: async () => {
+            if (!ptys) throw new Error('no daemon');
+            return ptys;
+          },
+          kill: async () => {},
+        },
+      },
+    });
+
+    beforeEach(async () => {
+      _resetLedgerForTest();
+      ptys = [];
+      run = null;
+      written = ['s'];
+      const claude = (await getProviders()).find((p) => p.id === 'claude')!;
+      vi.spyOn(claude as Required<typeof claude>, 'allSessionIds').mockImplementation(async () => new Set(written));
+      await saveLead({ ...lead, cwd: dir });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      _resetLedgerForTest();
+    });
+
+    it('is listed without a terminal, and a running one as before', async () => {
+      expect(await list()).toEqual([shown]);
+      await addEntry({ ...entry, cwd: dir, endedAt: 2 }); // a crash is closed too
+      expect(await list()).toEqual([shown]);
+      await addEntry({ ...entry, ptyId: 'l2', cwd: dir });
+      live = [{ ptyId: 'l2', cwd: dir }];
+      expect(await list()).toEqual([{ projectId: 'p', ptyId: 'l2', provider: 'claude', model: 'haiku' }]);
+    });
+
+    it('is not listed when it can’t be reopened, or may still run', async () => {
+      written = []; // it was never sent a message
+      expect(await list()).toEqual([]);
+      written = ['s'];
+      ptys = null;
+      expect(await list()).toEqual([]);
+      ptys = [{ ptyId: 'l', cwd: dir, alive: true, args: ['claude', '--resume', 's'] }];
+      expect(await list()).toEqual([]);
+      ptys = [];
+      await saveLead({ ...lead, cwd: join(dir, 'gone') });
+      expect(await list()).toEqual([]);
+      await saveLead({ ...lead, cwd: dir });
+      await saveLead({ ...lead, projectId: 'gone', cwd: dir });
+      expect(await list()).toEqual([shown]); // only p, whose folder is known
+    });
+
+    it('is forgotten only when it is closed and no run needs it', async () => {
+      const refused = async (code: number, why: RegExp) => {
+        expect(await forget()).toMatchObject({ code, body: { error: expect.stringMatching(why) } });
+        expect(await listLeads()).toHaveLength(1);
+      };
+      for (const status of ['paused', 'ready']) {
+        run = { id: 'r', status };
+        await refused(409, /run/);
+      }
+      run = null;
+      ptys = null;
+      await refused(503, /could not check/);
+      ptys = [{ ptyId: 'l', cwd: dir, alive: true }];
+      await addEntry({ ...entry, cwd: dir });
+      await refused(409, /still running/);
+      ptys = [];
+      await saveLead({ ...lead, token: 'other', projectId: 'q' });
+      expect((await forget()).code).toBe(200);
+      expect(await listLeads()).toMatchObject([{ projectId: 'q' }]);
+      expect((await forget()).code).toBe(404);
+    });
   });
 
   it('approves no plan while another server manages the runs', async () => {

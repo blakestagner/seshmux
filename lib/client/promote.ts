@@ -15,7 +15,7 @@ export interface Chat {
 
 export interface Board {
   tasks: Task[];
-  leads: Lead[];
+  leads: Pick<Lead, 'projectId' | 'ptyId'>[];
   closedLeads?: ClosedLead[];
   runs: { projectId: string; status: string }[];
 }
@@ -31,7 +31,7 @@ export function promoteState(chat: Chat, board: Board | null, canLead: ProviderI
   if (board.runs.some((r) => here(r) && r.status !== 'stopped' && r.status !== 'ready')) {
     return { show: true, blocked: 'This project already has an active run' };
   }
-  if (board.leads.some((l) => here(l) && !l.closed)) return { show: true, blocked: 'This project already has a lead agent' };
+  if (board.leads.some(here)) return { show: true, blocked: 'This project already has a lead agent' };
   if (!chat.sessionId) return { show: true, blocked: 'Send this chat a message first, so there is a conversation to keep' };
   if (chat.status === 'waiting') return { show: true, blocked: 'This chat is waiting for you. Answer it first.' };
   if (chat.status !== 'idle') return { show: true, blocked: 'This chat is busy. Wait until it is idle.' };

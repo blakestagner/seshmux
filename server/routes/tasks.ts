@@ -1,5 +1,6 @@
 // GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans, runs }
-//                              ptyId = its live agent; leads = the running ones
+//                              ptyId = its live agent. A lead has a ptyId while it runs, or
+//                              closed: true when it is not running and can be reopened
 // GET    /api/models           -> { models: { [provider]: ModelOption[] }, canLead: provider[] }
 // POST   /api/tasks            { projectId, goal, checks, provider, model? }
 // PATCH  /api/tasks/:id        { goal?, checks?, provider?, model? ('' = default), owns?, after?, queued?: false, state?: 'done' | 'open' }
@@ -9,6 +10,7 @@
 // POST   /api/leads/promote    { projectId, ptyId, model? } turn an idle chat into the lead (lead-promote.ts)
 // POST   /api/leads            { projectId, model? } start the project's lead agent (leads.ts), or
 //                              { projectId, resume: true } its closed lead again, on its saved model
+// DELETE /api/leads/:projectId forgets a closed lead; its conversation is kept
 // DELETE /api/tasks/:id        forgets the task; its worktree, branch and agent are untouched
 // POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal,
 //                              or { queued: true } while it waits for other tasks
@@ -30,8 +32,8 @@ import { createStarter, StartError } from '../lib/task-start';
 import { startSession } from '../session-start';
 import { agentPtys as findAgentPtys, clean, defaultWrite, tell } from '../lib/task-agents';
 import { createReviewer, readHead } from '../lib/review';
-import { canLead, listLeads, newLeadToken, saveLead } from '../lib/leads';
-import { daemonTerminals, promoteLead, PromoteError, type PromoteDeps } from '../lib/lead-promote';
+import { canLead, listLeads, newLeadToken, removeLead, saveLead, type Lead } from '../lib/leads';
+import { daemonTerminals, promoteLead, PromoteError, type PromoteDeps, type Terminal } from '../lib/lead-promote';
 import { readEntries } from '../lib/live-ledger';
 import { listRuns } from '../lib/runs';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
@@ -157,6 +159,32 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       return entry ? [{ projectId, ptyId: entry.ptyId, provider: entry.provider, model: entry.model ?? model }] : [];
     });
   }
+  /** True when some terminal still has this lead's session. The command line also counts, because
+   *  the ledger moves on to the new session after a /clear. */
+  async function isOpen({ sessionId }: Lead, ptys: Terminal[]): Promise<boolean> {
+    const ids = new Set((await readEntries()).flatMap((e) => (!e.endedAt && e.sessionId === sessionId ? [e.ptyId] : [])));
+    return ptys.some((p) => p.alive && (ids.has(p.ptyId) || p.args?.some((a) => a.includes(sessionId))));
+  }
+  const terminals = deps.promote?.terminals ?? daemonTerminals;
+  /** The saved leads that are not running and can be opened again. */
+  async function closedLeads(running: { projectId: string }[]): Promise<{ projectId: string; provider: ProviderId; model?: string; closed: true }[]> {
+    const saved = (await listLeads()).filter((l) => !running.some((r) => r.projectId === l.projectId));
+    if (!saved.length) return [];
+    const ptys = await terminals.list().catch(() => null);
+    if (!ptys) return []; // nobody knows whether they run
+    const providers = (await getProviders()).filter(canLead);
+    const shown = await Promise.all(
+      saved.map(async (lead) => {
+        const { projectId, sessionId, model, cwd } = lead;
+        const provider = providers.find((p) => !lead.provider || p.id === lead.provider);
+        if (!provider || (cwd && !existsSync(cwd)) || !(await resolveRepo(projectId)) || (await isOpen(lead, ptys))) return [];
+        // A session that was never sent a message has no transcript, and can't be resumed.
+        const ids = await provider.allSessionIds?.().catch(() => undefined);
+        return ids?.has(sessionId) ? [{ projectId, provider: provider.id, model, closed: true as const }] : [];
+      }),
+    );
+    return shown.flat();
+  }
   const IN_RUN = 'This agent is part of a run, so its task cannot be changed here. Change the plan instead, or stop the run first.';
   /** The active run `task` is part of. The engine works from the task, so nobody else may change it. */
   const runOf = async (task: Task) => {
@@ -169,7 +197,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const tasks = await store.listTasks();
     const ptys = tasks.some((t) => t.dir) ? await agentPtys() : new Map<string, string>();
     const [leads, plans, runs, shown] = await Promise.all([
-      liveLeads(),
+      liveLeads().then(async (running) => [...running, ...(await closedLeads(running))]),
       listPlans(),
       (deps.listRuns ?? listRuns)(),
       Promise.all(
@@ -359,6 +387,30 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       return result;
     } catch (e) {
       return reply.code(500).send({ error: (e as Error).message });
+    } finally {
+      starting.delete(key);
+      changed();
+    }
+  });
+
+  f.delete<{ Params: { projectId: string } }>('/api/leads/:projectId', async (req, reply) => {
+    const { projectId } = req.params;
+    const refuse = (code: number, error: string) => reply.code(code).send({ error });
+    const key = `lead ${projectId}`;
+    if (starting.has(key)) return refuse(409, 'The lead agent is already starting');
+    starting.add(key);
+    try {
+      const lead = (await listLeads()).find((l) => l.projectId === projectId);
+      if (!lead) return refuse(404, 'This project has no saved lead agent');
+      // Also while it is ready: it can go on from there, and then asks its lead again.
+      if (await deps.activeRun?.(projectId)) {
+        return refuse(409, 'A run in this project may still need its lead agent. Finish or stop the run first.');
+      }
+      const ptys = await terminals.list().catch(() => null);
+      if (!ptys) return refuse(503, 'seshmux could not check whether the lead agent is still running. Try again.');
+      if (await isOpen(lead, ptys)) return refuse(409, 'The lead agent is still running. Close its terminal first.');
+      await removeLead(lead.token);
+      return { ok: true };
     } finally {
       starting.delete(key);
       changed();

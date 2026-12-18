@@ -529,11 +529,7 @@ export async function getModels(): Promise<{ models: Models; canLead: ProviderId
 }
 
 /** A project's running lead agent. */
-/** `closed` = saved but not running: it can be reopened, and must never count as the project's running lead. */
-export type Lead = { projectId: string; provider?: ProviderId; model?: string } & (
-  | { ptyId: string; closed?: undefined }
-  | { ptyId?: undefined; closed: true }
-);
+export type Lead = { projectId: string; ptyId: string; provider?: ProviderId; model?: string };
 
 /** A lead whose terminal was closed. Its conversation can be opened again. */
 export type ClosedLead = Omit<Lead, 'ptyId'>;
