@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAppState } from '../../lib/client/store';
 import { boardsByProject, mergeLive, rollup, type AgentCardData } from '../../lib/client/status-rollup';
 import { openLive } from '../../lib/client/dismissed';
-import { closedLeadActions, needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
+import { closedLeadActions, leadState, needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
 import type { NIStatus } from '../../lib/client/ws';
 import { boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
@@ -855,6 +855,13 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             if (plan) void act({ id: plan.projectId }, () => openFinish(plan));
           }}
           offline={offline}
+          lead={leadState(askedRun.projectId, leads, closedLeads)}
+          onReopenLead={async () => {
+            // Stays here, unlike the lead's card: going to its terminal would close the dialog.
+            const { ptyId } = await reopenLead(askedRun.projectId);
+            setLeads((cur) => [...cur.filter((l) => l.projectId !== askedRun.projectId), { projectId: askedRun.projectId, ptyId }]);
+            onRefreshLive();
+          }}
           onRefresh={() => setRefetch((n) => n + 1)}
           onClose={() => setAsk(null)}
         />

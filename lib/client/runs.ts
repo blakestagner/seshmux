@@ -45,6 +45,7 @@ export interface Decision {
   by: 'lead' | 'user';
   at: number;
   commit?: string; // it says something about this commit only, such as that a check passed
+  followed?: true; // the server saw to it that someone acts on this answer
 }
 export interface AgentState {
   phase: 'todo' | 'working' | 'review' | 'merging' | 'blocked' | 'merged';
@@ -286,15 +287,15 @@ export function notTested(run: Run, tasks: Task[]): { name: string; text: string
   return runAgents(run, tasks).flatMap((a) => (a.state?.report?.notTested ?? []).map((text) => ({ name: a.name, text })));
 }
 
-/** The user's answers to questions, newest first. Those given after the checks are apart: a run from
- *  before the lead had to follow them up may not have carried them out. What the results show anyway
+/** The user's answers to questions, newest first. `unsure` = given after the checks, in a run from
+ *  before the server followed them up, so nobody may have acted on them. What the results show anyway
  *  is left out: accepted findings, confirmed checks, and commands sent back. */
-export function userAnswers(run: Run): { afterChecks: Decision[]; earlier: Decision[] } {
+export function userAnswers(run: Run): { unsure: Decision[]; others: Decision[] } {
   const all = (run.decisions ?? [])
     .filter((d) => d.by === 'user' && !d.commit && d.question !== 'Approve the check commands?' && !/^Accepted(:| in the review of )/.test(d.question))
     .sort((a, b) => b.at - a.at);
-  const late = (d: Decision) => STAGES.indexOf(d.from) >= STAGES.indexOf('integrate');
-  return { afterChecks: all.filter(late), earlier: all.filter((d) => !late(d)) };
+  const unsure = (d: Decision) => !d.followed && STAGES.indexOf(d.from) >= STAGES.indexOf('integrate');
+  return { unsure: all.filter(unsure), others: all.filter((d) => !unsure(d)) };
 }
 
 /** The engine goes by the option itself here, so words alone are no answer. */

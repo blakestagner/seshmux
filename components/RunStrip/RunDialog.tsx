@@ -4,6 +4,7 @@
 
 import { useId, useState } from 'react';
 import { ConnectionLost, runAction, type Task } from '../../lib/client/api';
+import type { LeadState } from '../../lib/client/needs-you';
 import { blockReasons, answerText, checkName, checkRows, mustChoose, notTested, openFailures, reviewLeftovers, runAgents, stuckReviews, userAnswers, type Run } from '../../lib/client/runs';
 import MinorNotes from '../ReviewResult/MinorNotes';
 import ReviewResult from '../ReviewResult/ReviewResult';
@@ -22,6 +23,8 @@ export type RunDialogProps = {
   run: Run;
   tasks: Task[];
   offline: boolean; // the server does not answer now
+  lead: LeadState;
+  onReopenLead: () => Promise<void>;
   onAsk: (ask: RunAsk) => void;
   onFinishBranch: () => void;
   onRefresh: () => void; // fetch the run again
@@ -38,8 +41,9 @@ const TITLE = {
 };
 
 const SEND_BACK = 'send-back';
+const CHANGE_MAX = 4000; // the server's limit
 
-export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
+export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
   const radio = useId();
   // The commands as they were when this opened: they may not change under the reader's eyes, and
   // their fingerprint is what gets approved.
@@ -52,12 +56,15 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
   const [unsure, setUnsure] = useState(false); // sent, but no answer came back
   const [error, setError] = useState<string | null>(null);
 
-  async function send(action: Parameters<typeof runAction>[1], body?: object, stay = false) {
+  const send = (action: Parameters<typeof runAction>[1], body?: object, stay = false) =>
+    attempt(() => runAction(run.id, action, body), stay);
+
+  async function attempt(action: () => Promise<unknown>, stay: boolean) {
     setBusy(true);
     setError(null);
     setUnsure(false);
     try {
-      await runAction(run.id, action, body);
+      await action();
       if (!stay) onClose();
       setReasonFor(null);
     } catch (e) {
@@ -80,6 +87,7 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
   const reasons = blockReasons(run, tasks);
   const leftovers = reviewLeftovers(run, tasks);
   const answers = userAnswers(run);
+  const movedOn = ask.kind === 'ready' && run.status !== 'ready'; // such as when a change was asked for
   const untested = notTested(run, tasks);
   const agentName = question?.agent ? runAgents(run, tasks).find((a) => a.key === question.agent)?.name : undefined;
   const stop = (
@@ -287,7 +295,6 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
           <>
             <div className={styles.prose}>
               The work is on {run.branch}. Your own branch was not changed. &quot;Finish branch&quot; lets you merge it or keep it for later.
-              If something should still change, ask the lead agent first.
             </div>
             <h4 className={styles.heading}>Checks</h4>
             <CheckResults rows={checkRows(run)} />
@@ -318,19 +325,19 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
               <div>The reviews left no findings.</div>
             )}
             <MinorNotes notes={leftovers.minor} />
-            {answers.afterChecks.length ? (
+            {answers.unsure.length ? (
               <>
                 <h4 className={styles.heading}>Your answers after the checks</h4>
-                <div className={styles.dim}>Make sure that each one was carried out. If not, tell the lead agent.</div>
-                <Answers list={answers.afterChecks} />
+                <div className={styles.dim}>It is not known whether these were carried out. If one was not, ask for it below.</div>
+                <Answers list={answers.unsure} />
               </>
             ) : null}
-            {answers.earlier.length ? (
+            {answers.others.length ? (
               <details>
                 <summary className={styles.summary}>
-                  {answers.earlier.length} earlier answer{answers.earlier.length === 1 ? '' : 's'} of yours
+                  {answers.others.length} {answers.unsure.length ? 'other ' : ''}answer{answers.others.length === 1 ? '' : 's'} of yours
                 </summary>
-                <Answers list={answers.earlier} />
+                <Answers list={answers.others} />
               </details>
             ) : null}
             {untested.length ? (
@@ -350,6 +357,49 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
                 </ul>
               </details>
             ) : null}
+            <h4 className={styles.heading}>Should something still change?</h4>
+            {movedOn ? (
+              <div role="status">
+                {unsure ? 'Your change arrived: the run goes on.' : 'The run goes on, so it is not finished now.'} Its results come back here when it is ready again.
+              </div>
+            ) : null}
+            <label className={styles.field}>
+              <span className={styles.dim}>
+                The lead agent hands it to the agent that owns the files. Then the checks run again, and the run comes back to Ready.
+              </span>
+              <TextInput value={note} onChange={setNote} multiline={3} placeholder="What should change?" />
+            </label>
+            {note.trim().length > CHANGE_MAX ? (
+              <div className={styles.warn}>
+                At most {CHANGE_MAX} characters. This has {note.trim().length}.
+              </div>
+            ) : null}
+            {movedOn || lead === 'running' ? null : (
+              <div className={styles.row}>
+                <div>
+                  {lead === 'closed'
+                    ? 'The lead agent is closed, so nothing happens until it is open again.'
+                    : lead === 'unknown'
+                      ? "seshmux can't tell whether the lead agent is still running. If it is not, nothing happens until you reopen it."
+                      : 'The lead agent is closed and can’t be reopened. Once you ask for the change, Needs you offers to start a new one.'}
+                </div>
+                {lead === 'gone' ? null : (
+                  <div>
+                    <Button variant="chip" disabled={busy} onClick={() => void attempt(onReopenLead, true)}>
+                      Reopen lead
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+            <div className={styles.actions}>
+              <Button
+                disabled={busy || movedOn || !note.trim() || note.trim().length > CHANGE_MAX}
+                onClick={() => void send('ask-change', { text: note.trim() })}
+              >
+                Ask for a change
+              </Button>
+            </div>
           </>
         ) : null}
 
@@ -363,7 +413,7 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
 
         {offline ? (
           <Notice tone="warning">The connection to seshmux is lost. Trying again… What you typed is kept.</Notice>
-        ) : unsure && (ask.kind !== 'question' || open) ? (
+        ) : unsure && (ask.kind !== 'question' || open) && !movedOn ? (
           <Notice tone="warning">The connection was lost while sending, so this may not have arrived. Send it again if it is still asked here.</Notice>
         ) : null}
         {error ? (
@@ -422,7 +472,7 @@ export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBra
             </>
           ) : null}
           {ask.kind === 'ready' ? (
-            <Button variant="primary" onClick={onFinishBranch}>
+            <Button variant="primary" disabled={movedOn} onClick={onFinishBranch}>
               Finish branch
             </Button>
           ) : null}

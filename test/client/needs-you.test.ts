@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { closedLeadActions, needsYou, splitNeeds } from '../../lib/client/needs-you';
+import { closedLeadActions, leadState, needsYou, splitNeeds } from '../../lib/client/needs-you';
 import { boardItems } from '../../lib/client/task-board';
 import type { Run } from '../../lib/client/runs';
 import type { ClosedLead, Lead, Plan, Task } from '../../lib/client/api';
@@ -163,5 +163,13 @@ describe('needsYou for runs', () => {
     expect(texts(suggested, [run({ taskIds: { a: 's' } })])).toEqual([]); // the run starts it
     const all = needsYou(boardItems([], [suggested, task('r', { reviewNote: 'failed' })], []), [], []);
     expect(all.map((n) => n.kind)).toEqual(['blocked', 'start']);
+  });
+
+  it('tells a lead that can be reopened from one that is gone', () => {
+    expect(leadState('p', [{ projectId: 'p', ptyId: 'l' }], [])).toBe('running');
+    expect(leadState('p', [{ projectId: 'q', ptyId: 'l' }], [{ projectId: 'p' }])).toBe('closed');
+    expect(leadState('p', [], [{ projectId: 'p', reopen: 'unknown' }])).toBe('unknown');
+    expect(leadState('p', [], [{ projectId: 'p', reopen: 'no' }])).toBe('gone');
+    expect(leadState('p', [], [])).toBe('gone');
   });
 });

@@ -42,6 +42,15 @@ function suggestionOf({ id, projectId = '', task }: BoardItem, runs: Run[]): Nee
   return { id, projectId, kind: 'start', text: `The lead agent suggests: "${taskName(task)}"`, taskId: task.id };
 }
 
+/** 'gone' = there is none that can be opened again. */
+export type LeadState = 'running' | 'closed' | 'unknown' | 'gone';
+
+export function leadState(projectId: string, leads: Lead[], closed: ClosedLead[]): LeadState {
+  if (leads.some((l) => l.projectId === projectId)) return 'running';
+  const old = closed.find((l) => l.projectId === projectId);
+  return !old || old.reopen === 'no' ? 'gone' : (old.reopen ?? 'closed');
+}
+
 function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedLead[]): Need[] {
   const { id: runId, projectId, status } = run;
   if (status === 'paused' || status === 'stopped') return [];
@@ -64,10 +73,10 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedL
     }
   } else if (status === 'lead') {
     const lead = leads.find((l) => l.projectId === projectId);
-    const old = closed.find((l) => l.projectId === projectId);
-    if (!lead && old?.reopen === 'unknown') {
+    const state = leadState(projectId, leads, closed);
+    if (state === 'unknown') {
       out.push(need('lead', "The run is waiting for its lead agent. seshmux can't tell whether that is still running."));
-    } else if (!lead && old && !old.reopen) {
+    } else if (state === 'closed') {
       out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
     } else if (!lead) {
       out.push(need('lead', "The run is waiting for its lead agent, which can't be reopened", { newLead: true }));

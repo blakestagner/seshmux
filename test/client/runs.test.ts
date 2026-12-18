@@ -79,7 +79,7 @@ describe('findings of an agent that is out of reviews', () => {
 
 it('lists the answers of the user, apart from what the results show anyway', () => {
   const d = (at: number, from: Run['stage'], question: string, over: object = {}) => ({ at, from, question, answer: 'x', by: 'user' as const, ...over });
-  const { afterChecks, earlier } = userAnswers(
+  const { unsure, others } = userAnswers(
     run({
       decisions: [
         d(1, 'harness', 'Approve the check commands?'),
@@ -88,14 +88,15 @@ it('lists the answers of the user, apart from what the results show anyway', () 
         d(4, 'integrate', 'Did it pass?', { commit: 'c' }),
         d(5, 'integrate', 'Which format?'),
         d(6, 'review', 'Fix now?'),
+        d(9, 'ready', 'What else?', { followed: true }),
         d(7, 'review', 'Accepted: a check'),
         d(8, 'build', 'Accepted in the review of Form: x'),
       ],
     }),
   );
-  expect(afterChecks.map((a) => a.question)).toEqual(['Fix now?', 'Which format?']);
-  expect(earlier.map((a) => a.question)).toEqual(['Allow it?']);
-  expect(userAnswers(run())).toEqual({ afterChecks: [], earlier: [] }); // saved before this was kept
+  expect(unsure.map((a) => a.question)).toEqual(['Fix now?', 'Which format?']);
+  expect(others.map((a) => a.question)).toEqual(['What else?', 'Allow it?']);
+  expect(userAnswers(run())).toEqual({ unsure: [], others: [] }); // saved before this was kept
 });
 
 it('asks before closing a terminal only when a run still needs it', () => {

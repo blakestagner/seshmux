@@ -622,7 +622,7 @@ export function reopenLead(projectId: string): Promise<{ ptyId: string; tabMeta:
 
 export function runAction(
   id: string,
-  action: 'approve-commands' | 'send-back-commands' | 'answer' | 'accept' | 'accept-review' | 'retry' | 'pause' | 'resume' | 'stop',
+  action: 'approve-commands' | 'send-back-commands' | 'answer' | 'accept' | 'accept-review' | 'ask-change' | 'retry' | 'pause' | 'resume' | 'stop',
   body?: object,
 ): Promise<{ ok: boolean }> {
   return req(`/api/runs/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: body && JSON.stringify(body) });
