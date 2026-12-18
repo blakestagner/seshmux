@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { planReconcile, reconcile, _resetReconcileForTest, type LivePty } from '../../server/lib/restore';
 import type { LedgerEntry } from '../../server/lib/live-ledger';
+import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
+import { _resetTasksForTest, addTask, updateTask } from '../../server/lib/tasks';
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -460,6 +462,58 @@ describe('reconcile', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].ptyId).toBe('fresh'); // refreshed
     expect(entries[0].tmuxName).toBe('seshmux-repo-1');
+  });
+
+  describe('one agent in a task’s worktree', () => {
+    const ended = (n: number) => entry({ ptyId: `old-${n}`, cwd: existingCwd, sessionId: `s-${n}`, startedAt: n, endedAt: 9 });
+    async function restored(ptys: LivePty[], task = true) {
+      if (task) {
+        // Through a link, as /tmp is on macOS: the folder counts, not how it is written.
+        const link = path.join(dir, 'link');
+        fs.symlinkSync(existingCwd, link, 'junction');
+        const { id } = await addTask({ projectId: 'p', goal: 'g', checks: [], provider: 'claude' });
+        await updateTask(id, { dir: link });
+      }
+      const startSessionFn = makeStartSession();
+      await reconcile({ ...baseDeps(), providersFn: makeProviders({ 's-1': NOW, 's-2': NOW }), dialFn: makeDial(ptys), startSessionFn: startSessionFn as any });
+      return startSessionFn.mock.calls.map((c) => c[0].resumeId);
+    }
+    const ledgerIds = async () => (await ledger.readEntries()).map((e) => e.ptyId);
+    beforeEach(() => [_resetTasksForTest, _resetScratchStoreForTest].forEach((f) => f()));
+    afterEach(() => [_resetTasksForTest, _resetScratchStoreForTest].forEach((f) => f()));
+
+    it('drops a crashed session when another agent was opened there', async () => {
+      await ledger.addEntry(ended(1));
+      expect(await restored([live({ ptyId: 'new', cwd: existingCwd })])).toEqual([]);
+      expect(await ledgerIds()).toEqual([]);
+    });
+
+    it('restores only the newest of several, also when it was saved last', async () => {
+      await ledger.addEntry(ended(1));
+      await ledger.addEntry(ended(2));
+      expect(await restored([])).toEqual(['s-2']);
+      expect(await ledgerIds()).toEqual(['restored-0']);
+    });
+
+    it('does not count a scratch shell or a closed terminal', async () => {
+      await ledger.addEntry(ended(1));
+      await addScratch('shell', { ownerPtyId: 'x', ownerTmuxName: null, cwd: existingCwd, createdAt: 1 });
+      expect(await restored([live({ ptyId: 'shell', cwd: existingCwd }), live({ ptyId: 'gone', cwd: existingCwd, alive: false })])).toEqual(['s-1']);
+    });
+
+    it('opens nothing beside an agent the daemon lost but that still runs', async () => {
+      await ledger.addEntry(ended(1));
+      await ledger.addEntry({ ...ended(2), endedAt: undefined });
+      fs.writeFileSync(path.join(holdersDir, 'old-2.json'), JSON.stringify({ pid: process.pid }));
+      expect(await restored([])).toEqual([]);
+      expect(await ledgerIds()).toEqual(['old-2']);
+    });
+
+    it('leaves other folders alone: several chats in one repo are normal', async () => {
+      await ledger.addEntry(ended(1));
+      await ledger.addEntry(ended(2));
+      expect(await restored([live({ ptyId: 'new', cwd: existingCwd })], false)).toEqual(['s-2', 's-1']);
+    });
   });
 
   it('B2 dedupe: two candidates sharing a sessionId spawn only once', async () => {
