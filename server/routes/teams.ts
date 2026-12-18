@@ -12,7 +12,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { getProviders, type ProviderId, type TeamInfo } from '../lib/providers/types';
-import { decodeProjectDir } from '../lib/store/scan';
+import { defaultResolveRepo } from '../lib/resolve-repo';
 import * as teamsLib from '../lib/teams';
 import type { TeamMemberTemplate } from '../lib/teams';
 import { startSession, type StartSessionResult } from '../session-start';
@@ -20,7 +20,7 @@ import { startSession, type StartSessionResult } from '../session-start';
 interface TeamDef { name: string; members: TeamMemberTemplate[] }
 
 export interface TeamRouteDeps {
-  // Mirrors workspaces.ts's defaultResolveRepo — injectable for tests.
+  // See lib/resolve-repo.ts. Injectable for tests.
   resolveRepo?: (projectId: string) => string | null | Promise<string | null>;
   // Which provider a projectId belongs to (mirrors bridge.ts's resolveSessionProvider
   // shape) — used to reject non-claude projects on /start. Injectable for tests.
@@ -84,15 +84,6 @@ function isTeamDef(v: unknown): v is TeamDef {
 }
 
 export default async function teamRoutes(f: FastifyInstance, deps: TeamRouteDeps = {}) {
-  const defaultResolveRepo = async (id: string): Promise<string | null> => {
-    const providers = await getProviders();
-    for (const p of providers) {
-      const projects = await p.scanProjects().catch(() => []);
-      const hit = projects.find((pr) => pr.id === id);
-      if (hit) return hit.path;
-    }
-    return decodeProjectDir(id).path;
-  };
   const defaultResolveProjectProvider = async (id: string): Promise<ProviderId | null> => {
     const providers = await getProviders();
     for (const p of providers) {

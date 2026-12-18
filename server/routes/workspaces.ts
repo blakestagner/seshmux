@@ -8,7 +8,7 @@
 import type { FastifyInstance } from 'fastify';
 import { getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
-import { decodeProjectDir } from '../lib/store/scan';
+import { defaultResolveRepo } from '../lib/resolve-repo';
 import * as workspaces from '../lib/workspaces';
 import type { RemoveMode } from '../lib/workspaces';
 import { runTaskAt, WrongAgentError } from '../lib/run-folder';
@@ -16,9 +16,7 @@ import { startSession, type StartSessionResult } from '../session-start';
 import type { SessionMode } from '../session-start';
 
 export interface WorkspaceRouteDeps {
-  // projectId -> absolute repo path (mirrors routes/bridge.ts defaultResolveRepo —
-  // resolves through the provider stores, never dash-decodes a hyphenated repo
-  // name). Injectable for tests.
+  // projectId -> absolute repo path (see lib/resolve-repo.ts). Injectable for tests.
   resolveRepo?: (projectId: string) => string | null | Promise<string | null>;
   // Provider to spawn with on the one-click rail path (project's dominant
   // provider). Injectable for tests; default picks the provider with the most
@@ -41,15 +39,6 @@ async function isDir(path: string): Promise<boolean> {
 }
 
 export default async function workspaceRoutes(f: FastifyInstance, deps: WorkspaceRouteDeps = {}) {
-  const defaultResolveRepo = async (id: string): Promise<string | null> => {
-    const providers = await getProviders();
-    for (const p of providers) {
-      const projects = await p.scanProjects().catch(() => []);
-      const hit = projects.find((pr) => pr.id === id);
-      if (hit) return hit.path;
-    }
-    return decodeProjectDir(id).path;
-  };
   const defaultResolveDominant = async (id: string): Promise<ProviderId> => {
     const providers = await getProviders();
     let best: ProviderId = 'claude';

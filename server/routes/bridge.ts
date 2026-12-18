@@ -15,7 +15,8 @@ import {
   type PlanoffProvider,
   type PlanoffResult,
 } from '../lib/bridge/planoff';
-import { decodeProjectDir, derivedWorkspaceParent } from '../lib/store/scan';
+import { defaultResolveRepo } from '../lib/resolve-repo';
+import { derivedWorkspaceParent } from '../lib/store/scan';
 import { getProviders, type ProviderId } from '../lib/providers/types';
 import { checkRunFolder, WrongAgentError } from '../lib/run-folder';
 import { bridgeStatus as realBridgeStatus, registerBridge as realRegister } from '../lib/bridge/registry';
@@ -135,24 +136,11 @@ async function defaultResolveSessionCwd(projectId: string, sessionId: string): P
   return null;
 }
 
-// Default repo resolver: providers know each project's REAL cwd (read from the
-// session files) — `decodeProjectDir` alone turns every "-" into "/", so
-// hyphenated repos (wp-sleepfoundation-org) decode to paths that don't exist.
-// Module-level (not a route-function closure) so index.ts's Spec 5 wait-socket
-// wiring can reuse the SAME resolution logic instead of a second copy.
-export async function defaultResolveRepo(id: string): Promise<string | null> {
-  const providers = await getProviders();
-  for (const p of providers) {
-    const projects = await p.scanProjects().catch(() => []);
-    const hit = projects.find((pr) => pr.id === id);
-    if (hit) return hit.path;
-  }
-  return decodeProjectDir(id).path;
-}
+export { defaultResolveRepo }; // index.ts and other routes take it from here
 
 // Default live-ptys source for Spec 5 wait/peek target resolution — same
 // dial+list()+cwd pattern as GET /api/sessions/live in term.ts. Exported for
-// index.ts's wait-socket wiring (same reuse rationale as defaultResolveRepo).
+// index.ts's wait-socket wiring (one copy, like resolve-repo.ts).
 export async function defaultListLivePtys(): Promise<{ ptyId: string; cwd: string }[]> {
   let conn = null as Awaited<ReturnType<typeof realDial>> | null;
   try {
