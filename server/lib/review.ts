@@ -109,6 +109,10 @@ const ROUNDS_MAX = 8;
 const OPEN_SHOWN = 24; // the prompt is one argument, and Windows allows about 32,000 characters
 const OUTSIDE = ' - changed, but this task may not change it';
 
+/** The files of other agents a saved review names. Older ones have them only among the defects. */
+export const outsideIn = (review: TaskReview): string[] =>
+  review.outside ?? review.defects.filter((d) => d.endsWith(OUTSIDE)).map((d) => d.slice(0, -OUTSIDE.length));
+
 /** What a review left open. Git finds the files outside a task's paths anew each time. */
 const openAfter = (review: TaskReview | undefined): Open[] => [
   ...(review?.defects ?? []).filter((d) => !d.endsWith(OUTSIDE)).map((text) => ({ text, level: 'blocking' as const })),

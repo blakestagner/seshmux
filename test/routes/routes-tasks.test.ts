@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
-import { _resetTasksForTest, updateTask } from '../../server/lib/tasks';
+import { _resetTasksForTest, addTask, updateTask } from '../../server/lib/tasks';
 import type { PromoteDeps } from '../../server/lib/lead-promote';
 import { getProviders } from '../../server/lib/providers/types';
 import { _resetLeadsForTest, listLeads, saveLead } from '../../server/lib/leads';
@@ -304,6 +304,29 @@ describe('/api/tasks', () => {
       expect(written[0]).toBe(`\u001b[200~${firstPrompt}\u001b[201~`);
       for (const part of ['Goal: the run', 'c1: login works', 'Use port 1']) expect(firstPrompt.includes(part)).toBe(!!runId);
     }
+  });
+
+  it('says for an agent that is out of reviews whether its findings can be accepted, and why not', async () => {
+    const { id } = await addTask({ projectId: 'p', goal: 'g', checks: [], provider: 'claude', runId: 'r' });
+    let head = { commit: 'c1', dirty: false };
+    const run = (over: object = {}, status = 'blocked') =>
+      ({ id: 'r', status, taskIds: { a: id }, agents: { a: { phase: 'working', attempts: 3, stuck: 'x', ...over } } }) as unknown as Run;
+    const shown = async (now: Run, review: object = {}) => {
+      const saved = { commit: 'c1', verdict: 'defects', checks: [{ text: 'works', result: 'met', evidence: '' }], defects: ['slow'], ...review };
+      await updateTask(id, { state: 'started', dir: '/wt/1', review: saved as never });
+      const call = app(true, { listRuns: async () => [now], readHead: async () => head });
+      return (await call('GET', '')).body.tasks.find((t: { id: string }) => t.id === id).acceptReview;
+    };
+    expect(await shown(run())).toEqual({ ok: true });
+    // Not the question now.
+    for (const now of [run({ attempts: 2 }), run({ stuck: undefined }), run({ phase: 'merging' }), run({}, 'running')]) expect(await shown(now)).toBeUndefined();
+    expect(await shown(run(), { verdict: 'pass', defects: [] })).toBeUndefined();
+    const no = (why: RegExp) => ({ ok: false, why: expect.stringMatching(why) });
+    expect(await shown(run(), { checks: [{ text: 'works', result: 'unverified', evidence: '' }] })).toEqual(no(/did not confirm: works/));
+    expect(await shown(run(), { outside: ['lib/x'] })).toEqual(no(/other agents.*lib\/x/));
+    expect(await shown(run(), { defects: ['lib/x - changed, but this task may not change it'] })).toEqual(no(/other agents.*lib\/x$/)); // an old one
+    head = { commit: 'c2', dirty: false };
+    expect(await shown(run())).toEqual(no(/changed after that review/));
   });
 
   it('lists the models of each agent, and which agents can lead', async () => {

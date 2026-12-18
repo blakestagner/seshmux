@@ -4,7 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
-import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, readHead, reviewWork } from './review';
+import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, outsideIn, readHead, reviewWork } from './review';
 import { followMerge, isAncestor, isUnmoved } from './run-head';
 import { decisionsText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
 import { readReport, type AgentReport } from './run-report';
@@ -13,7 +13,7 @@ import { setCommands } from './run-stages';
 import { STAGES, type AgentState, type Run } from './runs';
 import { tell, type WritePty } from './task-agents';
 import * as store from './tasks';
-import type { Task } from './tasks';
+import type { Task, TaskReview } from './tasks';
 import type { NIStatus } from './needs-input';
 import type { ProviderId } from './providers/types';
 
@@ -34,6 +34,23 @@ export const errorText = (e: unknown): string => (e instanceof Error ? e.message
 export const ORDER: RunRole[] = ['harness', 'foundation', 'builder'];
 export const newAgent = (): AgentState => ({ phase: 'todo', attempts: 0 });
 const CLOSED = 'Its terminal is closed';
+
+/**
+ * Whether the user may accept the open findings of an agent, or why not. Undefined when that is not
+ * the question: it still has reviews left, or nothing is open. `stale` = its work changed since.
+ */
+export function acceptance(run: Run, key: string, review: TaskReview | undefined, stale: boolean): { ok: boolean; why?: string } | undefined {
+  const state = Object.hasOwn(run.agents, key) ? run.agents[key] : undefined;
+  if (run.status !== 'blocked' || !state?.stuck || state.phase !== 'working' || state.attempts < MAX_ATTEMPTS) return undefined;
+  if (review?.verdict !== 'defects') return undefined;
+  const no = (why: string) => ({ ok: false, why });
+  const unmet = review.checks.filter((c) => c.result !== 'met');
+  if (unmet.length) return no(`Only findings can be accepted. The review did not confirm: ${unmet.map((c) => c.text).join('; ')}`);
+  const outside = outsideIn(review);
+  if (outside.length) return no(`It changed files of other agents, and that can't be accepted: ${outside.join(', ')}`);
+  if (stale) return no('The work of this agent changed after that review. Use Try again, so that it is reviewed.');
+  return { ok: true };
+}
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
 export interface AgentStepDeps {
@@ -285,17 +302,15 @@ export function createAgentSteps(deps: AgentStepDeps) {
    * whose review they read: exactly that is merged, and it must still be all of the agent's work.
    */
   async function acceptReview(run: Run, key: string, commit: string, reason: string): Promise<void> {
-    const state = Object.hasOwn(run.agents, key) ? run.agents[key] : undefined;
-    const task = state && (await store.listTasks()).find((t) => t.id === run.taskIds[key]);
+    const task = (await store.listTasks()).find((t) => Object.hasOwn(run.taskIds, key) && t.id === run.taskIds[key]);
     const review = task?.review;
-    if (!state?.stuck || state.phase !== 'working' || state.attempts < MAX_ATTEMPTS || !task?.dir || review?.verdict !== 'defects') {
-      throw new Error('This agent has no findings to accept now. Look at the run again.');
-    }
+    const now = task?.dir && (await readHead(task.dir));
+    const may = now && acceptance(run, key, review, now.dirty || now.commit !== review?.commit);
+    if (!may || !task || !review) throw new Error('This agent has no findings to accept now. Look at the run again.');
     if (review.commit !== commit) throw new Error('There is a newer review of this agent. Read that one first.');
-    const unmet = review.checks.filter((c) => c.result !== 'met');
-    if (unmet.length) throw new Error(`Only findings can be accepted. The review did not confirm: ${unmet.map((c) => c.text).join('; ')}`);
-    const now = await readHead(task.dir);
-    if (now.commit !== commit || now.dirty) throw new Error('The work of this agent changed after that review. Use Try again, so that it is reviewed.');
+    if (!may.ok) throw new Error(may.why);
+    const state = run.agents[key];
+    // Asked again here: git decides this, not what the review says.
     const outside = await outsideFiles(task, await scopeOf(run, key, task, commit));
     if (outside.length) throw new Error(`It changed files of other agents, and that can't be accepted: ${outside.slice(0, 20).join(', ')}`);
 

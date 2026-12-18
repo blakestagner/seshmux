@@ -1,4 +1,6 @@
-// GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans, runs }
+// GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale?, acceptReview? })[], leads, plans, runs }
+//                              acceptReview = { ok, why? }, only for an agent of a run that is out
+//                              of reviews: whether the user may accept its findings (runs.ts)
 //                              ptyId = its live agent. A lead has a ptyId while it runs, or
 //                              closed: true while it does not, with reopen: 'no' | 'unknown'
 //                              unless it can be reopened
@@ -24,6 +26,7 @@ import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { AgentProvider, ProviderId } from '../lib/providers/types';
+import { acceptance } from '../lib/run-agents';
 import { runBrief } from '../lib/run-prompts';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
@@ -213,7 +216,12 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
         })),
       ),
     ]);
-    return { tasks: shown, leads, plans, runs };
+    const withAcceptance = shown.map((t) => {
+      const run = runs.find((r) => r.id === t.runId);
+      const key = run && Object.keys(run.taskIds ?? {}).find((k) => run.taskIds[k] === t.id);
+      return { ...t, acceptReview: run && key ? acceptance(run, key, t.review, !!t.reviewStale) : undefined };
+    });
+    return { tasks: withAcceptance, leads, plans, runs };
   });
 
   f.get('/api/models', async () => {
