@@ -1,9 +1,11 @@
 // The shared branch may only move because the engine merged work that passed its review. Agents
 // can reach the branch too, so every head the engine made is remembered, and anything else that
-// turns up there stops the run until the user says what to do with it.
+// turns up there stops the run until the user says what to do with it. So do changes in its folder
+// that are in no commit: checks and reviewers read those files, and the next merge would mix with them.
 
 import { randomUUID } from 'node:crypto';
 import type { Run, RunQuestion } from './runs';
+import { uncommitted } from './run-checks';
 import { clean } from './task-agents';
 import type { Task } from './tasks';
 import { git } from './workspaces';
@@ -27,10 +29,18 @@ async function look(run: Run): Promise<{ branch: string; folder: string }> {
   return { branch, folder };
 }
 
-export async function isUnmoved(run: Run): Promise<boolean> {
+async function isUnmoved(run: Run): Promise<boolean> {
   const { branch, folder } = await look(run);
   return branch === run.head && folder === run.head;
 }
+
+/** Changes in the folder of the shared branch that nobody committed. No agent of the run works there. */
+async function strayFiles(run: Run): Promise<string[]> {
+  return (await uncommitted(run.dir)).filter((f) => !run.leftovers?.includes(f));
+}
+
+/** The folder is exactly the commit the run is at. If not, the next step asks the user. */
+export const isClean = async (run: Run): Promise<boolean> => (await isUnmoved(run)) && !(await strayFiles(run)).length;
 
 /** The content git gives a merge. Anything else in it came from somewhere else, such as a hook. */
 const mergedTree = async (dir: string, into: string, commit: string) =>
@@ -71,14 +81,23 @@ async function isOurs(run: Run, to: string, passed: string[]): Promise<boolean> 
   }
 }
 
+const shorten = (all: string[]) => (all.length > 20 ? [...all.slice(0, 20), `- and ${all.length - 20} more`] : all);
+
 async function commits(run: Run, from: string, to: string): Promise<string[]> {
   const out = await git(run.dir, ['log', '--format=%h %an: %s', `${from}..${to}`]);
-  const all = out.split('\n').filter(Boolean).map((l) => `- ${clean(l).slice(0, 200)}`);
-  return all.length > 20 ? [...all.slice(0, 20), `- and ${all.length - 20} more`] : all;
+  return shorten(out.split('\n').filter(Boolean).map((l) => `- ${clean(l).slice(0, 200)}`));
 }
 
-async function askAbout(run: Run, at: { branch: string; folder: string }, moved: string): Promise<RunQuestion> {
+async function askAbout(run: Run, at: { branch: string; folder: string }, stray: string[], moved: string): Promise<RunQuestion> {
   const ask = (text: string, options: string[]): RunQuestion => ({ id: randomUUID(), text, options, recommendation: '', moved });
+  if (stray.length) {
+    return ask(
+      `Files in the folder of ${run.branch} were changed, but not committed. No agent of the run works there, so nobody reviewed this:\n${shorten(
+        stray.map((f) => `- ${clean(f).replace(/\s+/g, ' ').slice(0, 200)}`),
+      ).join('\n')}\n\nThe run waits, and it does not undo them for you. Look at them in ${run.dir}. Undo them, or commit them there if they should stay: then you are asked about that commit. After that the run goes on by itself.`,
+      [STOP],
+    );
+  }
   if (at.branch !== at.folder) {
     return ask(`The folder of the shared branch is no longer on ${run.branch}. Check that branch out again in ${run.dir}, and the run goes on by itself.`, [STOP]);
   }
@@ -98,8 +117,11 @@ async function askAbout(run: Run, at: { branch: string; folder: string }, moved:
   );
 }
 
-/** Before every step of a run. False = the branch was moved, and the run waits for the user. */
-export async function checkHead(run: Run, tasks: Task[]): Promise<boolean> {
+/**
+ * Before every step of a run. False = the branch was moved or its folder changed, and the run waits
+ * for the user. While the checks run, they may write files there: `checking`.
+ */
+export async function checkHead(run: Run, tasks: Task[], checking = false): Promise<boolean> {
   run.head ??= run.startCommit;
   run.heads ??= [run.startCommit];
   const at = await look(run);
@@ -108,16 +130,20 @@ export async function checkHead(run: Run, tasks: Task[]): Promise<boolean> {
     if (await isOurs(run, at.branch, passed)) moveTo(run, at.branch);
   }
   const asked = run.questions.find((q) => q.moved);
-  if (at.branch === run.head && at.folder === run.head) {
+  const unmoved = at.branch === run.head && at.folder === run.head;
+  // A ready run does nothing with the folder, and the user may be trying out the result there. While
+  // the commands wait for approval nothing runs either, and changed check files are offered again.
+  const stray = unmoved && !checking && run.status !== 'ready' && run.status !== 'approve-commands' ? await strayFiles(run) : [];
+  if (unmoved && !stray.length) {
     if (asked) {
       run.questions = run.questions.filter((q) => q !== asked);
       if (!run.questions.length) run.status = 'running';
     }
     return true;
   }
-  const moved = `${at.branch} ${at.folder}`;
+  const moved = stray.length ? `uncommitted ${stray.join(' ')}` : `${at.branch} ${at.folder}`;
   if (asked?.moved !== moved) {
-    run.questions = [await askAbout(run, at, moved), ...run.questions.filter((q) => q !== asked)];
+    run.questions = [await askAbout(run, at, stray, moved), ...run.questions.filter((q) => q !== asked)];
   }
   run.status = 'user';
   return false;

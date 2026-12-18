@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
 import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, outsideIn, readHead, reviewWork } from './review';
-import { followMerge, isAncestor, isUnmoved } from './run-head';
+import { followMerge, isAncestor, isClean } from './run-head';
 import { decisionsText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
 import { readReport, type AgentReport } from './run-report';
 import type { RunModel, RunRole } from './run-spec';
@@ -211,7 +211,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
   async function mergeAgent(run: Run, key: string, task: Task): Promise<void> {
     const state = run.agents[key];
     const commit = task.review!.commit;
-    if (!(await isUnmoved(run))) return; // the next step asks about it
+    if (!(await isClean(run))) return; // the next step asks about it
     // Already in the branch: the server stopped after the merge and before saving it.
     if (await isMerged(run, commit)) await store.updateTask(task.id, { state: 'done', merged: true, reviewNote: undefined });
     else {

@@ -226,19 +226,21 @@ const LOCKFILES = new Set([
   'poetry.lock', 'uv.lock', 'Pipfile.lock', 'pdm.lock', 'requirements.txt', 'gradle.lockfile', 'Podfile.lock',
 ]);
 
+/** The files in `dir` that differ from its commit. `.seshmux` is seshmux's own. */
+export async function uncommitted(dir: string, untracked: 'normal' | 'no' = 'normal'): Promise<string[]> {
+  const status = await git(dir, [
+    '--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', `--untracked-files=${untracked}`,
+    '--ignore-submodules=none', '--', '.', ':(exclude).seshmux',
+  ]);
+  return status.split('\0').filter(Boolean).map((l) => l.slice(3));
+}
+
 /** Throws when what is on disk is not the commit, because a result would not be about it. */
 async function mustMatchCommit(dir: string, untracked: 'normal' | 'no'): Promise<void> {
-  const [flags, status] = await Promise.all([
-    git(dir, ['ls-files', '-v', '-z']),
-    git(dir, [
-      'status', '--porcelain', '-z', '--no-renames', `--untracked-files=${untracked}`,
-      '--ignore-submodules=none', '--', '.', ':(exclude).seshmux',
-    ]),
-  ]);
+  const [flags, files] = await Promise.all([git(dir, ['ls-files', '-v', '-z']), uncommitted(dir, untracked)]);
   // Lower case is assume-unchanged and S is skip-worktree: git status leaves both out.
   const hidden = flags.split('\0').filter((l) => /^[a-zS] /.test(l)).map((l) => l.slice(2));
   if (hidden.length) throw new Error(`git is told to ignore changes in: ${hidden.slice(0, 5).join(', ')}`);
-  const files = status.split('\0').filter(Boolean).map((l) => l.slice(3));
   if (files.length) throw new Error(`The results would not count, because these are not committed: ${files.slice(0, 5).join(', ')}`);
 }
 

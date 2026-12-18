@@ -994,6 +994,19 @@ describe('integrate', () => {
     expect((await drive(engine, reaches('ready'))).note).toBeUndefined();
   }, 60_000);
 
+  it('a run can be started while ticks come faster than one takes', async () => {
+    await approve();
+    const { engine } = build({ listLivePtys: async () => (await new Promise((r) => setTimeout(r, 50)), live) });
+    const often = setInterval(() => void engine.tick(), 5);
+    try {
+      await engine.startRun('p'); // waits for a tick
+      await engine.tick();
+    } finally {
+      clearInterval(often);
+    }
+    await engine.settled();
+  }, 10_000);
+
   it('asks the user about a check the reviewer could not confirm', async () => {
     reply = (p) => (p.startsWith('Judge') ? { checks: [{ n: 1, result: 'unverified', evidence: 'needs a browser' }], defects: [] } : undefined);
     await approve({ checks: [{ id: 'look', name: 'Looks right', proves: 'layout' }] });
@@ -1400,6 +1413,55 @@ describe('the shared branch', () => {
     await approve();
     symlinkSync((await getPlan('p'))!.dir!, join(root, 'shared'), 'junction');
   });
+
+  it('waits for the user when files in its folder are not committed, names them, and keeps them', async () => {
+    const file = join(root, 'shared', 'src/a/x');
+    const { engine } = build();
+    acts.a = ({ dir }) => {
+      commit(dir, 'src/a/x', 'good');
+      put(join(root, 'shared'), 'mine.txt', 'mine'); // before the merge
+      return { status: 'done' };
+    };
+    const { id } = await engine.startRun('p');
+    const asks = await drive(engine, reaches('user'));
+    expect(asks.questions).toMatchObject([{ options: ['Stop the run'], text: expect.stringMatching(/not committed[^]*\n- mine\.txt\n/) }]);
+    expect(merges()).toEqual([]);
+    await expect(engine.answer(id, asks.questions[0].id, 'go on')).rejects.toThrow(/Choose one of/);
+    for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
+    expect((await run()).questions[0].id).toBe(asks.questions[0].id); // asked once
+    expect(readFileSync(join(asks.dir, 'mine.txt'), 'utf8')).toBe('mine');
+    rmSync(join(asks.dir, 'mine.txt'));
+
+    const ready = await drive(engine, reaches('ready')); // by itself
+    expect(ready.questions).toEqual([]);
+    // Trying the result out does not make it less ready, but going on from there needs a clean folder.
+    writeFileSync(file, 'bad');
+    for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
+    expect((await run()).status).toBe('ready');
+    lead = null;
+    await engine.askChange(id, 'x');
+    const again = await drive(engine, reaches('user'));
+    expect(again.questions[0].text).toContain('- src/a/x\n');
+    expect(readFileSync(file, 'utf8')).toBe('bad');
+    git(again.dir, 'commit', '-qam', 'by hand'); // kept: then it is a commit the run did not make
+    expect((await drive(engine, (r) => /was changed by someone/.test(r.questions[0]?.text))).questions).toHaveLength(1);
+  }, 120_000);
+
+  it('does not count what a reviewer said while the folder was not the commit', async () => {
+    await approve({ checks: [{ id: 'look', name: 'Looks right', proves: 'layout' }] });
+    let dirty = true;
+    reply = (p) => {
+      if (p.startsWith('Judge') && dirty) put(join(root, 'shared'), 'src/a/x', 'better');
+      return undefined;
+    };
+    const { engine } = build();
+    await engine.startRun('p');
+    const asks = await drive(engine, reaches('user'));
+    expect(asks).toMatchObject({ results: [], questions: [{ text: expect.stringContaining('- src/a/x') }] });
+    dirty = false;
+    git(asks.dir, 'checkout', '-q', '--', 'src/a/x');
+    expect((await drive(engine, reaches('ready'))).results).toMatchObject([{ checkId: 'look', ok: true }]);
+  }, 120_000);
 
   it('asks the user about commits the run did not make, and goes on only with their answer', async () => {
     acts.a = bypass;

@@ -112,6 +112,15 @@ function claudeActivity(obj: any): ActivityItem[] {
   return items;
 }
 
+const DENY = '--disallowedTools=';
+/** One flag with every tool. Glued with `=`: it takes a list, so a separate value would swallow what follows. */
+function withoutTools([bin, ...rest]: string[], tools: string): string[] {
+  const end = rest.indexOf('--');
+  const at = rest.findIndex((a, i) => a.startsWith(DENY) && (end < 0 || i < end));
+  if (at < 0) return [bin, DENY + tools, ...rest];
+  return [bin, ...rest.map((a, i) => (i === at ? `${a},${tools}` : a))];
+}
+
 export class ClaudeProvider implements AgentProvider {
   readonly id = 'claude' as const;
   private root: string;
@@ -230,8 +239,8 @@ export class ClaudeProvider implements AgentProvider {
       ...rest,
     ],
     withModel: ([bin, ...rest], model) => [bin, `--model=${model}`, ...rest],
-    // Glued with `=`: the flag takes a list, so a separate value would swallow what follows.
-    withoutSubagents: ([bin, ...rest]) => [bin, '--disallowedTools=Agent,Task,Workflow', ...rest],
+    withoutSubagents: (argv) => withoutTools(argv, 'Agent,Task,Workflow'),
+    withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit,MultiEdit'),
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.

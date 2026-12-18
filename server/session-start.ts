@@ -163,8 +163,9 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
   if (newSessionId) args = provider.commands.withSessionId!(args, newSessionId);
   const sessionId = resumeId ?? newSessionId;
   if (leadToken) {
-    if (!provider.commands.withMcpConfig) throw new Error(`${providerId} cannot be a lead agent`);
+    if (!provider.commands.withMcpConfig || !provider.commands.withoutEditing) throw new Error(`${providerId} cannot be a lead agent`);
     args = provider.commands.withMcpConfig(args, await writeLeadConfig(leadToken, providerId), LEAD_SERVER);
+    args = provider.commands.withoutEditing(args); // what it changed itself would skip the review and the checks
   }
   if (model) args = provider.commands.withModel(args, model);
   if (noSubagents) args = provider.commands.withoutSubagents(args);

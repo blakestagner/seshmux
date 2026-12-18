@@ -14,8 +14,9 @@ import type { AgentProvider, ProviderId } from './providers/types';
 export const LEAD_ENV = 'SESHMUX_LEAD';
 export const LEAD_SERVER = 'seshmux-lead';
 
-/** A lead needs its tools at launch, and a known session id to be recognised by. */
-export const canLead = (p: AgentProvider): boolean => !!p.commands.withMcpConfig && !!p.commands.withSessionId;
+/** A lead needs its tools at launch, none that change files, and a known session id to be recognised by. */
+export const canLead = (p: AgentProvider): boolean =>
+  !!p.commands.withMcpConfig && !!p.commands.withoutEditing && !!p.commands.withSessionId;
 
 export interface Lead {
   token: string; // proves to the server which lead is calling

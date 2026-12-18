@@ -58,7 +58,7 @@ export interface RunQuestion {
   recommendation: string;
   agent?: string; // the answer goes to this agent
   check?: { id: string; commit: string }; // the answer is this check's result
-  moved?: string; // the shared branch was moved to here by someone else (run-head.ts)
+  moved?: string; // someone else moved the shared branch to here, or changed files in its folder (run-head.ts)
   lost?: true; // about earlier answers that nobody acted on
   choices?: FileChoice[]; // those of `options` that are about files of other agents (run-files.ts)
 }
@@ -110,6 +110,7 @@ export interface Run {
   startCommit: string;
   head: string; // where the shared branch must be: anything else is not the engine's doing
   heads: string[]; // every head of which all content was reviewed
+  leftovers?: string[]; // what the checks themselves left in the folder, uncommitted
   kept?: string; // the newest head the user kept; after it come only merges by the engine
   stage: Stage;
   status: RunStatus;

@@ -17,9 +17,9 @@ import { getPlan, mergeTask, type Plan } from './plans';
 import type { ProviderId } from './providers/types';
 import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
-import { ApprovalChanged, commandsHash, runChecks } from './run-checks';
+import { ApprovalChanged, commandsHash, runChecks, uncommitted } from './run-checks';
 import { askAboutFiles, blockedAnswer, chooseFiles, offerFiles } from './run-files';
-import { checkGit, checkHead, isUnmoved } from './run-head';
+import { checkGit, checkHead, isClean } from './run-head';
 import { addLessons, knownFindings, leadPrompt, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
@@ -255,7 +255,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     }
     if (!AGENTS_GO_ON.has(run.status)) return [];
 
-    if (!(await checkHead(run, tasks))) return [];
+    if (!(await checkHead(run, tasks, jobs.has(`${run.id}:checks`)))) return [];
 
     const wants = await agents.stepAgents(run, tasks, ptys, plan.contract);
     if ((run.status === 'running' || run.status === 'blocked') && (await askAboutFiles(run, tasks))) {
@@ -303,7 +303,10 @@ export function createRunEngine(deps: RunEngineDeps) {
         wants.push({
           id: `${run.id}:${id}`,
           run,
-          job: () => job(async (prompt) => (await ask(run.dir, prompt, run.spec.models.reviewer)).text),
+          job: async () => {
+            const change = await job(async (prompt) => (await ask(run.dir, prompt, run.spec.models.reviewer)).text);
+            return (await isClean(run)) ? change : () => {}; // it read something else than the commit
+          },
         }),
       checks: () => {
         // They read the files in this folder, so nobody may be changing those meanwhile.
@@ -323,7 +326,7 @@ export function createRunEngine(deps: RunEngineDeps) {
   const approvalHash = (run: Run) => commandsHash(run.dir, run.spec, run.commands, harnessOwns(run));
 
   async function checksJob(run: Run): Promise<Apply> {
-    if (!(await isUnmoved(run))) return () => {}; // the next tick asks about it
+    if (!(await isClean(run))) return () => {}; // the next tick asks about it
     try {
       const { results, setupError } = await runChecks(run.dir, {
         setup: run.spec.setup,
@@ -334,7 +337,8 @@ export function createRunEngine(deps: RunEngineDeps) {
       });
       if (setupError !== undefined) return (now) => block(now, `The setup command failed: ${setupError.slice(-1000)}`);
       const ids = new Set(results.map((r) => r.checkId));
-      return (now) => void (now.results = [...now.results.filter((r) => !ids.has(r.checkId)), ...results]);
+      const leftovers = await uncommitted(run.dir);
+      return (now) => void Object.assign(now, { leftovers, results: [...now.results.filter((r) => !ids.has(r.checkId)), ...results] });
     } catch (e) {
       if (!(e instanceof ApprovalChanged)) throw e;
       return (now) => void Object.assign(now, { status: 'approve-commands', commandsApproved: undefined, note: errorText(e) });
@@ -385,7 +389,7 @@ export function createRunEngine(deps: RunEngineDeps) {
   // ---- ticks
 
   let ticking: Promise<void> | null = null;
-  let again = false;
+  let next: Promise<void> | null = null;
 
   async function pass(): Promise<void> {
     const runs = (await listRuns()).filter((r) => r.status !== 'stopped');
@@ -405,19 +409,21 @@ export function createRunEngine(deps: RunEngineDeps) {
     await dispatch(wants, await store.listTasks(), ptys);
   }
 
-  /** Never throws. One at a time: a call during a tick makes it look once more. */
+  /**
+   * Never throws. One at a time: a call during a tick waits for the one after it. Not for all that
+   * follow, or it would never end when ticks come faster than one takes.
+   */
   function tick(): Promise<void> {
     if (deps.whyNot?.()) return Promise.resolve();
     if (ticking) {
-      again = true;
-      return ticking;
+      return (next ??= ticking.then(() => {
+        next = null;
+        return tick();
+      }));
     }
-    ticking = (async () => {
-      do {
-        again = false;
-        await inTurn(pass).catch((e) => console.error('[seshmux] runs could not be checked:', e));
-      } while (again);
-    })().finally(() => (ticking = null));
+    ticking = inTurn(pass)
+      .catch((e) => console.error('[seshmux] runs could not be checked:', e))
+      .finally(() => (ticking = null));
     return ticking;
   }
 
