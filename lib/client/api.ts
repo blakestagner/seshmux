@@ -45,19 +45,46 @@ function recoverFromStaleToken(): void {
   window.location.reload();
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+/** Takes the new token from a freshly served page, as a reload would. For while a dialog is open:
+ *  a reload would lose what was typed in it. False = there is no newer one. */
+async function renewToken(): Promise<boolean> {
+  if (typeof document === 'undefined' || !document.querySelector('[role="dialog"]')) return false;
+  const html = await fetch('/', { cache: 'no-store' }).then((r) => r.text()).catch(() => '');
+  const found = /window\.__SESHMUX_TOKEN=("[^"]+")/.exec(html);
+  if (!found) return false;
+  const token = JSON.parse(found[1]) as string;
+  if (token === authToken()) return false;
+  window.__SESHMUX_TOKEN = token;
+  return true;
+}
+
+/** No answer from the server at all. What was sent may have arrived. */
+export class ConnectionLost extends Error {
+  constructor() {
+    super('The connection to seshmux was lost, so this may not have worked');
+  }
+}
+
+async function req<T>(path: string, init?: RequestInit, renewed = false): Promise<T> {
+  const token = authToken();
   const res = await fetch(path, {
     ...init,
     headers: {
       // Only claim a JSON body when one exists — Fastify 400s an
       // application/json request whose body is empty (body-less POSTs).
       ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      'x-seshmux-token': authToken(),
+      'x-seshmux-token': token,
       ...init?.headers,
     },
+  }).catch((e: unknown) => {
+    throw e instanceof TypeError ? new ConnectionLost() : e; // "Failed to fetch"
   });
   if (!res.ok) {
-    if (res.status === 401) recoverFromStaleToken();
+    if (res.status === 401) {
+      // Refused before it did anything, so it can be sent again. Another request may have renewed it.
+      if (!renewed && (token !== authToken() || (await renewToken()))) return req(path, init, true);
+      recoverFromStaleToken();
+    }
     // Surface the server's {error} message when present — callers show it to the user.
     const body = await res.json().catch(() => null);
     const msg = body && typeof body.error === 'string' ? body.error : `${path} -> ${res.status}`;

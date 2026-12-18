@@ -3,7 +3,7 @@
 // decide about what still fails, read the results, or stop it.
 
 import { useId, useState } from 'react';
-import { runAction, type Task } from '../../lib/client/api';
+import { ConnectionLost, runAction, type Task } from '../../lib/client/api';
 import { blockReasons, answerText, checkName, checkRows, mustChoose, notTested, openFailures, reviewLeftovers, runAgents, stuckReviews, type Run } from '../../lib/client/runs';
 import MinorNotes from '../ReviewResult/MinorNotes';
 import ReviewResult from '../ReviewResult/ReviewResult';
@@ -21,6 +21,7 @@ export type RunDialogProps = {
   ask: RunAsk;
   run: Run;
   tasks: Task[];
+  offline: boolean; // the server does not answer now
   onAsk: (ask: RunAsk) => void;
   onFinishBranch: () => void;
   onRefresh: () => void; // fetch the run again
@@ -38,7 +39,7 @@ const TITLE = {
 
 const SEND_BACK = 'send-back';
 
-export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
+export default function RunDialog({ ask, run, tasks, offline, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
   const radio = useId();
   // The commands as they were when this opened: they may not change under the reader's eyes, and
   // their fingerprint is what gets approved.
@@ -46,24 +47,31 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
   const [option, setOption] = useState('');
   const [note, setNote] = useState('');
   const [reasonFor, setReasonFor] = useState<string | null>(null); // the failure being accepted, or SEND_BACK
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const busy = sending || offline;
+  const [unsure, setUnsure] = useState(false); // sent, but no answer came back
   const [error, setError] = useState<string | null>(null);
 
   async function send(action: Parameters<typeof runAction>[1], body?: object, stay = false) {
     setBusy(true);
     setError(null);
+    setUnsure(false);
     try {
       await runAction(run.id, action, body);
       if (!stay) onClose();
       setReasonFor(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'something went wrong');
+      if (e instanceof ConnectionLost) setUnsure(true);
+      else setError(e instanceof Error ? e.message : 'something went wrong');
     }
     setBusy(false);
     onRefresh();
   }
 
-  const question = run.questions.find((q) => q.id === ask.questionId);
+  const open = run.questions.find((q) => q.id === ask.questionId);
+  // Kept as it was: an answered question leaves the run, and with it what was typed here would go.
+  const [asked] = useState(open);
+  const question = open ?? asked;
   const changed = ask.kind === 'commands' && run.commandsOffered !== read.commandsOffered;
   const commands = read.commands.filter((c) => c.command);
   const judged = read.commands.length - commands.length;
@@ -154,7 +162,13 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
             </label>
           </>
         ) : null}
-        {ask.kind === 'question' && !question ? <div>This question is no longer open.</div> : null}
+        {ask.kind === 'question' && !open ? (
+          <div role="status">
+            {unsure
+              ? 'Your answer arrived, or the question was answered elsewhere: it is no longer open.'
+              : 'This question is no longer open.'}
+          </div>
+        ) : null}
 
         {ask.kind === 'blocked' ? (
           <>
@@ -286,20 +300,27 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
                 ))}
               </ul>
             ) : null}
-            {run.defects.length || leftovers.accepted.length || leftovers.minor.length ? null : <div>None</div>}
-            <MinorNotes notes={leftovers.minor} />
-            <h4 className={styles.heading}>Not tested</h4>
-            {untested.length ? (
-              <ul className={styles.list}>
-                {untested.map((u, i) => (
-                  <li key={i} className={styles.row}>
-                    {u.text} <span className={styles.dim}>{u.name}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div>The agents reported nothing.</div>
+            {run.defects.length || leftovers.accepted.length || leftovers.minor.length ? null : (
+              <div>No findings are open. Only the checks above ran, so this says nothing about what they don&apos;t cover.</div>
             )}
+            <MinorNotes notes={leftovers.minor} />
+            {untested.length ? (
+              <details>
+                <summary className={styles.summary}>
+                  {untested.length} note{untested.length === 1 ? '' : 's'} from the agents, written before the final checks
+                </summary>
+                <div className={styles.dim}>What each agent had not tested in its own work. Some of it may be solved since.</div>
+                <ul className={styles.notes}>
+                  {untested.map((u, i) => (
+                    <li key={i} className={styles.row}>
+                      <div>
+                        <span className={styles.dim}>{u.name}:</span> {u.text}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
           </>
         ) : null}
 
@@ -311,6 +332,11 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
           </div>
         ) : null}
 
+        {offline ? (
+          <Notice tone="warning">The connection to seshmux is lost. Trying again… What you typed is kept.</Notice>
+        ) : unsure && (ask.kind !== 'question' || open) ? (
+          <Notice tone="warning">The connection was lost while sending, so this may not have arrived. Send it again if it is still asked here.</Notice>
+        ) : null}
         {error ? (
           <div className={styles.error} role="alert">
             {error}
@@ -345,11 +371,11 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
               </Button>
             </>
           ) : null}
-          {ask.kind === 'question' && question ? (
+          {ask.kind === 'question' && open ? (
             <Button
               variant="primary"
-              disabled={busy || (mustChoose(question) ? !option : !answerText(option, note))}
-              onClick={() => void send('answer', { questionId: question.id, text: answerText(option, note) })}
+              disabled={busy || (mustChoose(open) ? !option : !answerText(option, note))}
+              onClick={() => void send('answer', { questionId: open.id, text: answerText(option, note) })}
             >
               Send answer
             </Button>

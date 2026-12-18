@@ -43,7 +43,7 @@ import ScratchTerminal from '../components/ScratchTerminal/ScratchTerminal';
 import EmptyComposer from '../components/EmptyComposer/EmptyComposer';
 import type { ProviderId } from '../lib/client/types';
 import { closeWarning } from '../lib/client/runs';
-import CloseAgentModal from '../components/CloseAgentModal/CloseAgentModal';
+import ConfirmModal from '../components/ui/ConfirmModal/ConfirmModal';
 import { DetectedProvidersProvider, providersFromEnv } from '../lib/client/providers';
 import Card from '../components/ui/Card/Card';
 import Button from '../components/ui/Button/Button';
@@ -199,12 +199,19 @@ function AppShell() {
   // single-column layout shows. SSR renders desktop (isMobile=false) so first
   // paint matches; the media listener flips it after mount.
   const [isMobile, setIsMobile] = useState(false);
+  const viewRef = useRef(state.view);
+  viewRef.current = state.view;
   useEffect(() => {
     const mq = matchMedia('(max-width: 640px)');
     const sync = () => setIsMobile(mq.matches);
     sync();
-    mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
+    // A window that gets narrow keeps showing the board. Not on load: that starts with the sessions.
+    const follow = () => {
+      sync();
+      if (mq.matches && viewRef.current === 'agents') setMobileScreen('agents');
+    };
+    mq.addEventListener('change', follow);
+    return () => mq.removeEventListener('change', follow);
   }, []);
   const [mobileScreen, setMobileScreen] = useState<MobileScreen>('sessions');
   // Mobile-only overlays: the projects drawer (hamburger) and the per-session
@@ -778,6 +785,7 @@ function AppShell() {
       () => {
         setRestarting(false);
         refreshLive();
+        setTaskPing((n) => n + 1); // its changes while this was down were not heard
         // Resync names on every (re)connect: a rename made while this socket was
         // down (server restart) would otherwise never reach this page.
         void resyncSessionNames();
@@ -1441,7 +1449,9 @@ function AppShell() {
       {/* Bottom tab bar — mobile only (CSS-hidden on desktop). */}
       <MobileNav value={mobileScreen} onChange={handleMobileNav} />
       {closing ? (
-        <CloseAgentModal
+        <ConfirmModal
+          confirm="Close anyway"
+          cancel="Keep it open"
           title={closing.title}
           text={closing.text}
           onClose={() => setClosing(null)}

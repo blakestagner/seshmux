@@ -1,10 +1,12 @@
-@use '../../styles/typography' as *;
+@use '../../../styles/typography' as *;
 
 // Layout only; chrome comes from Modal and Button.
 
 .text {
   @include t-body;
   margin: 0 0 14px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .actions {

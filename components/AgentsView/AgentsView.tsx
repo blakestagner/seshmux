@@ -15,6 +15,7 @@ import { closedLeadActions, needsYou, splitNeeds, type Need } from '../../lib/cl
 import type { NIStatus } from '../../lib/client/ws';
 import { boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
+  ConnectionLost,
   deleteTask,
   forgetLead,
   finishWorkspace,
@@ -42,7 +43,7 @@ import {
 import { useFlip } from '../../lib/client/use-flip';
 import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
-import { currentRuns, heldByRun, inRun, isManaged, runAgents, type Run } from '../../lib/client/runs';
+import { currentRuns, heldByRun, inRun, isManaged, runAgents, taskName, type Run } from '../../lib/client/runs';
 import { modelLabel, useCanLead, useModels } from '../../lib/client/models';
 import { rolesInUse } from '../../lib/client/run-plan';
 import { plainText } from '../../lib/client/plain-text';
@@ -53,6 +54,7 @@ import ReviewResult from '../ReviewResult/ReviewResult';
 import RunDialog, { type RunAsk } from '../RunStrip/RunDialog';
 import RunStrip from '../RunStrip/RunStrip';
 import { replacesLead } from '../../lib/client/promote';
+import ConfirmModal from '../ui/ConfirmModal/ConfirmModal';
 import NewLeadModal from '../NewLeadModal/NewLeadModal';
 import PlanModal from '../PlanModal/PlanModal';
 import TaskModal from '../TaskModal/TaskModal';
@@ -88,6 +90,7 @@ const DOT: Record<BoardColumn, 'live' | 'waiting' | 'unviewed' | 'neutral'> = {
 // The lead has no column to say how it is doing.
 const LEAD_STATUS = { working: 'working', waiting: 'waiting for you', done: 'finished', idle: 'idle' };
 
+const RETRY_MS = 2000;
 const QUIET_MS = 3 * 60_000;
 
 const PROJECT_KEY = 'seshmux-agents-project';
@@ -168,22 +171,32 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const [plans, setPlans] = useState<Plan[]>([]);
   const [allRuns, setAllRuns] = useState<Run[]>([]);
   const [refetch, setRefetch] = useState(0);
+  const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const agentKey = cards.map((c) => c.ptyId + c.bucket).join(',');
   useEffect(() => {
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     getTasks()
       .then((r) => {
         if (cancelled) return;
+        setOffline(false);
         setTasks(r.tasks);
         setLeads(r.leads);
         setClosedLeads(r.closedLeads);
         setPlans(r.plans);
         setAllRuns(r.runs);
       })
-      .catch((e: Error) => !cancelled && setError(e.message));
+      .catch((e: Error) => {
+        if (cancelled) return;
+        if (!(e instanceof ConnectionLost)) return setError(e.message);
+        // What is shown stays, and this is tried until the server is back.
+        setOffline(true);
+        retry = setTimeout(() => setRefetch((n) => n + 1), RETRY_MS);
+      });
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [taskPing, agentKey, refetch]);
   const runs = currentRuns(allRuns, plans);
@@ -226,6 +239,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     }
   }
 
+  const [deleting, setDeleting] = useState<Task | null>(null);
   const [modal, setModal] = useState<{ projectId?: string; task?: Task } | null>(null);
   const [leadPick, setLeadPick] = useState<{ filter: string; id: string } | null>(null);
   const [leadHeld, setLeadHeld] = useState<string | null>(null);
@@ -306,11 +320,16 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
 
   const projects = visibleProjects(state.projects);
   const taskModal = modal ? <TaskModal projects={projects} tasks={tasks ?? []} {...modal} onStart={startNew} onClose={() => setModal(null)} /> : null;
-  const notice = error ? (
-    <Notice tone="error" onDismiss={() => setError(null)}>
-      {error}
-    </Notice>
-  ) : null;
+  const notice = (
+    <>
+      {offline ? <Notice tone="warning">The connection to seshmux is lost. Trying again… What you see here may be out of date.</Notice> : null}
+      {error ? (
+        <Notice tone="error" onDismiss={() => setError(null)}>
+          {error}
+        </Notice>
+      ) : null}
+    </>
+  );
 
   const items = boardItems(cards, tasks ?? [], leads, closedLeads);
   const colors = botColors(items.map((i) => i.id), BOT_COLORS);
@@ -410,14 +429,15 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     );
   }
 
+  const suggested = (task: Task) => task.fromLead && task.state === 'todo';
   const renderDelete = (task: Task) => (
     <Button
       variant="link"
       disabled={busy.has(task.id)}
       title="Removes the task. Its branch and files are kept."
-      onClick={() => void act(task, () => deleteTask(task.id))}
+      onClick={() => setDeleting(task)}
     >
-      {task.fromLead && task.state === 'todo' ? 'Decline' : 'Delete'}
+      {suggested(task) ? 'Decline' : 'Delete'}
     </Button>
   );
 
@@ -752,6 +772,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               ))
             ) : (
               <>
+                {/* Not a state: its last words stay here for as long as it says nothing new. */}
+                {thought && card.bucket !== 'working' ? <span className={styles.tool}>Last message, {ago(thought.ts, now) === 'now' ? 'just now' : ago(thought.ts, now)}</span> : null}
                 {thought ? <span className={`${styles[thought.kind]} ${styles.clamp}`}>{plainText(thought.text)}</span> : null}
                 {last.kind === 'tool' ? <span className={`${styles.tool} ${styles.oneLine}`}>{last.text}</span> : null}
               </>
@@ -789,6 +811,19 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       {planFor ? (
         <PlanModal project={planFor} plan={plans.find((p) => p.projectId === planFor.id)} running={runs.some((r) => r.projectId === planFor.id)} onClose={() => setPlanFor(null)} />
       ) : null}
+      {deleting ? (
+        <ConfirmModal
+          title={suggested(deleting) ? 'Decline this task?' : 'Delete this task?'}
+          text={`"${taskName(deleting)}"\n\nIts goal and checks are gone for good.${deleting.branch ? ' Its branch and files are kept.' : ''}`}
+          confirm={suggested(deleting) ? 'Decline' : 'Delete'}
+          cancel="Keep it"
+          onConfirm={() => {
+            setDeleting(null);
+            void act(deleting, () => deleteTask(deleting.id));
+          }}
+          onClose={() => setDeleting(null)}
+        />
+      ) : null}
       {newLeadFor ? (
         <NewLeadModal
           projectName={newLeadFor.name}
@@ -812,6 +847,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             const plan = plans.find((p) => p.projectId === askedRun.projectId);
             if (plan) void act({ id: plan.projectId }, () => openFinish(plan));
           }}
+          offline={offline}
           onRefresh={() => setRefetch((n) => n + 1)}
           onClose={() => setAsk(null)}
         />
