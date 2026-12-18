@@ -27,6 +27,7 @@ import { listSubagentNodes, parseSubagentDetail } from '../store/subagents';
 import { readActivity, toolLabel, type ActivityItem } from '../store/activity';
 import { teamRoster, teamByLeadSession } from '../store/teams-store';
 import { loadNeedsInputPatterns } from './manifest';
+import { promptArea } from './claude-screen';
 import {
   hooksAvailable,
   hooksInstallState,
@@ -251,6 +252,7 @@ export class ClaudeProvider implements AgentProvider {
   // Matched against ANSI-stripped, whitespace-collapsed output (see needs-input.ts).
   // Patterns live in manifests/claude.json (Spec 4) — user-overridable, no inline regex here.
   needsInputPatterns: RegExp[] = loadNeedsInputPatterns('claude');
+  promptArea = promptArea;
 
   // Hook-based status authority (Spec 2): registers Notification/Stop/
   // PermissionRequest hooks in ~/.claude/settings.json. Opt-in only — the

@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createEventsHub, type EventsHub } from '../../server/events-hub';
 import { dial, socketPath, type DaemonConnection } from '../../server/daemon-client';
+import { _resetLedgerForTest, addEntry } from '../../server/lib/live-ledger';
 import { ipcPath } from '../../server/lib/ipc';
 import { renderScreen } from '../../server/lib/render-screen';
 
@@ -57,6 +58,7 @@ beforeAll(async () => {
   dir = mkdtempSync(path.join(os.tmpdir(), 'smx-re-'));
   prev = process.env.SESHMUX_CONFIG_DIR;
   process.env.SESHMUX_CONFIG_DIR = dir;
+  _resetLedgerForTest();
   daemon = await startDaemon({ configDir: dir });
   conn = await dial();
 });
@@ -70,11 +72,15 @@ afterAll(async () => {
 });
 
 it('sees a question that was open before the server started', async () => {
-  const ids = await Promise.all([claudePermission, claudeTrust, codexTrust].map((raw) => silent(raw)));
+  const ids = await Promise.all([claudePermission, claudeTrust, codexTrust, claudePermission].map((raw) => silent(raw)));
+  // The last one is not in the ledger, so nobody knows which agent it is.
+  for (const [i, provider] of (['claude', 'claude', 'codex'] as const).entries()) {
+    await addEntry({ ptyId: ids[i], tmuxName: null, provider, cwd: dir, startedAt: 1 });
+  }
   const hub = await createEventsHub(deps);
   try {
     // The first thing it ever says about them, so there was no moment in which they looked idle.
-    expect(await Promise.all(ids.map((id) => firstStatus(hub, id)))).toEqual(['waiting', 'waiting', 'waiting']);
+    expect(await Promise.all(ids.map((id) => firstStatus(hub, id)))).toEqual(['waiting', 'waiting', 'waiting', 'waiting']);
   } finally {
     await hub.close();
   }
@@ -93,9 +99,12 @@ it('does not take an answered question for an open one', async () => {
 
 it('a finished agent is idle soon after a restart, and a working one is not', async () => {
   const turns = JSON.parse(fx('claude-turns.json')) as { repaint: string; start: string; cols: number; rows: number };
-  // The message it got quotes a question ("Allow a change …?"), which reads as an open one. Not tested here.
-  const start = turns.start.replaceAll('Allow', 'Agree');
-  const [done, busy] = await Promise.all([turns.repaint, turns.repaint + start].map((raw) => silent(raw, turns)));
+  // Both show text that quotes a question: Claude's own last message, and "Allow a change …?" in
+  // the message it got, which would be a question of Codex.
+  const quoting = turns.repaint.replaceAll('No browser run of', 'Do you want to create it? 1. Yes, Esc to cancel');
+  expect(quoting).not.toBe(turns.repaint);
+  const [done, busy] = await Promise.all([quoting, turns.repaint + turns.start].map((raw) => silent(raw, turns)));
+  for (const ptyId of [done, busy]) await addEntry({ ptyId, tmuxName: null, provider: 'claude', cwd: dir, startedAt: 1 });
   const hub = await createEventsHub(deps);
   try {
     expect(await Promise.all([done, busy].map((id) => firstStatus(hub, id)))).toEqual(['working', 'working']);

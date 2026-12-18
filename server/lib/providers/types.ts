@@ -177,6 +177,8 @@ export interface AgentProvider {
   models(): Promise<ModelOption[]>;
   commands: ProviderCommands;
   needsInputPatterns: RegExp[];
+  // The part of a whole drawn screen where a question can be open. Without it: all of the screen.
+  promptArea?(screen: string): string;
   // Drop any memoized store scans so the next read re-walks disk. The events-hub
   // watch fan-out calls this on session-new/touch — WHERE a provider caches is
   // its own business (claude: scan.ts scanRoot memo; codex: allSummaries memo).

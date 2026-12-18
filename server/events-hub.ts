@@ -30,11 +30,11 @@ import {
 } from './lib/needs-input';
 import { renderScreen } from './lib/render-screen';
 import { startWatching, type WatchEvent, type Watcher } from './lib/store/watch';
-import { recordExit } from './lib/live-ledger';
+import { readEntries, recordExit, runningEntry } from './lib/live-ledger';
 import { bindSessionFromWatch } from './lib/ledger-binding';
 import { scratchPtyIds as defaultScratchPtyIds } from './lib/scratch-store';
 import { handleScratchOnExit } from './lib/scratch';
-import { getProviders } from './lib/providers/types';
+import { getProviders, type AgentProvider } from './lib/providers/types';
 import type { ProviderId } from './lib/store/scan';
 import { claudeStoreRoot, claudeSubagentWatchConfig } from './lib/providers/claude';
 import chokidar from 'chokidar';
@@ -205,10 +205,12 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
   const reading = new Set<string>();
 
   // needs-input waiting patterns come from provider.needsInputPatterns (Task 15).
-  // We don't know a PTY's provider from the daemon (provider-agnostic), so use
-  // the union of all providers' patterns — a superset is safe for detection.
+  // The ledger knows which agent a PTY runs. One it does not know gets the patterns of all
+  // providers: then quoted text can look like a question, but no question is missed.
   const providers = await getProviders().catch(() => []);
-  const waitingPatterns = providers.flatMap((p) => p.needsInputPatterns);
+  const allPatterns = providers.flatMap((p) => p.needsInputPatterns);
+  const agentOf = new Map<string, AgentProvider>();
+  const patternsOf = (ptyId: string) => agentOf.get(ptyId)?.needsInputPatterns ?? allPatterns;
 
   const now = () => Date.now();
 
@@ -330,12 +332,12 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     return p;
   }
   /** One chunk of output, or the drawn screen of a PTY that was attached. */
-  function classifyData(ptyId: string, chunk: string) {
+  function classifyData(ptyId: string, chunk: string, patterns = patternsOf(ptyId)) {
     const st = stateFor(ptyId);
     // classifyExplain() delegates the actual status decision to classify()
     // (byte-identical mutation/return), so wrapping it here to capture
     // evidence for Spec 6 cannot change Spec 2/hot-path behavior.
-    const result = classifyExplain(chunk, st, waitingPatterns);
+    const result = classifyExplain(chunk, st, patterns);
     const heuristic = result.status;
     recordExplain(ptyId, heuristic, result, chunk, null);
     if (!hooksActive.has(ptyId)) {
@@ -394,6 +396,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         hooksActive.delete(e.ptyId);
         explainByPty.delete(e.ptyId);
         unread.delete(e.ptyId);
+        agentOf.delete(e.ptyId);
         broadcast({ event: 'status', ptyId: e.ptyId, status: 'idle' });
         settleWaiters(e.ptyId, 'idle');
         // Scratch bookkeeping: if THIS pty is a scratch, prune its record; if it
@@ -480,16 +483,27 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
       }
       const { ptys } = await withTimeout(m.list(), READ_TIMEOUT_MS, 'list timed out');
       const size = ptys.find((p) => p.ptyId === ptyId);
+      const entries = await readEntries().catch(() => []);
+      // By tmux name first: a restarted daemon gives those sessions new ids.
+      const entry =
+        (size?.tmuxName && entries.find((e) => !e.endedAt && e.tmuxName === size.tmuxName)) ||
+        (size && runningEntry(entries, ptyId, size.cwd));
+      const agent = entry ? providers.find((p) => p.id === entry.provider) : undefined;
       const raw = unread.get(ptyId) ?? '';
       const screen = await renderScreen(raw, size?.cols, size?.rows);
       const all = unread.get(ptyId);
       if (all === undefined || monitor !== m) return; // it exited, or it has to be attached again
       unread.delete(ptyId);
+      if (agent) agentOf.set(ptyId, agent);
+      else agentOf.delete(ptyId);
       if (stripAnsi(screen).trim()) {
         // As if a prompt was open: then one that is still drawn counts, even with a spinner below it.
         const st: NIState = { lastActivityTs: statusByPty.get(ptyId) === 'idle' ? 0 : now(), lastFrameWaiting: true, now };
         niStateByPty.set(ptyId, st);
-        classifyData(ptyId, screen);
+        const patterns = patternsOf(ptyId);
+        const area = stripAnsi(agent?.promptArea?.(screen) ?? screen).split('\n');
+        const open = patterns.some((re) => area.some((row) => re.test(row)));
+        classifyData(ptyId, screen, open ? patterns : []);
         settleScreen(st);
       }
       if (all.length > raw.length) classifyData(ptyId, all.slice(raw.length)); // came while it was drawn
@@ -528,7 +542,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     else for (const ptyId of unread.keys()) void readScreen(monitor, ptyId);
     for (const ptyId of statusByPty.keys()) {
       const st = stateFor(ptyId);
-      const result = classifyExplain('', st, waitingPatterns);
+      const result = classifyExplain('', st, patternsOf(ptyId));
       const heuristic = result.status;
       void hookFileExists(statusDir(), ptyId).then((exists) => {
         if (exists) hooksActive.add(ptyId);
