@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answerText, checkRows, currentRuns, heldByRun, isManaged, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import { answerText, checkRows, currentRuns, heldByRun, inRun, isManaged, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
 import type { PlanAgent } from '../../lib/client/run-plan';
 import type { Plan, Task } from '../../lib/client/api';
 
@@ -105,6 +105,7 @@ it('collects what agents did not test, knows its own tasks, and puts the chosen 
   expect(notTested(r, [])).toEqual([{ name: 'Agent a', text: 'Safari' }]);
   expect(isManaged([r], { id: 'ta' })).toBe(true);
   expect(isManaged([r], { id: 'zz' })).toBe(false);
+  expect([{ runId: 'r' }, { runId: 'old' }, {}].map((t) => inRun([r], t))).toEqual([true, false, false]);
   expect(answerText('Confirm', ' looked at it ')).toBe('Confirm\nlooked at it');
   expect(answerText('', 'free')).toBe('free');
 });

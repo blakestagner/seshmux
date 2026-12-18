@@ -40,7 +40,7 @@ import {
 import { useFlip } from '../../lib/client/use-flip';
 import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
-import { currentRuns, heldByRun, isManaged, type Run } from '../../lib/client/runs';
+import { currentRuns, heldByRun, inRun, isManaged, type Run } from '../../lib/client/runs';
 import { modelLabel, useCanLead, useModels } from '../../lib/client/models';
 import { rolesInUse } from '../../lib/client/run-plan';
 import { unmetTasks } from '../../lib/client/task-form';
@@ -422,7 +422,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           <label key={i} className={styles.check}>
             <Checkbox
               checked={check.done}
-              disabled={off}
+              disabled={off || inRun(runs, task)}
               label={check.text}
               onChange={(done) => void act(task, () => setCheck(i, done))}
             />
@@ -478,7 +478,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               Mark done
             </Button>
           ) : null}
-          {task.state === 'todo' && !managed ? (
+          {task.state === 'todo' && !inRun(runs, task) ? (
             <Button variant="link" disabled={off} onClick={() => setModal({ task })}>
               Edit
             </Button>
@@ -590,7 +590,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                 <span className={styles.doneGoal}>{task!.goal}</span>
                 {task!.merged ? <span className={styles.owns}>in {task!.base}</span> : null}
                 {/* A run goes by its tasks: without one, or with one opened again, it would wait forever. */}
-                {isManaged(runs, task!) ? null : (
+                {inRun(runs, task!) ? null : (
                   <>
                     <Button
                       variant="link"

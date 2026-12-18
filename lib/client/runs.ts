@@ -82,6 +82,9 @@ export function isManaged(runs: Run[], task: Pick<Task, 'id'>): boolean {
   return runs.some((r) => Object.values(r.taskIds).includes(task.id));
 }
 
+/** Part of a run, also when it is only the lead's suggestion for one. Its task can't be changed then. */
+export const inRun = (runs: Run[], task: Pick<Task, 'runId'>): boolean => runs.some((r) => r.id === task.runId);
+
 /** Why the worktree `dir` can't be finished now: a run that is not ready still works in it. */
 export function heldByRun(dir: string, board: { runs: Run[]; plans: Plan[]; tasks: Task[] }): string | undefined {
   const run = currentRuns(board.runs, board.plans).find(
