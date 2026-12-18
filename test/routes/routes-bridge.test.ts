@@ -63,6 +63,32 @@ describe('POST /api/bridge/handoff', () => {
   });
 });
 
+describe('in the folder of a run agent', () => {
+  it('refuses the other agent before anything is written', async () => {
+    const { addTask, updateTask } = await import('../../server/lib/tasks');
+    const { saveRun } = await import('../../server/lib/runs');
+    const { id } = await addTask({ projectId: 'demo', goal: 'g', checks: [], provider: 'claude', model: 'haiku', runId: 'r' });
+    await updateTask(id, { dir: repo });
+    await saveRun({ id: 'r', projectId: 'demo', status: 'running' } as never);
+    const { f, calls } = makeApp();
+    const post = (url: string, payload: object) =>
+      f.inject({ method: 'POST', url: `/api/bridge/${url}`, headers: { origin }, payload: { projectId: 'demo', sessionId: 's1', ...payload } });
+    const plan = { ok: true, plan: 'x', durationMs: 1 };
+    const planoff = { claude: { provider: 'claude', ...plan }, codex: { provider: 'codex', ...plan } };
+    try {
+      for (const res of [await post('handoff', {}), await post('review', {}), await post('planoff/pick', { provider: 'codex', task: 't', planoff })]) {
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error).toMatch(/approved plan uses claude/);
+      }
+      expect(calls).toEqual([]);
+      expect(existsSync(join(repo, '.seshmux'))).toBe(false);
+      expect((await post('planoff/pick', { provider: 'claude', task: 't', planoff })).statusCode).toBe(200);
+    } finally {
+      await saveRun({ id: 'r', projectId: 'demo', status: 'stopped' } as never);
+    }
+  });
+});
+
 describe('POST /api/bridge/review', () => {
   it('writes the review and starts the opposite provider', async () => {
     const { f, calls } = makeApp();

@@ -40,6 +40,7 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 | `run-spec.ts` | The structured part of a plan: reading and validating it |
 | `run-checks.ts` | Running approved commands, and the hash their approval is tied to |
 | `run-report.ts` | Reading `.seshmux/report.json`, which each run agent writes |
+| `run-folder.ts` | Which run agent a folder belongs to, so that any session opened there follows the plan |
 | `run-prompts.ts` | Every prompt of a run, and reading the reviewers' replies |
 | `agent-slots.ts` | The limit across projects, and who is next |
 | `plans.ts` | The contract file, approval, the shared branch, and merging into it |
@@ -60,9 +61,11 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 **Plans.** The contract is `<repo>/.seshmux/contract.md`. Approval is a hash in `plans.json`: of the contract alone when the plan has no agents, else of contract, branch and spec. A caller that leaves out the spec of a plan that has one is refused, so agents are never dropped or approved unseen. An agent that has started keeps its role, files and model. The shared branch has its own worktree, so merges never touch the user's checkout.
 
-**Models.** `withModel` and `withoutSubagents` in `server/lib/providers/` add the options to any launch. The live ledger and the lead record keep them, so restores and resumes launch the same way. `startSession` does not check that a model exists: its callers run `checkModel` first.
+**Models.** `withModel` and `withoutSubagents` in `server/lib/providers/` add the options to any launch. The live ledger and the lead record keep them, so restores and resumes launch the same way. In the worktree of an active run's agent, or a folder inside it, `startSession` itself adds the model and the limit from the task, however the session is opened. It refuses another provider there, so handoff and cross-review to the other agent are refused too. Plain shells are not affected. `startSession` does not check that a model exists: its callers run `checkModel` first.
 
 **Plan with agents.** The order in `lead-promote.ts` matters: every refusal first, save the lead, end the terminal, wait until it is known to be gone, resume. A resume that fails reopens the chat as it was. If nobody can tell whether the old terminal is gone, nothing is resumed and the user gets the session id.
+
+**Tasks of an active run** belong to the engine. Editing, finishing, reopening, deleting, reviewing or merging one is refused with a 409 until the run is stopped or its branch is finished, also while it is `ready`, because it can go on from there. The user can still start an agent the lead added, start one again whose terminal was closed, press Send goal, and decline a suggestion nobody started by deleting it.
 
 **Single tasks during a run** are marked `standalone` at start: default branch, no contract, also after the run ends. A task from before the run can't be merged into the branch the run uses.
 

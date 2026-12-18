@@ -354,6 +354,60 @@ describe('startSession ledger add', () => {
     expect(plain).not.toHaveProperty('noSubagents');
   });
 
+  it('every session in a run agent’s folder gets the agent and limits of the plan', async () => {
+    const commands = {
+      withModel: ([bin, ...rest]: string[], m: string) => [bin, `model=${m}`, ...rest],
+      withoutSubagents: ([bin, ...rest]: string[]) => [bin, 'alone', ...rest],
+    };
+    const claude = makeProvider(true);
+    Object.assign(claude.commands, commands);
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([claude, { ...claude, id: 'codex' }]);
+    const { startSession } = await import('../../server/session-start');
+    const { addTask, updateTask, _resetTasksForTest } = await import('../../server/lib/tasks');
+    const { saveRun, _resetRunsForTest } = await import('../../server/lib/runs');
+    _resetTasksForTest();
+    _resetRunsForTest();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sst-run-'));
+    try {
+      const dir = path.join(root, 'tree');
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'tree-2'));
+      const link = path.join(root, 'link');
+      fs.symlinkSync(dir, link, 'junction');
+      const { id } = await addTask({ projectId: 'p', goal: 'g', checks: [], provider: 'claude', model: 'haiku', runId: 'r', role: 'builder' });
+      await updateTask(id, { dir });
+      const run = (status: string) => saveRun({ id: 'r', projectId: 'p', status } as never);
+      const args = async (over: object) => {
+        await startSession({ projectPath: dir, provider: 'claude', ...over });
+        return spawnCalls.at(-1)!.args.slice(1);
+      };
+
+      for (const status of ['running', 'paused', 'ready']) {
+        await run(status);
+        expect(await args({})).toEqual(['alone', 'model=haiku']);
+      }
+      expect(await args({ mode: 'continue' })).toEqual(['alone', 'model=haiku', '--continue']);
+      expect(await args({ resumeId: 's', noSubagents: false })).toEqual(['alone', 'model=haiku', '--resume=s']);
+      for (const projectPath of [link, path.join(dir, 'src'), path.join(link, 'src'), fs.realpathSync(dir)]) {
+        expect(await args({ projectPath })).toEqual(['alone', 'model=haiku']);
+      }
+      expect(await args({ model: 'opus' })).toEqual(['alone', 'model=opus']);
+      for (const projectPath of [root, path.join(root, 'tree-2')]) expect(await args({ projectPath })).toEqual([]);
+
+      const before = spawnCalls.length;
+      await expect(args({ provider: 'codex' })).rejects.toThrow(/approved plan uses claude/);
+      expect(spawnCalls).toHaveLength(before);
+
+      await run('stopped');
+      expect(await args({ provider: 'codex' })).toEqual([]);
+    } finally {
+      _resetTasksForTest();
+      _resetRunsForTest();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('a resume start is born bound (sessionId = resumeId)', async () => {
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(false)]);

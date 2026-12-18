@@ -200,3 +200,34 @@ describe('DELETE /api/workspaces', () => {
     expect(existsSync(dir)).toBe(false);
   });
 });
+
+describe('POST /api/workspaces/open in the folder of a run agent', () => {
+  it('opens the agent of the plan, and says why another one is refused', async () => {
+    const { addTask, updateTask } = await import('../../server/lib/tasks');
+    const { saveRun } = await import('../../server/lib/runs');
+    const { id } = await addTask({ projectId: 'demo', goal: 'g', checks: [], provider: 'claude', model: 'haiku', runId: 'r' });
+    const { dir } = await workspaces.create(repo);
+    await updateTask(id, { dir });
+    await saveRun({ id: 'r', projectId: 'demo', status: 'running' } as never);
+    const { checkRunFolder } = await import('../../server/lib/run-folder');
+    const { calls, startSession } = recorder();
+    const { f } = makeApp({
+      resolveDominantProvider: async () => 'codex',
+      startSession: async (o) => {
+        await checkRunFolder(o.projectPath, o.provider); // as the real one does
+        return startSession!(o);
+      },
+    });
+    const open = (provider?: string) =>
+      f.inject({ method: 'POST', url: '/api/workspaces/open', headers: { origin }, payload: { projectId: 'demo', dir, provider } });
+    try {
+      expect((await open()).statusCode).toBe(200);
+      expect(calls.map((c) => c.provider)).toEqual(['claude']);
+      const refused = await open('codex');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error).toMatch(/approved plan uses claude/);
+    } finally {
+      await saveRun({ id: 'r', projectId: 'demo', status: 'stopped' } as never);
+    }
+  });
+});

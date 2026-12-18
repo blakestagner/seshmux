@@ -11,6 +11,7 @@ import type { ProviderId } from '../lib/providers/types';
 import { decodeProjectDir } from '../lib/store/scan';
 import * as workspaces from '../lib/workspaces';
 import type { RemoveMode } from '../lib/workspaces';
+import { runTaskAt, WrongAgentError } from '../lib/run-folder';
 import { startSession, type StartSessionResult } from '../session-start';
 import type { SessionMode } from '../session-start';
 
@@ -134,8 +135,14 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
         reply.code(404);
         return { error: 'not a worktree of this project' };
       }
-      const spawnProvider = provider ?? (await resolveDominantProvider(projectId));
-      const result = await doStart({ projectPath: match.dir, provider: spawnProvider, mode: mode ?? 'new' });
+      const spawnProvider = provider ?? (await runTaskAt(match.dir))?.provider ?? (await resolveDominantProvider(projectId));
+      let result: StartSessionResult;
+      try {
+        result = await doStart({ projectPath: match.dir, provider: spawnProvider, mode: mode ?? 'new' });
+      } catch (e) {
+        if (!(e instanceof WrongAgentError)) throw e;
+        return reply.code(409).send({ error: e.message });
+      }
       return { ...result, workspace: { dir: match.dir, branch: match.branch, project: repo } };
     },
   );

@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { dial } from './daemon-client';
 import { addEntry } from './lib/live-ledger';
 import { LEAD_SERVER, listLeads, writeLeadConfig } from './lib/leads';
+import { checkRunFolder } from './lib/run-folder';
 import { whichBin } from './lib/which';
 import { getProviders } from './lib/providers/types';
 import { encodeProjectId } from './lib/store/scan';
@@ -127,15 +128,16 @@ function argvFor(
 
 /**
  * Spawn an agent session PTY. Throws on unknown provider / no-plan-mode
- * (callers map to 400). Caller is responsible for validating projectPath
+ * (callers map to 400), and WrongAgentError (run-folder.ts) in a run agent's folder. Caller is responsible for validating projectPath
  * (routes/term.ts validateStart) — bridge callers pass server-derived paths.
  */
 export async function startSession(input: StartSessionInput): Promise<StartSessionResult> {
   const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc } = input;
   const lead = resumeId ? (await listLeads()).find((l) => l.sessionId === resumeId) : undefined;
   const leadToken = input.leadToken ?? lead?.token;
-  const model = input.model ?? lead?.model;
-  const noSubagents = input.noSubagents ?? !!lead;
+  const inRun = await checkRunFolder(projectPath, providerId);
+  const model = input.model ?? inRun?.model ?? lead?.model;
+  const noSubagents = !!inRun || (input.noSubagents ?? !!lead);
 
   const providers = await getProviders();
   const provider = providers.find((p) => p.id === providerId);
