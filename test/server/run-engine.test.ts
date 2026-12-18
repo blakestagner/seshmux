@@ -1198,7 +1198,7 @@ describe('the review stage', () => {
     await saveRun(old);
     const asks = await drive(engine, reaches('user'));
     expect(asks.questions).toMatchObject([{ options: ['Do it now', 'Leave it as it is'], text: expect.stringMatching(/can't see that anyone acted[^]*You answered: Fix now/) }]);
-    await engine.answer(id, asks.questions[0].id, 'Leave it as it is');
+    await engine.answer(id, asks.questions[0].id, 'Leave it as it is\nnot worth it');
     await drive(engine, reaches('ready'));
     for (let i = 0; i < 3; i++) await engine.tick().then(engine.settled);
     expect((await run()).status).toBe('ready');

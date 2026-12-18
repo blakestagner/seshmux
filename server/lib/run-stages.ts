@@ -466,7 +466,7 @@ export async function useAnswer(run: Run, question: RunQuestion, answer: string,
     setResult(run, { checkId: question.check.id, commit: question.check.commit, ok, output: answer, at: Date.now(), by: 'user' });
   }
   if (question.lost) {
-    if (answer.trim() !== LEAVE) wish(run, question.text, answer);
+    if (choice !== LEAVE) wish(run, question.text, answer);
     return;
   }
   if (!question.agent && !question.check && !question.moved && !run.asking.length) {
