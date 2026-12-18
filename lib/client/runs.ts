@@ -131,6 +131,17 @@ export interface RunAgent {
 
 export const taskName = (task: Pick<Task, 'name' | 'goal'>): string => task.name ?? task.goal.split('\n')[0].slice(0, 80);
 
+/** Why the run needs "Try again", one reason per entry. Its note is from when it first stopped, so
+ *  agents that got stuck later are not in it. */
+export function blockReasons(run: Run, tasks: Task[]): string[] {
+  const stuck = runAgents(run, tasks).filter((a) => a.state?.stuck);
+  // The server names an agent that was added later by its key.
+  const fromAgents = stuck.some((a) => run.note?.startsWith(`${a.name}: `) || run.note?.startsWith(`${a.key}: `));
+  const reasons = stuck.map((a) => `${a.name}: ${a.state!.stuck}`);
+  if (run.note && !fromAgents) reasons.unshift(run.note);
+  return reasons.length ? reasons : ['The run stopped and needs you'];
+}
+
 /** The plan's agents, then those added later. */
 export function runAgents(run: Run, tasks: Task[]): RunAgent[] {
   const keys = [...new Set([...run.spec.agents.map((a) => a.key), ...Object.keys(run.taskIds)])];

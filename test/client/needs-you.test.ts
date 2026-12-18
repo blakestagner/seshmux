@@ -81,7 +81,7 @@ describe('needsYou for runs', () => {
 
   it('has one need for each thing only the user can do', () => {
     expect(of({ status: 'approve-commands', commands: [check('a', 'npm test'), check('b')] })).toEqual([['commands', 'Approve 1 check command']]);
-    expect(of({ status: 'blocked', note: 'Setup failed' })).toEqual([['blocked', 'Setup failed']]);
+    expect(of({ status: 'blocked', note: 'Setup failed' })).toEqual([['blocked', 'The run is paused until you choose Try again. Setup failed']]);
     expect(of({ status: 'exhausted' })[0][0]).toBe('exhausted');
     expect(of({ status: 'ready' })[0][0]).toBe('ready');
   });
@@ -128,16 +128,24 @@ describe('needsYou for runs', () => {
     expect(of({ status: 'user', questions: [q] })).toEqual([['question', 'Question: Commits the run did not make:']]);
   });
 
-  it('offers one way on when an agent of a blocked run was closed: the run\'s', () => {
-    const stuck = { status: 'blocked' as const, note: 'Scale: Its terminal is closed', taskIds: { a: 't' }, agents: { a: { phase: 'working' as const, attempts: 0, stuck: 'Its terminal is closed' } } };
-    expect(of(stuck, [], [task('t')])).toEqual([['blocked', 'Scale: Its terminal is closed']]);
+  const agents = (a: string, b?: string) => ({
+    a: { phase: 'working' as const, attempts: 0, stuck: a },
+    b: { phase: 'working' as const, attempts: 3, stuck: b },
   });
 
-  it('links a stuck agent to its terminal, once', () => {
-    const stuck = { taskIds: { a: 't' }, agents: { a: { phase: 'working' as const, attempts: 0, stuck: 'no report' } } };
+  it('has one row for a blocked run, with every stuck agent in it', () => {
+    const blocked = run({ status: 'blocked', note: 'ta: Its terminal is closed', taskIds: { a: 'ta', b: 'tb' }, agents: agents('Its terminal is closed', 'Still has problems') });
+    const tasks = [task('ta', { ptyId: 'x', promptSent: true, reviewNote: 'failed' }), task('tb', { reviewNote: 'failed' })];
+    const list = needsYou(boardItems([agent('x', 'working')], tasks, []), [], [blocked]);
+    expect(list.map((n) => n.text)).toEqual([
+      'The run is paused until you choose Try again. ta: Its terminal is closed · tb: Still has problems',
+    ]);
+    expect(list[0].ptyId ?? list[0].taskId).toBeUndefined();
+  });
+
+  it('still shows an agent of a run that asks something in its terminal', () => {
     const t = task('t', { ptyId: 'x', name: 'Admin' });
-    const leads: Lead[] = [];
-    const list = needsYou(boardItems([agent('x', 'waiting')], [t], leads), [], [run(stuck)], leads);
-    expect(list).toMatchObject([{ kind: 'blocked', text: '"Admin" is stuck: no report', ptyId: 'x', taskId: 't' }]);
+    const list = needsYou(boardItems([agent('x', 'waiting')], [t], []), [], [run({ taskIds: { a: 't' } })]);
+    expect(list).toMatchObject([{ kind: 'waiting', text: '"Admin" is waiting in its terminal', ptyId: 'x' }]);
   });
 });

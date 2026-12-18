@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answerText, checkRows, closeWarning, currentRuns, heldByRun, inRun, isManaged, mustChoose, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import { answerText, blockReasons, checkRows, closeWarning, currentRuns, heldByRun, inRun, isManaged, mustChoose, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
 import type { PlanAgent } from '../../lib/client/run-plan';
 import type { Plan, Task } from '../../lib/client/api';
 
@@ -41,6 +41,19 @@ it('says what the builders that are not finished are doing', () => {
   expect(build({ phase: 'review' }, { phase: 'review' })).toBe('Build now 0/2, 2 in review');
   expect(build({ phase: 'merged' }, { phase: 'merging' })).toBe('Build now 1/2, 1 being merged');
   expect(build({ phase: 'review', stuck: 'x' }, { phase: 'blocked' })).toBe('Build now 0/2, 2 blocked');
+});
+
+it('takes why a run is blocked from its agents, and from its note only what they do not say', () => {
+  const agents = { a: { phase: 'working' as const, attempts: 0, stuck: 'closed' }, late: { phase: 'working' as const, attempts: 0, stuck: 'no report' } };
+  const taskIds = { a: 'ta', late: 'tl' };
+  const tasks = [{ id: 'tl', name: 'Docs', goal: 'x' }] as Task[];
+  const a = `${run().spec.agents.find((x) => x.key === 'a')?.name ?? 'a'}: closed`;
+  const why = (note?: string) => blockReasons(run({ agents, taskIds, note }), tasks);
+  expect(why(a)).toEqual([a, 'Docs: no report']);
+  expect(why('late: no report')).toEqual([a, 'Docs: no report']);
+  expect(why('Setup failed')).toEqual(['Setup failed', a, 'Docs: no report']);
+  expect(blockReasons(run({ agents: {}, note: 'Setup failed' }), [])).toEqual(['Setup failed']);
+  expect(blockReasons(run({ agents: {}, note: undefined }), [])).toEqual(['The run stopped and needs you']);
 });
 
 it('asks before closing a terminal only when a run still needs it', () => {

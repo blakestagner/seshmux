@@ -4,7 +4,7 @@
 
 import { useId, useState } from 'react';
 import { runAction, type Task } from '../../lib/client/api';
-import { answerText, checkName, checkRows, mustChoose, notTested, openFailures, runAgents, type Run } from '../../lib/client/runs';
+import { blockReasons, answerText, checkName, checkRows, mustChoose, notTested, openFailures, runAgents, type Run } from '../../lib/client/runs';
 import CheckCommand, { Command, RUNS_AGENT_CODE } from '../PlanModal/CheckCommand';
 import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
@@ -154,8 +154,8 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
 
         {ask.kind === 'blocked' ? (
           <>
-            <div className={styles.prose}>{run.note ?? 'The run stopped and needs you.'}</div>
-            <div className={styles.dim}>Put right what went wrong, then try again. The run goes on from the same step.</div>
+            <div className={styles.prose}>{blockReasons(run, tasks).join('\n')}</div>
+            <div className={styles.dim}>The run is paused until you choose Try again, also if an agent is working in its terminal. Put right what went wrong first. The run then goes on from the same step.</div>
           </>
         ) : null}
 

@@ -4,7 +4,7 @@
 
 import { useState } from 'react';
 import type { Task } from '../../lib/client/api';
-import { checkRows, runAgents, stagesOf, type Run, type Stage } from '../../lib/client/runs';
+import { blockReasons, checkRows, runAgents, stagesOf, type Run, type Stage } from '../../lib/client/runs';
 import CheckCommand from '../PlanModal/CheckCommand';
 import Button from '../ui/Button/Button';
 import { CheckResults, Defects } from './RunResults';
@@ -28,7 +28,7 @@ const STATUS: Record<Run['status'], string> = {
   lead: 'the lead agent is deciding',
   user: 'waiting for your answer',
   paused: 'paused. Agents already working go on, but nothing new starts.',
-  blocked: 'blocked',
+  blocked: 'paused until you choose Try again',
   exhausted: 'out of repair rounds',
   ready: 'ready',
   stopped: 'stopped',
@@ -45,6 +45,7 @@ const PHASE = {
 export default function RunStrip({ run, tasks, models, working, busy, onPause, onResume, onStop, onOpenTerminal }: RunStripProps) {
   const [open, setOpen] = useState<Stage | null>(null);
   const agents = runAgents(run, tasks).filter((a) => a.role === (open === 'build' ? 'builder' : open));
+  const note = run.status === 'blocked' ? blockReasons(run, tasks).join(' · ') : run.note;
   const panelId = `run-${run.id}`;
 
   return (
@@ -85,7 +86,7 @@ export default function RunStrip({ run, tasks, models, working, busy, onPause, o
       </div>
       <div className={styles.dim}>
         {[models, `${working} working`, STATUS[run.status]].filter(Boolean).join(' · ')}
-        {run.note && run.status !== 'ready' ? ` · ${run.note}` : ''}
+        {note && run.status !== 'ready' ? ` · ${note}` : ''}
       </div>
       {open ? (
         <div id={panelId} className={styles.panel}>

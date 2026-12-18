@@ -28,7 +28,7 @@ const ACTION: Partial<Record<Need['kind'], string>> = {
 
 function actionFor(need: Need): string {
   if (need.newLead) return 'Start a new one';
-  if (need.kind === 'blocked' && need.runId && !need.taskId) return 'Try again…';
+  if (need.kind === 'blocked' && need.runId) return 'Try again…';
   return need.ptyId ? 'Open' : (ACTION[need.kind] ?? 'Show');
 }
 

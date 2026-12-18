@@ -1,7 +1,7 @@
 // What needs the user, across projects. Pure: no store or react imports.
 
 import type { ClosedLead, Lead, Plan } from './api';
-import { checkName, runAgents, taskName, type Run } from './runs';
+import { blockReasons, checkName, isManaged, taskName, type Run } from './runs';
 import type { BoardItem } from './task-board';
 
 export type NeedKind = 'plan' | 'commands' | 'question' | 'waiting' | 'blocked' | 'exhausted' | 'lead' | 'unverified' | 'ready';
@@ -40,13 +40,9 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedL
   const { id: runId, projectId, status } = run;
   if (status === 'paused' || status === 'stopped') return [];
   const need = (kind: NeedKind, text: string, more: Partial<Need> = {}): Need => ({
-    id: `${runId}-${more.questionId ?? more.taskId ?? kind}`, projectId, kind, text, runId, ...more,
+    id: `${runId}-${more.questionId ?? kind}`, projectId, kind, text, runId, ...more,
   });
-  const tasks = items.flatMap((i) => i.task ?? []);
-  const out = runAgents(run, tasks)
-    // Without a terminal there is nothing to do there, and the run's own need names it already.
-    .filter((a) => a.state?.stuck && (a.task?.ptyId || status !== 'blocked'))
-    .map((a) => need('blocked', `"${a.name}" is stuck: ${a.state!.stuck}`, { taskId: run.taskIds[a.key], ptyId: a.task?.ptyId }));
+  const out: Need[] = [];
   if (status === 'approve-commands') {
     const n = run.commands.filter((c) => c.command).length;
     out.push(need('commands', `Approve ${n} check command${n === 1 ? '' : 's'}`));
@@ -73,7 +69,9 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedL
       out.push(need('lead', 'The lead agent was asked twice and has not decided how the run goes on', { ptyId: lead.ptyId }));
     }
   } else if (status === 'blocked') {
-    out.push(need('blocked', run.note ?? 'The run stopped and needs you'));
+    // Says so because the terminals of its agents may be working meanwhile.
+    const why = blockReasons(run, items.flatMap((i) => i.task ?? []));
+    out.push(need('blocked', `The run is paused until you choose Try again. ${why.join(' · ')}`));
   } else if (status === 'exhausted') {
     out.push(need('exhausted', run.note ?? 'Checks still fail, and the repair rounds are used up'));
   } else if (status === 'ready') {
@@ -88,8 +86,12 @@ export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], le
     .filter((p) => !p.approved)
     .map(({ projectId }): Need => ({ id: `plan-${projectId}`, projectId, kind: 'plan', text: 'Read and approve the plan' }));
   const ofRuns = runs.flatMap((run) => needsOfRun(run, items, leads, closed));
-  const ofItems = items.map(needOf).filter((n) => n !== null);
-  return [...unapproved, ...ofRuns, ...ofItems.filter((n) => !n.taskId || !ofRuns.some((r) => r.taskId === n.taskId))];
+  const ofItems = items
+    .map(needOf)
+    .filter((n) => n !== null)
+    // What went wrong with a task is its run's to say. A terminal that waits is not: only the user can answer there.
+    .filter((n) => n.kind !== 'blocked' || !n.taskId || !isManaged(runs, { id: n.taskId }));
+  return [...unapproved, ...ofRuns, ...ofItems];
 }
 
 /** What a closed lead's card offers. */
