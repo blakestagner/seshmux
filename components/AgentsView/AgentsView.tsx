@@ -43,6 +43,7 @@ import { customNameFor, useSessionNames } from '../../lib/client/session-names';
 import { currentRuns, heldByRun, inRun, isManaged, type Run } from '../../lib/client/runs';
 import { modelLabel, useCanLead, useModels } from '../../lib/client/models';
 import { rolesInUse } from '../../lib/client/run-plan';
+import { plainText } from '../../lib/client/plain-text';
 import { projectOptions, unmetTasks } from '../../lib/client/task-form';
 import ModelSelect from '../ModelSelect/ModelSelect';
 import NeedsYou from '../NeedsYou/NeedsYou';
@@ -688,12 +689,12 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             {open ? (
               items.map((item, i) => (
                 <span key={i} className={styles[item.kind]}>
-                  {item.text}
+                  {item.kind === 'tool' ? item.text : plainText(item.text)}
                 </span>
               ))
             ) : (
               <>
-                {thought ? <span className={`${styles[thought.kind]} ${styles.clamp}`}>{thought.text}</span> : null}
+                {thought ? <span className={`${styles[thought.kind]} ${styles.clamp}`}>{plainText(thought.text)}</span> : null}
                 {last.kind === 'tool' ? <span className={`${styles.tool} ${styles.oneLine}`}>{last.text}</span> : null}
               </>
             )}
