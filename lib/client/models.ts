@@ -39,7 +39,7 @@ export function modelLabel(list: ModelOption[] | undefined, id: string): string 
 
 /** '' = the CLI's own default. A chosen model the list lacks stays visible, so it is never
  *  shown as the default while the task still holds it. */
-export function modelOptions(list: ModelOption[] = [], value: string): { value: string; label: string }[] {
-  const options = [{ value: '', label: 'CLI default' }, ...list.map((m) => ({ value: m.id, label: m.label }))];
+export function modelOptions(list: ModelOption[] = [], value: string, none = 'CLI default'): { value: string; label: string }[] {
+  const options = [{ value: '', label: none }, ...list.map((m) => ({ value: m.id, label: m.label }))];
   return options.some((o) => o.value === value) ? options : [...options, { value, label: value }];
 }

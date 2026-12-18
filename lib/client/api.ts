@@ -10,6 +10,7 @@ import type {
   SubagentDetail,
   PrRef,
 } from './types';
+import type { RunSpec } from './run-plan';
 import { dismissalKey } from './store';
 import { addDismissed, removeDismissed } from './dismissed';
 
@@ -525,11 +526,11 @@ export function getModels(): Promise<Models> {
 export type Lead = { projectId: string; ptyId: string };
 
 /** What a project's agents work to. `dir` is set once its shared branch exists. */
-export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string };
+export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string; spec?: RunSpec };
 
-/** Saves and approves this exact text. Both empty removes the plan. */
-export function savePlan(projectId: string, contract: string, branch: string): Promise<{ ok: boolean }> {
-  return req('/api/plans', { method: 'PUT', body: JSON.stringify({ projectId, contract, branch }) });
+/** Saves and approves exactly this. Contract and branch both empty removes the plan. */
+export function savePlan(projectId: string, contract: string, branch: string, spec?: RunSpec): Promise<{ ok: boolean }> {
+  return req('/api/plans', { method: 'PUT', body: JSON.stringify({ projectId, contract, branch, spec }) });
 }
 
 export function mergeTask(id: string): Promise<{ ok: boolean }> {

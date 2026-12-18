@@ -28,3 +28,131 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+.part,
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.partTitle {
+  @include t-heading;
+  margin: 8px 0 0;
+}
+
+.stepTitle {
+  @include t-section;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  min-width: 0;
+}
+
+.itemHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.itemName {
+  @include t-item-title;
+  overflow-wrap: anywhere;
+}
+
+.itemActions {
+  display: inline-flex;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.line,
+.prose {
+  @include t-row;
+  overflow-wrap: anywhere;
+}
+
+.prose {
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+
+.dim {
+  @include t-sub;
+  overflow-wrap: anywhere;
+}
+
+.summary {
+  @include t-row;
+  width: fit-content;
+  cursor: pointer;
+}
+
+.command {
+  @include t-mono-data;
+  display: block;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg);
+  white-space: pre-wrap; // shown in full, whatever its length
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.warning {
+  @include t-row;
+  padding: 8px 10px;
+  border-left: 3px solid var(--waiting);
+  background: var(--bg-panel);
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.option,
+.modelRow {
+  @include t-row;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.option {
+  cursor: pointer;
+}
+
+.role {
+  min-width: 90px;
+}
+
+// Read by screen readers only.
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

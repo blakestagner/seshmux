@@ -1,17 +1,21 @@
 'use client';
 // Read, edit and approve a project's plan: the contract its agents work to, and the shared
-// branch their reviewed work is combined on. Approving saves exactly the text shown here.
+// branch their reviewed work is combined on, and, for a run, its agents, models and checks.
+// Approving saves exactly what is shown here.
 
 import { useState } from 'react';
 import { savePlan, type Plan } from '../../lib/client/api';
+import { cleanSpec, missingModel } from '../../lib/client/run-plan';
 import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
 import TextInput from '../ui/TextInput/TextInput';
+import PlanSpec from './PlanSpec';
 import styles from './PlanModal.module.scss';
 
 type PlanModalProps = {
   project: { id: string; name: string };
   plan?: Plan;
+  running?: boolean; // the project has an active run
   onClose: () => void;
 };
 
@@ -21,18 +25,21 @@ Must not change:
 Out of scope:
 Done when:`;
 
-export default function PlanModal({ project, plan, onClose }: PlanModalProps) {
+export default function PlanModal({ project, plan, running, onClose }: PlanModalProps) {
   const [contract, setContract] = useState(plan?.contract ?? '');
   const [branch, setBranch] = useState(plan?.branch ?? '');
+  const [spec, setSpec] = useState(plan?.spec);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const removing = !contract.trim() && !branch.trim();
+
+  const unset = spec && !removing ? missingModel(spec) : null;
 
   async function save() {
     setBusy(true);
     setError(null);
     try {
-      await savePlan(project.id, contract, branch);
+      await savePlan(project.id, contract, branch, removing || !spec ? undefined : cleanSpec(spec));
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'could not save the plan');
@@ -55,6 +62,8 @@ export default function PlanModal({ project, plan, onClose }: PlanModalProps) {
           </span>
           <TextInput value={branch} onChange={setBranch} disabled={!!plan?.dir} placeholder="feature/my-change" />
         </label>
+        {spec ? <PlanSpec spec={spec} onChange={setSpec} /> : null}
+        {unset ? <div className={styles.line}>Choose a model for {unset} to approve this plan.</div> : null}
         {error ? (
           <div className={styles.error} role="alert">
             {error}
@@ -62,8 +71,8 @@ export default function PlanModal({ project, plan, onClose }: PlanModalProps) {
         ) : null}
         <div className={styles.actions}>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={busy || (removing && !plan)} onClick={() => void save()}>
-            {removing && plan ? 'Remove plan' : 'Approve plan'}
+          <Button variant="primary" disabled={busy || (removing && !plan) || !!unset} onClick={() => void save()}>
+            {removing && plan ? 'Remove plan' : spec && !running ? 'Approve and start' : 'Approve plan'}
           </Button>
         </div>
       </div>
