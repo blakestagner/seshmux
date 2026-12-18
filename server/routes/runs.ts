@@ -5,6 +5,8 @@
 // POST /api/runs/:id/answer { questionId, text }  the user's answer to a question
 // POST /api/runs/:id/accept { reason, checkId }   accept one failed check as it is,
 //                            { reason, defectId }  or one finding
+// POST /api/runs/:id/accept-review { agent, commit, reason }  the open findings of an agent that is
+//                            out of reviews, for the reviewed commit the user read. It is then merged.
 // POST /api/runs/:id/retry                        one more repair round
 // POST /api/runs/:id/{pause,resume,stop}
 //
@@ -19,6 +21,7 @@ export interface RunActions {
   sendBackCommands(id: string, reason: string): Promise<unknown>;
   answer(id: string, questionId: string, text: string): Promise<unknown>;
   acceptFailure(id: string, reason: string, target: { checkId: string } | { defectId: string }): Promise<unknown>;
+  acceptReview(id: string, agent: string, commit: string, reason: string): Promise<unknown>;
   oneMoreRound(id: string): Promise<unknown>;
   pause(id: string): Promise<unknown>;
   resume(id: string): Promise<unknown>;
@@ -58,6 +61,13 @@ export default async function runRoutes(f: FastifyInstance, { engine, onChanged 
       const target = checkId !== undefined ? { checkId: text(checkId, which) } : { defectId: text(defectId, which) };
       return engine.acceptFailure(id, text(reason, 'Say why this failure is acceptable'), target);
     },
+    'accept-review': async (id, { agent, commit, reason }) =>
+      engine.acceptReview(
+        id,
+        text(agent, 'Say which agent'),
+        text(commit, 'Say which reviewed commit'),
+        text(reason, 'Say why these findings are acceptable'),
+      ),
     retry: (id) => engine.oneMoreRound(id),
     pause: (id) => engine.pause(id),
     resume: (id) => engine.resume(id),

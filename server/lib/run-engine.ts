@@ -19,7 +19,7 @@ import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
 import { ApprovalChanged, commandsHash, runChecks } from './run-checks';
 import { checkGit, checkHead, isUnmoved } from './run-head';
-import { addLessons, answerPrompt, leadPrompt, nameOf, writeDecisions } from './run-prompts';
+import { addLessons, answerPrompt, knownFindings, leadPrompt, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
 import { activeRun, isSendBack, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
@@ -368,7 +368,7 @@ export function createRunEngine(deps: RunEngineDeps) {
       run.leadSilent = true;
       return;
     }
-    const text = leadPrompt(run, stages.findings(run));
+    const text = leadPrompt(run, stages.findings(run), knownFindings(run, await store.listTasks()));
     run.leadTold.times += 1;
     await saveRun(run); // before typing, so that a restart can't ask it again and again
     await tell(deps.write, lead.ptyId, text);
@@ -535,6 +535,18 @@ export function createRunEngine(deps: RunEngineDeps) {
         projectId = run.projectId;
         if (!(await stages.accept(run, required(reason, 'The reason'), target))) return; // more is open
         run.status = 'running';
+        run.note = undefined;
+      });
+      await copyDecisions(projectId);
+    },
+
+    /** An agent that is out of reviews: its open findings stay as they are, and `commit` is merged. */
+    async acceptReview(id: string, agent: string, commit: string, reason: string): Promise<void> {
+      let projectId = '';
+      await change(id, ['blocked'], async (run) => {
+        projectId = run.projectId;
+        await agents.acceptReview(run, agent, commit, required(reason, 'The reason'));
+        run.status = 'running'; // it blocks again by itself if another agent is stuck
         run.note = undefined;
       });
       await copyDecisions(projectId);

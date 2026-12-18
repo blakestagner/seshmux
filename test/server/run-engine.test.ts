@@ -131,7 +131,7 @@ function build(over: Partial<Parameters<typeof createRunEngine>[0]> = {}) {
       const custom = reply(prompt);
       if (typeof custom === 'string') return { provider: 'claude', text: custom };
       const checks = Array.from({ length: 9 }, (_, i) => ({ n: i + 1, result: 'met', evidence: 'seen' }));
-      return { provider: 'claude', text: JSON.stringify(custom ?? { checks, defects: [] }) };
+      return { provider: 'claude', text: JSON.stringify(custom ?? { checks, defects: [], earlier: checks.map(({ n }) => ({ n, result: 'solved' })) }) };
     },
     quietMs: 0,
     graceMs: 0,
@@ -404,7 +404,7 @@ describe('agents', () => {
     acts.a = ({ dir, turn, text }) => {
       if (turn === 1) return { status: 'blocked', questions: ['the shared part has no undo'] };
       expect(git(dir, 'show', 'feature/x:lib/undo')).toBe('good'); // told only after it was merged
-      expect(text).toContain('You were blocked');
+      expect(text).toMatch(/You were blocked[^]*<for-the-owner>\nadd undo\n[^]*merge feature\/x into your branch[^]*undo your own changes to files you do not own/);
       commit(dir, 'src/a/x', 'good');
       return { status: 'done' };
     };
@@ -418,6 +418,7 @@ describe('agents', () => {
     await engine.startRun('p');
     await drive(engine, reaches('ready'));
     expect(turns.f).toBe(2);
+    expect(told.find((t) => t.to === 'lead' && t.text.includes('are blocked'))!.text).toMatch(/cannot let an agent change files[^]*files of Agent f \(lib\), use proceed false/);
   }, 120_000);
 
   it('reminds once when there is no report, then needs the user, who can try again', async () => {
@@ -474,6 +475,78 @@ describe('agents', () => {
     await drive(engine, reaches('blocked')); // closed again: the user decides again
     expect(started).toEqual(['a']);
   }, 60_000);
+
+  describe('an agent that is out of reviews', () => {
+    const finding = { level: 'blocking', text: 'src/a/x:1 - too strict' };
+    const review = (result = 'met', defects: unknown[] = [finding]) => (p: string) =>
+      p.startsWith('Review another') ? { checks: [{ n: 1, result, evidence: 'seen' }], defects } : undefined;
+    const outOf = async (over: Partial<RunSpec> = {}) => {
+      await approve(over);
+      const { engine } = build();
+      const { id } = await engine.startRun('p');
+      const stuck = await drive(engine, reaches('blocked'));
+      return { engine, id, stuck, read: (await taskOf('a')).review! };
+    };
+
+    it('the user accepts its findings, and exactly the reviewed commit is merged', async () => {
+      acts.a = ({ dir, turn }) => {
+        commit(dir, 'src/a/x', turn === 3 ? 'good' : `try ${turn}`);
+        return { status: 'done', summary: `my answer ${turn}` };
+      };
+      const minor = { level: 'minor', text: 'src/a/x:9 - wrong for 1e308' };
+      reply = review('met', [finding, minor]);
+      const { engine, id, stuck, read } = await outOf({ reviewers: [] });
+      expect(stuck.note).toMatch(/after 3 reviews/);
+      expect(asked[2].prompt).toMatch(/Commit \w+:\n- "src\/a\/x:1 - too strict"[^]*The agent answered: "my answer 3"/);
+      await expect(engine.acceptReview(id, 'a', read.commit, ' ')).rejects.toThrow(/reason is missing/);
+      await expect(engine.acceptReview(id, 'a', 'abc', 'fine')).rejects.toThrow(/newer review/);
+      for (const key of ['b', '__proto__']) await expect(engine.acceptReview(id, key, read.commit, 'fine')).rejects.toThrow(/no findings to accept/);
+      const { dir } = await taskOf('a');
+      put(dir!, 'src/a/x', 'changed');
+      await expect(engine.acceptReview(id, 'a', read.commit, 'fine')).rejects.toThrow(/changed after that review/);
+      git(dir!, 'commit', '-qam', 'later');
+      await expect(engine.acceptReview(id, 'a', read.commit, 'fine')).rejects.toThrow(/changed after that review/);
+      git(dir!, 'reset', '-q', '--hard', read.commit);
+      expect(await run()).toEqual(stuck); // nothing of that was saved
+
+      [told, asked] = [[], []];
+      await engine.acceptReview(id, 'a', read.commit, 'good enough');
+      const end = await drive(engine, reaches('ready'));
+      expect(git(end.dir, 'rev-parse', 'HEAD^2')).toBe(read.commit);
+      expect(asked).toEqual([]); // not reviewed again
+      expect((await taskOf('a')).review).toMatchObject({ verdict: 'pass', defects: [], minor: [minor.text], accepted: [{ text: finding.text, reason: 'good enough' }] });
+      expect(end.decisions).toMatchObject([{ by: 'user', why: 'good enough', question: expect.stringContaining('too strict') }]);
+      const last = told.filter((t) => t.to === 'lead').pop()!.text;
+      expect(last).toMatch(/Known findings[^]*1e308[^]*accepted by the user because "good enough": "src\/a\/x:1 - too strict"/);
+      expect(end.defects).toEqual([]); // they hold nothing up
+      await expect(engine.acceptReview(id, 'a', read.commit, 'again')).rejects.toThrow(/does not wait for that/);
+    }, 60_000);
+
+    it.each([
+      ['a check that is not met', () => (reply = review('not met')), /did not confirm: it works/],
+      ['a check nobody confirmed', () => (reply = review('unverified')), /did not confirm: it works/],
+      ['a file of another agent', () => (acts.a = ({ dir, turn }) => (commit(dir, 'lib/theirs', String(turn)), { status: 'done' })), /files of other agents[^]*lib\/theirs/],
+    ])('but not %s', async (_name, arrange, message) => {
+      reply = review();
+      acts.a = ({ dir, turn }) => (commit(dir, 'src/a/x', String(turn)), { status: 'done' });
+      arrange();
+      const { engine, id, read } = await outOf();
+      await expect(engine.acceptReview(id, 'a', read.commit, 'fine')).rejects.toThrow(message);
+      expect((await run()).status).toBe('blocked');
+    }, 60_000);
+
+    it('another agent that is stuck still needs the user', async () => {
+      acts.b = () => {};
+      acts.a = ({ dir, turn }) => (commit(dir, 'src/a/x', String(turn)), { status: 'done' });
+      reply = review();
+      const { engine, id } = await outOf({ agents: [agent('a'), agent('b')] });
+      await drive(engine, (r) => !!r.agents.a.stuck && !!r.agents.b.stuck);
+      await engine.acceptReview(id, 'a', (await taskOf('a')).review!.commit, 'fine');
+      const now = await drive(engine, (r) => r.agents.a.phase === 'merged' && r.status === 'blocked');
+      expect(now.note).toMatch(/^Agent b/);
+      expect(now.note).not.toContain('Agent a');
+    }, 60_000);
+  });
 
   it('a review with only unverified checks merges inside a run', async () => {
     reply = (p) => (p.startsWith('Review another') ? { checks: [{ n: 1, result: 'unverified', evidence: '' }], defects: [] } : undefined);

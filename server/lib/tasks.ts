@@ -55,7 +55,17 @@ export interface TaskReview {
   attempt: number;
   verdict: 'pass' | 'defects';
   checks: { text: string; result: 'met' | 'not met' | 'unverified'; evidence: string }[];
-  defects: string[];
+  defects: string[]; // blocking: one is enough to fail the review
+  minor?: string[]; // known problems that do not fail it
+  outside?: string[]; // files it changed but may not change. Each is also one of the defects.
+  accepted?: { text: string; reason: string; at: number }[]; // findings the user accepted as they are
+  earlier?: ReviewRound[]; // the reviews before this one, oldest first
+}
+
+export interface ReviewRound {
+  commit: string;
+  problems: string[]; // only those that were new in that round
+  answer?: string; // what the agent said about them
 }
 
 export const GOAL_MAX = 4000;

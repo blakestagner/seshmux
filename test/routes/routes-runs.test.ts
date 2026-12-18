@@ -6,7 +6,7 @@ import runRoutes, { type RunActions } from '../../server/routes/runs';
 function app(over: Partial<RunActions> = {}) {
   const ok = () => vi.fn(async () => {});
   const engine = {
-    approveCommands: ok(), sendBackCommands: ok(), answer: ok(), acceptFailure: ok(), oneMoreRound: ok(), pause: ok(), resume: ok(), stop: ok(), ...over,
+    approveCommands: ok(), sendBackCommands: ok(), answer: ok(), acceptFailure: ok(), acceptReview: ok(), oneMoreRound: ok(), pause: ok(), resume: ok(), stop: ok(), ...over,
   };
   const onChanged = vi.fn();
   const f = Fastify();
@@ -27,6 +27,11 @@ describe('/api/runs/:id', () => {
     await post('answer', { questionId: 'q1', text: ' keep them ' });
     await post('accept', { reason: ' known issue ', checkId: 'c1' });
     await post('accept', { reason: 'fine', defectId: 'd1' });
+    await post('accept-review', { agent: 'form', commit: 'abc', reason: ' fine ' });
+    expect(engine.acceptReview).toHaveBeenCalledWith('r1', 'form', 'abc', 'fine');
+    for (const missing of ['agent', 'commit', 'reason']) {
+      expect((await post('accept-review', { agent: 'form', commit: 'abc', reason: 'fine', [missing]: '' })).code).toBe(400);
+    }
     for (const action of ['retry', 'pause', 'resume', 'stop']) expect((await post(action)).code).toBe(200);
     expect(engine.approveCommands).toHaveBeenCalledWith('r1', 'abc');
     expect(engine.answer).toHaveBeenCalledWith('r1', 'q1', 'keep them');
@@ -35,7 +40,7 @@ describe('/api/runs/:id', () => {
     for (const fn of [engine.oneMoreRound, engine.pause, engine.resume, engine.stop]) {
       expect(fn).toHaveBeenCalledExactlyOnceWith('r1');
     }
-    expect(onChanged).toHaveBeenCalledTimes(9);
+    expect(onChanged).toHaveBeenCalledTimes(10);
   });
 
   it("answers a wrong state with 409 and the engine's words", async () => {

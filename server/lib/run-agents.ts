@@ -4,9 +4,9 @@
 
 import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
-import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, readHead, reviewWork } from './review';
+import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, readHead, reviewWork } from './review';
 import { followMerge, isAncestor, isUnmoved } from './run-head';
-import { decisionsText, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
+import { decisionsText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
 import { readReport, type AgentReport } from './run-report';
 import type { RunModel, RunRole } from './run-spec';
 import { setCommands } from './run-stages';
@@ -151,8 +151,8 @@ export function createAgentSteps(deps: AgentStepDeps) {
   const isMerged = (run: Run, commit: string) => isAncestor(run.dir, commit, run.head);
   const startOf = (run: Run, state: AgentState) => state.base ?? run.startCommit;
 
-  async function reviewAgent(run: Run, key: string, task: Task, contract: string): Promise<Apply> {
-    const commit = run.agents[key].report!.commit;
+  /** What `commit` is compared with, and the files nobody but their owner may change. */
+  async function scopeOf(run: Run, key: string, task: Task, commit: string) {
     // Commits the user kept may be this agent's own, and then they are part of what is reviewed.
     // Unless it started from them: what came after is other agents' reviewed work.
     const start = startOf(run, run.agents[key]);
@@ -160,9 +160,17 @@ export function createAgentSteps(deps: AgentStepDeps) {
     const ref = othersOnly && !(await isMerged(run, commit)) ? run.head : start;
     const from = await forkPoint(task.dir!, ref, commit);
     const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
+    return { from, commit, frozen };
+  }
+
+  async function reviewAgent(run: Run, key: string, task: Task, contract: string): Promise<Apply> {
+    const { commit, summary } = run.agents[key].report!;
     const review = await reviewWork(
       task,
-      { from, commit, attempt: run.agents[key].attempts + 1, contract: [contract, decisionsText(run)].join('\n\n'), frozen },
+      {
+        ...(await scopeOf(run, key, task, commit)),
+        attempt: run.agents[key].attempts + 1, contract: [contract, decisionsText(run)].join('\n\n'), answer: summary,
+      },
       { ask: (t, prompt) => ask(t.dir!, prompt, run.spec.models.reviewer), changed: defaultChanged },
     );
     return async (now) => {
@@ -171,7 +179,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
       await store.updateTask(task.id, { review, reviewNote: undefined });
       // Only unverified is not a failure: the checks run again on the combined work.
       if (review.verdict === 'pass') state.phase = 'merging';
-      else backToWork(state, fixPrompt(review) + '\n\nThen write .seshmux/report.json again with the new commit.');
+      else backToWork(state, fixPrompt(review, now.branch) + '\n\nThen write .seshmux/report.json again with the new commit.');
     };
   }
 
@@ -272,6 +280,32 @@ export function createAgentSteps(deps: AgentStepDeps) {
     return wants;
   }
 
+  /**
+   * The user takes the findings of an agent that is out of reviews as they are. `commit` is the one
+   * whose review they read: exactly that is merged, and it must still be all of the agent's work.
+   */
+  async function acceptReview(run: Run, key: string, commit: string, reason: string): Promise<void> {
+    const state = Object.hasOwn(run.agents, key) ? run.agents[key] : undefined;
+    const task = state && (await store.listTasks()).find((t) => t.id === run.taskIds[key]);
+    const review = task?.review;
+    if (!state?.stuck || state.phase !== 'working' || state.attempts < MAX_ATTEMPTS || !task?.dir || review?.verdict !== 'defects') {
+      throw new Error('This agent has no findings to accept now. Look at the run again.');
+    }
+    if (review.commit !== commit) throw new Error('There is a newer review of this agent. Read that one first.');
+    const unmet = review.checks.filter((c) => c.result !== 'met');
+    if (unmet.length) throw new Error(`Only findings can be accepted. The review did not confirm: ${unmet.map((c) => c.text).join('; ')}`);
+    const now = await readHead(task.dir);
+    if (now.commit !== commit || now.dirty) throw new Error('The work of this agent changed after that review. Use Try again, so that it is reviewed.');
+    const outside = await outsideFiles(task, await scopeOf(run, key, task, commit));
+    if (outside.length) throw new Error(`It changed files of other agents, and that can't be accepted: ${outside.slice(0, 20).join(', ')}`);
+
+    const at = Date.now();
+    const accepted = [...(review.accepted ?? []), ...review.defects.map((text) => ({ text, reason, at }))];
+    await store.updateTask(task.id, { review: { ...review, verdict: 'pass', defects: [], accepted } });
+    run.decisions.push({ from: run.stage, question: `Accepted in the review of ${nameOf(run, key)}: ${review.defects.join('; ')}`, answer: 'Left as it is.', why: reason, by: 'user', at });
+    Object.assign(state, { phase: 'merging', stuck: undefined, message: undefined, reminded: undefined, attempts: 0 });
+  }
+
   /** The user wants to try again what its agents were stuck on. */
   function retry(run: Run): void {
     for (const [key, a] of Object.entries(run.agents)) {
@@ -284,5 +318,5 @@ export function createAgentSteps(deps: AgentStepDeps) {
     }
   }
 
-  return { stepAgents, isWorking, isOpen, retry };
+  return { stepAgents, isWorking, isOpen, retry, acceptReview };
 }

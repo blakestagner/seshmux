@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { parseReview } from './review';
 import type { CheckResult } from './run-checks';
 import type { AgentReport } from './run-report';
-import { commandsBackPrompt, judgePrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
+import { commandsBackPrompt, judgePrompt, ownerDidItPrompt, parseDefects, recheckPrompt, repairPrompt, sendBackPrompt, stageReviewPrompt, triagePrompt } from './run-prompts';
 import type { Apply } from './run-agents';
 import { settleHead } from './run-head';
 import { SEND_BACK, STAGES, type Defect, type Run, type RunQuestion, type StageDecision } from './runs';
@@ -287,17 +287,20 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run) => stri
   const { decided, asking, stage } = run;
   run.decided = undefined;
   run.asking = [];
-  for (const key of blocked) Object.assign(run.agents[key], { phase: 'working', message: answer(run), retried: true });
+  const foundation = keyOf(run, 'foundation');
+  const toOwner = decided === 'back' && foundation && run.agents[foundation].phase === 'merged' && (stage === 'foundation' || stage === 'build');
+  // While the owner works, the blocked agents wait: roles work one after another.
+  const text = toOwner ? ownerDidItPrompt(run) : answer(run);
+  for (const key of blocked) Object.assign(run.agents[key], { phase: 'working', message: text, retried: true });
   if (decided === 'proceed') {
     if (!asking.length) nextStage(run);
     return;
   }
-  const foundation = keyOf(run, 'foundation');
   if (stage === 'harness' && !asking.length) {
     run.baseline = undefined;
     run.commandsApproved = undefined;
     reopen(run, keyOf(run, 'harness')!, sendBackPrompt(run));
-  } else if (foundation && run.agents[foundation].phase === 'merged' && (stage === 'foundation' || stage === 'build')) {
+  } else if (toOwner) {
     reopen(run, foundation, sendBackPrompt(run));
   } else if (stage === 'review' && findings(run).length) {
     exhausted(run, `The reviewers' findings are not solved. The lead says: ${run.instructions}`);
