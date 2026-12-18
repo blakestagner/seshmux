@@ -281,8 +281,19 @@ export const knownFindings = (run: Run, tasks: Task[]): string[] =>
     ];
   });
 
+/** Agents the lead suggested for this run that nobody has started. */
+export const suggested = (run: Run, tasks: Task[]): string[] =>
+  tasks.filter((t) => t.runId === run.id && t.state === 'todo' && !Object.values(run.taskIds).includes(t.id)).map((t) => `- ${t.id}: ${quoted(cut(t.goal, 200))}`);
+
+/** What happened meanwhile: merged after each of `run.answered`, merged last, and suggested but not started. */
+export interface LeadFacts {
+  since: string[][];
+  merged: string[];
+  waiting: string[];
+}
+
 /** What the lead is told when the run waits for its decision. */
-export function leadPrompt(run: Run, findings: Defect[], known: string[] = []): string {
+export function leadPrompt(run: Run, findings: Defect[], known: string[] = [], { since, merged, waiting }: LeadFacts = { since: [], merged: [], waiting: [] }): string {
   const about = run.asking.length ? run.asking : Object.keys(run.taskIds);
   const roles = { harness: 'harness', foundation: 'foundation', build: 'builder' } as Record<string, string>;
   const reports = about.flatMap((key) => {
@@ -299,14 +310,33 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = []): 
   const owners = run.spec.agents.filter((a) => run.agents[a.key]?.phase === 'merged');
   // The last time it is asked. Without reviewers there is no review stage.
   const last = !run.asking.length && run.stage === (run.spec.reviewers.length ? 'review' : 'integrate');
+  const afterChecks = run.stage === 'integrate' || run.stage === 'review';
+  const mergedAfter = (i: number) =>
+    since[i]?.length ? ` Merged since then, so look whether this is already done: ${since[i].slice(0, 5).map(quoted).join(', ')}.` : ' Nothing was merged since then.';
   return [
     `${head} Call decide_stage.`,
     !run.asking.length &&
+      run.refused &&
+      `You said not to go on: ${quoted(cut(run.refused.why, 1000))} But the run waits for nothing: no finding is open, no question to the user is open${
+        afterChecks ? `, and every check passed on ${run.head.slice(0, 12)} or was accepted by the user` : ''
+      }. Merged last: ${merged.slice(0, 5).map(quoted).join(', ') || 'nothing'}. If everything is done, use proceed true. If something must still change, ${
+        afterChecks ? 'use proceed true and put it in fix' : 'use proceed false, with sendTo and instructions'
+      }. If you say proceed false without that again, the run stops and the user has to decide.`,
+    !run.asking.length &&
+      waiting.length > 0 &&
+      `You suggested these agents, and the user has not started them. The run does not wait for them:\n${cut(waiting.join('\n'), 2000)}`,
+    !run.asking.length &&
+      !!run.carried?.length &&
+      `These answers of the user are already carried out, checked and read again. Do not order them again:\n${run.carried
+        .slice(-10)
+        .map((c) => `- ${quoted(cut(c.answer, 500))}, done in ${c.commit.slice(0, 12)}`)
+        .join('\n')}`,
+    !run.asking.length &&
       !!run.answered?.length &&
       `The user answered what you asked. This is final, but it makes nobody do anything. You must say what follows from it:\n${run.answered
-        .map((a, i) => `${i + 1}. Asked: ${quoted(cut(a.question, 4000))} The user answered: ${quoted(cut(a.answer, 4000))}`)
+        .map((a, i) => `${i + 1}. Asked: ${quoted(cut(a.question, 4000))} The user answered: ${quoted(cut(a.answer, 4000))}${mergedAfter(i)}`)
         .join('\n')}\n${
-        run.stage === 'integrate' || run.stage === 'review'
+        afterChecks
           ? 'If something must change, use proceed true and put each change in fix, with the key of the agent that owns the file and the number of the answer above. seshmux then has it repaired, checked and read again, and asks you once more. For example: {"proceed": true, "fix": [{"agent": "<key>", "location": "<file>:<line>", "problem": "what is wrong now", "expected": "what it must do", "answer": 1}]}'
           : 'If something must change, use proceed false, sendTo with the key of the agent that owns the file, and instructions for it.'
       } If nothing has to change for an answer, or the change was already made meanwhile, say so in noWork.\nThe agents:\n${ownersText(run)}`,

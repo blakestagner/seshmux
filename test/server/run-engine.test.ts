@@ -1313,6 +1313,48 @@ describe('the review stage', () => {
     }, 120_000);
   });
 
+  it('a no with nothing open is asked once more with the facts, and the second one stops the run', async () => {
+    const { engine, id, q } = await askedUser({ reviewers: ['security'] });
+    await engine.answer(id, q.id, 'Fix now');
+    await drive(engine, reaches('lead'));
+    await engine.decide('p', decision({ fix: [{ ...FIX, answer: 1 }] }));
+    const asks = (text: RegExp) => (r: Run) => r.status === 'lead' && told.some((t) => t.to === 'lead' && text.test(t.text));
+    const done = await drive(engine, asks(/already carried out[^]*- "Fix now", done in/));
+    expect(told.at(-1)!.text).toContain(`done in ${done.head.slice(0, 12)}`);
+    const extra = await addTask({ projectId: 'p', goal: 'fix it again', checks: [], provider: 'claude', runId: id, fromLead: true });
+    const no = decision({ proceed: false, instructions: 'Hold until the new agent reports' });
+
+    told = [];
+    await engine.decide('p', no);
+    await drive(engine, asks(/You said not to go on: "Hold until/));
+    expect(told.at(-1)!.text).toMatch(/every check passed on [^]*Merged last: "[0-9a-f]+ Merge agent[^]*has not started them[^]*"fix it again"/);
+    expect((await run()).status).toBe('lead'); // never on against its no
+    await engine.decide('p', no);
+    expect((await drive(engine, reaches('blocked'))).note).toMatch(/does not want to go on: Hold/);
+    expect((await listTasks()).find((t) => t.id === extra.id)!.state).toBe('todo');
+
+    await engine.resume(id);
+    await drive(engine, reaches('lead'));
+    await engine.decide('p', decision());
+    await drive(engine, reaches('ready'));
+    expect(turns.a).toBe(2);
+  }, 120_000);
+
+  it('tells the lead what was merged after an answer it has not settled', async () => {
+    const { engine, id, q } = await askedUser({ reviewers: ['security'] });
+    const { head } = await run();
+    await engine.answer(id, q.id, 'Fix now');
+    const text = () => [...told].reverse().find((t) => t.to === 'lead' && /The user answered: "Fix now"/.test(t.text))?.text;
+    await drive(engine, () => !!text());
+    expect(text()).toMatch(/"Fix now" (Nothing was merged since then|Merged since then)/);
+    // Saved before answers had a time, and long ago.
+    const old = await run();
+    told = [];
+    await saveRun({ ...old, leadTold: undefined, answered: old.answered!.map(({ at: _, ...a }) => a), decisions: old.decisions.map((d) => ({ ...d, at: 1 })) });
+    await drive(engine, () => !!text());
+    expect(text()).toContain(`Merged since then, so look whether this is already done: "${git(old.dir, 'rev-parse', '--short', head)} Merge agent`);
+  }, 120_000);
+
   it('the lead cannot accept a security finding; only the user can', async () => {
     const { engine, waits } = await leftover('security');
     await expect(engine.decide('p', decision({ accept: [{ defectId: waits.defects[0].id, reason: 'x' }] }))).rejects.toThrow(/Only the user/);

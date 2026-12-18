@@ -19,8 +19,8 @@ import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
 import { ApprovalChanged, commandsHash, contentsOf, runChecks, uncommitted } from './run-checks';
 import { askAboutFiles, blockedAnswer, chooseFiles, offerFiles } from './run-files';
-import { checkGit, checkHead, isClean } from './run-head';
-import { addLessons, knownFindings, leadPrompt, nameOf, writeDecisions } from './run-prompts';
+import { checkGit, checkHead, isClean, mergedSince } from './run-head';
+import { addLessons, knownFindings, leadPrompt, suggested, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
 import { activeRun, isSendBack, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
@@ -381,7 +381,14 @@ export function createRunEngine(deps: RunEngineDeps) {
       run.leadSilent = true;
       return;
     }
-    const text = leadPrompt(run, stages.findings(run), knownFindings(run, await store.listTasks()));
+    const tasks = await store.listTasks();
+    // Answers saved before they had a time are in the decisions too.
+    const when = (a: { answer: string; at?: number }) => a.at ?? [...run.decisions].reverse().find((d) => d.answer === a.answer)?.at ?? Date.now();
+    const text = leadPrompt(run, stages.findings(run), knownFindings(run, tasks), {
+      since: await Promise.all((run.answered ?? []).map((a) => mergedSince(run, when(a)))),
+      merged: await mergedSince(run, run.startedAt),
+      waiting: suggested(run, tasks),
+    });
     run.leadTold.times += 1;
     await saveRun(run); // before typing, so that a restart can't ask it again and again
     await tell(deps.write, lead.ptyId, text);

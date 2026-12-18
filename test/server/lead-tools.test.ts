@@ -207,13 +207,22 @@ describe('lead tools', () => {
       await expect(call('start_agent', { goal: 'x', files: ['src/more/a.ts'] })).rejects.toThrow(/not finished/);
     });
 
-    it('starts no extra agent for what belongs in fix, while the run waits for the decision', async () => {
+    it('files of the run stay with their owner until it is ready, and the refusal says what to do instead', async () => {
       await updateTask(api, { state: 'done' });
-      const start = () => call('start_agent', { goal: 'x', files: ['src/api/x.ts'] });
+      const start = (path = 'SRC/api/x.ts') => call('start_agent', { goal: 'x', files: [path] });
+      await expect(start()).rejects.toThrow(/belongs to[^]*proceed false, sendTo "api"/);
       run!.stage = 'review';
-      await expect(start()).rejects.toThrow(/waits for decide_stage[^]*in fix/);
+      await expect(start()).rejects.toThrow(/belongs to[^]*in fix in decide_stage, with agent "api"/);
+      run!.asking = ['api'];
+      await expect(start()).rejects.toThrow(/sendTo "api"/);
+      Object.assign(run!, { status: 'running', asking: [] });
+      await expect(start()).rejects.toThrow(/asks you to call decide_stage when/);
+      const { id } = await start('src/nobody.ts'); // owned by nobody, so nobody can be asked to change it
+      await updateTask(id, { state: 'done' });
+      await expect(start('src/nobody.ts')).rejects.toThrow(new RegExp(`belongs to agent ${id} in this run`));
       Object.assign(run!, { status: 'ready', stage: 'ready' });
       await start();
+      await start('src/nobody.ts');
     });
 
     it('it may not take files of an unfinished agent, or ever of the foundation', async () => {
@@ -221,6 +230,7 @@ describe('lead tools', () => {
         await expect(call('start_agent', { goal: 'x', files: [path], after: [api] }), path).rejects.toThrow(/belongs to/);
       }
       await updateTask(api, { state: 'done' });
+      run!.status = 'ready';
       await call('start_agent', { goal: 'x', files: ['src/api/x.ts'] });
       await expect(call('start_agent', { goal: 'x', files: ['src/base/x.ts'] })).rejects.toThrow(/foundation/);
     });

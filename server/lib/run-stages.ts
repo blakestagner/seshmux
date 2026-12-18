@@ -231,10 +231,11 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
   asks.headless('recheck', async (ask) => {
     const found = parseDefects(await ask(recheckPrompt(run, contract, open, from, head)), run);
     // Its words may differ, so it can't be told which of these the user asked for. Then all of them count.
-    const words = [...new Set(open.flatMap((d) => d.wanted ?? []))].join('; ');
-    const wanted = words && { wanted: words };
+    const answers = [...new Set(open.flatMap((d) => d.wanted ?? []))];
+    const wanted = answers.length && { wanted: answers.join('; ') };
     return (now) => {
       done(now);
+      if (!found.length) now.carried = [...(now.carried ?? []), ...answers.map((answer) => ({ answer, commit: head }))];
       now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...wanted }))];
     };
   });
@@ -396,12 +397,19 @@ export function applyDecision(run: Run, d: StageDecision): void {
     run.defects.push(...fixes);
     run.decisions.push(...fixes.map((f) => ({ from: run.stage, question: `What to change in ${f.location}: ${f.actual}`, answer: f.expected, why: '', by: 'lead' as const, at })));
   }
+  run.note = undefined;
+  // It may wait for something that is done, or that nobody started. Its no still counts: the second one stops the run.
+  const nothingOpen = back && !sendTo && !run.asking.length && run.stage !== 'harness' && !open.length && !questions.length;
+  if (nothingOpen && run.refused?.head !== run.head) {
+    run.refused = { head: run.head, why: d.instructions };
+    return askLead(run);
+  }
+  run.refused = undefined;
   run.answered = unused.length && d.forUser.length && !sendTo && !d.noWork ? unused : undefined;
   run.instructions = d.instructions;
   run.sendTo = sendTo;
   run.decided = back ? 'back' : fixes.length ? undefined : 'proceed'; // with a fix the stage goes on, and the lead is asked again after it
   run.status = run.questions.length ? 'user' : 'running';
-  run.note = undefined;
 }
 
 /** Does what the lead decided, once the user answered what it passed on. `blocked` = the agents it was asked about. */
@@ -454,7 +462,7 @@ export function sendBackCommands(run: Run, reason: string): void {
 /** The user wants something after the last stage. The lead must turn it into a fix, or say why not. */
 export function wish(run: Run, question: string, answer: string): void {
   run.stage = run.spec.reviewers.length ? 'review' : 'integrate';
-  run.answered = [...(run.answered ?? []), { question, answer }];
+  run.answered = [...(run.answered ?? []), { question, answer, at: Date.now() }];
   askLead(run);
 }
 
@@ -504,7 +512,7 @@ export async function useAnswer(run: Run, question: RunQuestion, answer: string,
     return;
   }
   if (!question.agent && !question.check && !question.moved && !run.asking.length) {
-    run.answered = [...(run.answered ?? []), { question: question.text, answer }];
+    run.answered = [...(run.answered ?? []), { question: question.text, answer, at: Date.now() }];
   }
   const agent = question.agent && run.agents[question.agent];
   if (agent && agent.phase === 'blocked') Object.assign(agent, { phase: 'working', message: text(run, question.agent!), attempts: 0 });

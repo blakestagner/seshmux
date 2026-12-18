@@ -85,6 +85,12 @@ async function isOurs(run: Run, to: string, passed: string[]): Promise<boolean> 
   }
 }
 
+/** What was merged into the shared branch since `at`, newest first. */
+export async function mergedSince(run: Run, at: number): Promise<string[]> {
+  const out = await git(run.dir, ['log', '--first-parent', '-n', '30', '--format=%ct %h %s', run.head]);
+  return out.split('\n').filter((l) => Number(l.split(' ')[0]) * 1000 > at - 1000).map((l) => clean(l.slice(l.indexOf(' ') + 1)).slice(0, 200));
+}
+
 const shorten = (all: string[]) => (all.length > 20 ? [...all.slice(0, 20), `- and ${all.length - 20} more`] : all);
 
 async function commits(run: Run, from: string, to: string): Promise<string[]> {

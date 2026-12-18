@@ -137,7 +137,9 @@ export interface Run {
   questions: RunQuestion[];
   asking: string[]; // the blocked agents the lead is asked about; empty = the whole stage
   decided?: 'proceed' | 'back';
-  answered?: { question: string; answer: string }[]; // by the user, after a stage: the lead must still say what follows from it
+  answered?: { question: string; answer: string; at?: number }[]; // by the user, after a stage: the lead must still say what follows from it
+  carried?: { answer: string; commit: string }[]; // answers of the user that were repaired, and rechecked on this commit
+  refused?: { head: string; why: string }; // the lead said no with nothing open, and is asked once more
   fixFrom?: string; // before the review stage: the commit the open findings are about
   leadTold?: { token: string; times: number };
   leadSilent?: true; // it was asked twice and went quiet without deciding

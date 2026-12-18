@@ -76,23 +76,34 @@ function statusText(task: Task, ptyId: string | undefined, status: NIStatus | un
   return status === 'idle' ? 'idle: it stopped, so check what it said' : 'working';
 }
 
-/** Files another agent of the run still needs. Unlike outside a run, waiting for it is not enough:
- *  a repair can send it back to them. */
+/**
+ * While a run goes on, a file belongs to the agent of the run that owns it, also when that one is
+ * finished: a repair can send it back there, and a second agent would do the same work again.
+ */
 function checkRunFiles(run: Run, files: string[], tasks: Task[]): void {
   const lower = (paths: string[]) => paths.map((p) => p.toLowerCase()); // Src is src on macOS and Windows
+  const ready = run.status === 'ready';
+  const instead = (key: string) =>
+    run.status !== 'lead'
+      ? `Do not start another agent for it. seshmux asks you to call decide_stage when the stage is finished: then give the change to ${key} there, in fix or with sendTo.`
+      : canFix(run) && !run.asking.length
+        ? `Do not start another agent for it. Put the change in fix in decide_stage, with agent "${key}". If it was already made, go on.`
+        : `Do not start another agent for it. Use decide_stage with proceed false, sendTo "${key}", and instructions.`;
   for (const a of run.spec.agents) {
     const path = store.sharedPath(lower(files), lower(a.owns));
     if (!path) continue;
+    const done = tasks.find((t) => t.id === run.taskIds[a.key])?.state === 'done';
+    if (!ready && done) throw new Error(`${path} belongs to ${a.name} (${a.key}) in this run. ${instead(a.key)}`);
     if (a.role !== 'builder') throw new Error(`${path} belongs to the ${a.role}, so no other agent may change it.`);
-    if (tasks.find((t) => t.id === run.taskIds[a.key])?.state !== 'done') {
-      throw new Error(`${path} belongs to ${a.name} (${a.key}), which is not finished. Choose other files, or wait.`);
-    }
+    if (!done) throw new Error(`${path} belongs to ${a.name} (${a.key}), which is not finished. Choose other files, or wait.`);
   }
   const planned = run.spec.agents.map((a) => run.taskIds[a.key]);
   for (const t of tasks) {
-    if (t.runId !== run.id || t.state === 'done' || planned.includes(t.id)) continue;
+    if (t.runId !== run.id || planned.includes(t.id) || (ready && t.state === 'done')) continue;
     const path = store.sharedPath(lower(files), lower(t.owns ?? []));
-    if (path) throw new Error(`${path} belongs to agent ${t.id}, which is not finished. Choose other files, or wait.`);
+    if (!path) continue;
+    if (t.state === 'done') throw new Error(`${path} belongs to agent ${t.id} in this run. ${instead(t.id)}`);
+    throw new Error(`${path} belongs to agent ${t.id}, which is not finished. Choose other files, or wait.`);
   }
 }
 
@@ -121,10 +132,6 @@ export function createLeadTools(deps: LeadToolDeps) {
       throw new Error(`You already have ${open.length} unfinished agents. The limit is ${MAX_WORKERS}.`);
     }
     const run = await deps.activeRun?.(projectId);
-    // It would do work that the stage does itself, and the lead would hold the run for it.
-    if (run?.status === 'lead' && canFix(run) && !run.asking.length) {
-      throw new Error('The run waits for decide_stage, so do not start an agent now. Put the change in fix there: the agent that owns the file makes it, and it is checked and read again. If the fix is already done, go on.');
-    }
     const { goal, checks = [], files = [], after = [] } = params;
     // In a run the approved plan decides which agent and model build things, not the lead.
     const { provider, model } = run?.spec.models.builder ?? {
