@@ -2,6 +2,7 @@
 // (as saved tasks), see them and message them. The tools come from an MCP config file that
 // is passed to that one session, so nothing is added to the user's own agent config.
 
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -60,7 +61,12 @@ export async function writeLeadConfig(token: string, provider: ProviderId): Prom
   const file = path.join(configDir(), 'leads', `${token}.json`);
   await mkdir(path.dirname(file), { recursive: true });
   const env = { [AGENT_ENV]: provider, [LEAD_ENV]: token, SESHMUX_CONFIG_DIR: configDir() };
-  const config = { mcpServers: { [LEAD_SERVER]: { ...bridgeCommand(), env } } };
+  // `npm run dev` sets no SESHMUX_BIN, and `npx seshmux` would be the installed release: its tools
+  // may not match this server's. The dev server runs from the repo, so use the repo's own.
+  const own = path.resolve('bin', 'seshmux.js');
+  const command =
+    !process.env.SESHMUX_BIN && existsSync(own) ? { command: process.execPath, args: [own, 'mcp-bridge'] } : bridgeCommand();
+  const config = { mcpServers: { [LEAD_SERVER]: { ...command, env } } };
   await writeFile(file, JSON.stringify(config, null, 2), { mode: 0o600 });
   return file;
 }

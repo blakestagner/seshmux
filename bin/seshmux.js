@@ -457,7 +457,7 @@ function runMcpBridge(root) {
         [
           tsxEntry(root),
           '-e',
-          "import('./server/lib/bridge/mcp.ts').then(m => m.startMcpBridge())",
+          "import('./server/lib/bridge/mcp.ts').then(m => (m.default ?? m).startMcpBridge())",
         ],
         { cwd: root, stdio: 'inherit', env: process.env },
       );
