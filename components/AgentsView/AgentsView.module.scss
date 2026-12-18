@@ -248,6 +248,7 @@ button.cardMain,
   gap: 12px;
 }
 
+.pick,
 .filter {
   @include t-sub;
   display: inline-flex;
@@ -255,15 +256,19 @@ button.cardMain,
   gap: 8px;
   min-width: 0;
   max-width: 100%;
-  margin-left: auto;
 
   select {
     min-width: 0; // a long project name must not widen a narrow screen
   }
 }
 
+.filter {
+  margin-left: auto;
+}
+
 .leadPicker {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }

@@ -18,6 +18,22 @@
   @include t-sub;
 }
 
+.agent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.more[open] > .summary {
+  margin-bottom: 14px;
+}
+
+.summary {
+  @include t-row;
+  width: fit-content;
+  cursor: pointer;
+}
+
 .error {
   @include t-mono-micro;
   color: var(--hot);
@@ -25,6 +41,7 @@
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }

@@ -486,6 +486,7 @@ export type Task = {
   goal: string;
   checks: { text: string; done: boolean }[];
   provider: ProviderId;
+  model?: string; // unset = the CLI's default
   state: 'todo' | 'started' | 'done';
   createdAt: number;
   branch?: string;
@@ -511,7 +512,14 @@ export type Task = {
   reviewing?: 'reviewing' | 'fixing';
   reviewStale?: boolean; // the work changed after the review
 };
-type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'owns' | 'after'>;
+type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>; // model '' = default
+
+export type ModelOption = { id: string; label: string };
+export type Models = Partial<Record<ProviderId, ModelOption[]>>;
+
+export function getModels(): Promise<Models> {
+  return req('/api/models');
+}
 
 /** A project's running lead agent. */
 export type Lead = { projectId: string; ptyId: string };
@@ -549,8 +557,8 @@ export function startTask(id: string): Promise<TaskStart | { queued: true }> {
   return req(`/api/tasks/${id}/start`, { method: 'POST' });
 }
 
-export function startLead(projectId: string): Promise<{ ptyId: string; tabMeta: TabMeta; sessionId?: string }> {
-  return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId }) });
+export function startLead(projectId: string, model: string): Promise<{ ptyId: string; tabMeta: TabMeta; sessionId?: string }> {
+  return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId, model }) });
 }
 
 export function reviewTask(id: string): Promise<{ ok: boolean }> {

@@ -35,8 +35,11 @@ import {
   type WorkspaceFinishMode,
 } from '../../lib/client/api';
 import { useFlip } from '../../lib/client/use-flip';
-import type { SessionMeta } from '../../lib/client/types';
+import type { ProviderId, SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
+import { modelLabel, useModels } from '../../lib/client/models';
+import { unmetTasks } from '../../lib/client/task-form';
+import ModelSelect from '../ModelSelect/ModelSelect';
 import NeedsYou from '../NeedsYou/NeedsYou';
 import ReviewResult from '../ReviewResult/ReviewResult';
 import PlanModal from '../PlanModal/PlanModal';
@@ -72,6 +75,8 @@ const DOT: Record<BoardColumn, 'live' | 'waiting' | 'unviewed' | 'neutral'> = {
 
 // The lead has no column to say how it is doing.
 const LEAD_STATUS = { working: 'working', waiting: 'waiting for you', done: 'finished', idle: 'idle' };
+
+const LEAD_PROVIDER: ProviderId = 'claude'; // only Claude can lead
 
 const QUIET_MS = 3 * 60_000;
 
@@ -205,6 +210,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
 
   const [modal, setModal] = useState<{ projectId?: string; task?: Task } | null>(null);
   const [leadPick, setLeadPick] = useState('');
+  const [leadModel, setLeadModel] = useState('');
+  const models = useModels();
   const [showDone, setShowDone] = useState<Set<string>>(new Set()); // project ids
   const [busy, setBusy] = useState<Set<string>>(new Set()); // task and project ids
   // Success needs no handling here: the server's 'tasks' event refreshes every open board.
@@ -233,8 +240,14 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     openAgent(task, tabMeta.ptyId, branch, tabMeta.provider);
   }
 
+  // A task made in the form: listed at once, so the started agent joins its card.
+  function startNew(task: Task) {
+    setTasks((cur) => [...(cur ?? []).filter((t) => t.id !== task.id), task]);
+    void act(task, () => start(task));
+  }
+
   async function lead(project: { id: string; name: string }) {
-    const { ptyId, tabMeta } = await startLead(project.id);
+    const { ptyId, tabMeta } = await startLead(project.id, leadModel);
     setLeads((cur) => [...cur.filter((l) => l.projectId !== project.id), { projectId: project.id, ptyId }]);
     dispatch({
       type: 'openTerm',
@@ -270,7 +283,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   useFlip(boardRef);
 
   const projects = visibleProjects(state.projects);
-  const taskModal = modal ? <TaskModal projects={projects} tasks={tasks ?? []} {...modal} onClose={() => setModal(null)} /> : null;
+  const taskModal = modal ? <TaskModal projects={projects} tasks={tasks ?? []} {...modal} onStart={startNew} onClose={() => setModal(null)} /> : null;
   const notice = error ? (
     <Notice tone="error" onDismiss={() => setError(null)}>
       {error}
@@ -286,6 +299,10 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         value={leadProject.id}
         onChange={setLeadPick}
       />
+      <label className={styles.pick}>
+        <span>Model</span>
+        <ModelSelect provider={LEAD_PROVIDER} value={leadModel} onChange={setLeadModel} />
+      </label>
       <Button
         disabled={busy.has(leadProject.id)}
         title="An agent that splits up the work, suggests other agents and keeps track of them"
@@ -360,8 +377,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   );
 
   const renderTask = (task: Task, column: BoardColumn) => {
-    const waits = task.state === 'todo' ? (task.after ?? []).map((id) => tasks?.find((t) => t.id === id)) : [];
-    const unmet = waits.filter((t) => t?.state !== 'done');
+    const unmet = task.state === 'todo' ? unmetTasks(task.after, tasks ?? []) : [];
     const mergeable = task.base && task.review?.verdict === 'pass' && !task.reviewStale;
     const off = busy.has(task.id);
     const setCheck = (i: number, done: boolean) =>
@@ -493,9 +509,10 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             <AgentBot provider={task.provider} color={colors.get(id)!} />
             <span className={styles.goal}>{task.goal}</span>
           </span>
-          {task.branch ? (
+          {task.branch || task.model ? (
             <span className={styles.cardMeta}>
-              <BranchLabel branch={task.branch} />
+              {task.branch ? <BranchLabel branch={task.branch} /> : null}
+              {task.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
             </span>
           ) : null}
         </div>
@@ -574,6 +591,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                 <BranchLabel branch={card.branch} />
               </span>
             ) : null}
+            {task?.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
             {column === 'lead' ? <span>{LEAD_STATUS[card.bucket]}</span> : null}
             {ago(card.lastActivityTs, now) ? <span>{ago(card.lastActivityTs, now)}</span> : null}
             {dur(card, now) ? <span>{dur(card, now)}</span> : null}
