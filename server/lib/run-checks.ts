@@ -7,6 +7,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { lstat, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -19,6 +20,7 @@ export interface CheckResult {
   checkId: string;
   commit: string;
   ok: boolean; // it exited with 0, whatever the check expects on the starting code
+  broken?: boolean; // it never got to an answer: it could not start, or ran too long
   output: string;
   at: number;
   by: 'command' | 'reviewer' | 'user';
@@ -100,11 +102,16 @@ export async function commandsHash(
   // Refused, not hashed: they differ between worktrees, so approving again would not help.
   const hidden = ignored
     .map((p) => p.replace(/\/$/, ''))
-    .find((p) => p && path.posix.basename(p) !== '.DS_Store' && sharedPath([p.toLowerCase()], owns));
+    .find((p) => p && sharedPath([p.toLowerCase()], owns));
   if (hidden) throw new Error(`git ignores ${hidden}, so approval cannot cover it. Keep it out of the check files.`);
 
   const head = tree.filter((entry) => covered(pathOf(entry)));
   const files = [...new Set([...head.map(pathOf), ...index, ...untracked])].filter(covered).sort();
+  // Behind a linked folder or inside another repository, git lists nothing of it here.
+  const unseen = harnessOwns.find(
+    (own) => existsSync(path.join(dir, own)) && !files.some((f) => isOwned(f.toLowerCase(), [own.toLowerCase()])),
+  );
+  if (unseen) throw new Error(`git lists no files in ${unseen}, so approval cannot cover it`);
 
   const disk: [string, string][] = [];
   for (const file of files) disk.push([file, await diskHash(dir, file)]);
@@ -150,7 +157,9 @@ function userEnv(): NodeJS.ProcessEnv {
   return { ...env, PYTHONDONTWRITEBYTECODE: '1' } as unknown as NodeJS.ProcessEnv;
 }
 
-function runCommand(dir: string, command: string, timeoutMs: number): Promise<{ ok: boolean; output: string }> {
+type Outcome = Pick<CheckResult, 'ok' | 'broken' | 'output'>;
+
+function runCommand(dir: string, command: string, timeoutMs: number): Promise<Outcome> {
   return new Promise((resolve) => {
     const posix = process.platform !== 'win32';
     let output = '';
@@ -166,7 +175,7 @@ function runCommand(dir: string, command: string, timeoutMs: number): Promise<{ 
     });
     const { pid } = child;
     if (pid) active.add(pid);
-    const finish = (ok: boolean, note = '') => {
+    const finish = (ok: boolean, note = '', broken = false) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -174,12 +183,13 @@ function runCommand(dir: string, command: string, timeoutMs: number): Promise<{ 
       child.stdout.destroy();
       child.stderr.destroy();
       const text = clean(stripVTControlCharacters(output));
-      resolve({ ok, output: [text, note].filter(Boolean).join('\n').slice(-OUTPUT_MAX) });
+      const all = [text, note].filter(Boolean).join('\n').slice(-OUTPUT_MAX);
+      resolve({ ok, output: all, ...(broken && { broken }) });
     };
     const timer = setTimeout(() => {
       timedOut = true;
       if (pid) killTree(pid);
-      setTimeout(() => finish(false, limit), 2000); // in case its end is never reported
+      setTimeout(() => finish(false, limit, true), 2000); // in case its end is never reported
     }, timeoutMs);
     const limit = `Stopped: it ran longer than ${Math.round(timeoutMs / 1000)} seconds`;
 
@@ -188,7 +198,7 @@ function runCommand(dir: string, command: string, timeoutMs: number): Promise<{ 
       // Some spare, because removing the color codes makes it shorter.
       stream.on('data', (chunk: string) => (output = (output + chunk).slice(-4 * OUTPUT_MAX)));
     }
-    child.on('error', (e) => finish(false, `Could not start: ${e.message}`));
+    child.on('error', (e) => finish(false, `Could not start: ${e.message}`, true));
     child.on('exit', (code, signal) => {
       if (posix && pid) {
         try {
@@ -198,14 +208,17 @@ function runCommand(dir: string, command: string, timeoutMs: number): Promise<{ 
         }
       }
       const end = () => {
-        if (timedOut) finish(false, limit);
-        else finish(code === 0, code === 0 ? '' : `Ended with ${signal ?? `exit code ${code}`}`);
+        if (timedOut) finish(false, limit, true);
+        else finish(code === 0, code === 0 ? '' : `Ended with ${signal ?? `exit code ${code}`}`, NOT_FOUND.has(code ?? 0));
       };
       child.on('close', end); // all output read
       setTimeout(end, 500); // or something that escaped still holds it open
     });
   });
 }
+
+// What a shell answers when there is no such command, or it may not run it.
+const NOT_FOUND = new Set(process.platform === 'win32' ? [9009] : [126, 127]);
 
 const LOCKFILES = new Set([
   'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'deno.lock',
@@ -218,7 +231,8 @@ async function mustMatchCommit(dir: string, untracked: 'normal' | 'no'): Promise
   const [flags, status] = await Promise.all([
     git(dir, ['ls-files', '-v', '-z']),
     git(dir, [
-      'status', '--porcelain', '-z', '--no-renames', `--untracked-files=${untracked}`, '--', '.', ':(exclude).seshmux',
+      'status', '--porcelain', '-z', '--no-renames', `--untracked-files=${untracked}`,
+      '--ignore-submodules=none', '--', '.', ':(exclude).seshmux',
     ]),
   ]);
   // Lower case is assume-unchanged and S is skip-worktree: git status leaves both out.
@@ -270,8 +284,7 @@ export async function runChecks(
 
   const results: CheckResult[] = [];
   for (const { id, command } of commands) {
-    const { ok, output } = await run(command);
-    results.push({ checkId: id, commit, ok, output, at: Date.now(), by: 'command' });
+    results.push({ checkId: id, commit, ...(await run(command)), at: Date.now(), by: 'command' });
   }
   await mustMatchCommit(dir, 'no');
   return { results };

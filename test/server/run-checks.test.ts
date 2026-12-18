@@ -57,6 +57,11 @@ describe('runChecks', () => {
     ]);
   });
 
+  it('tells a check that failed from one that never ran', async () => {
+    const { results } = await run([check('none', 'no-such-command-here')]);
+    expect(results[0]).toMatchObject({ ok: false, ...(process.platform !== 'win32' && { broken: true }) });
+  });
+
   it('keeps the last 8,000 characters', async () => {
     script('long', `process.stdout.write('a'.repeat(100000) + 'END')`);
     const { output } = (await run([check('long')])).results[0];
@@ -210,6 +215,8 @@ describe('commandsHash', () => {
     mkdirSync(outside);
     symlinkSync(outside, join(dir, 'checks', 'linked'), 'junction');
     await expect(hashOf([check('ok')])).rejects.toThrow();
+    writeFileSync(join(outside, 'x.js'), 'x');
+    await expect(commandsHash(dir, {} as RunSpec, [], ['checks/linked'])).rejects.toThrow(/lists no files/);
     rmSync(join(dir, 'checks', 'linked'), { recursive: true });
     commit('.gitignore', 'local/');
     put('local/run.js', 'x');
