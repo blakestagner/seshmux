@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answerText, checkRows, currentRuns, isManaged, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import { answerText, checkRows, currentRuns, heldByRun, isManaged, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
 import type { PlanAgent } from '../../lib/client/run-plan';
 import type { Plan, Task } from '../../lib/client/api';
 
@@ -86,6 +86,17 @@ it('keeps hold of its finished tasks until it is over', () => {
   const held = (over: Partial<Run>) => isManaged(currentRuns([run(over)], plans), { id: 'ta' }); // 'a' is merged
   expect(['running', 'paused', 'ready'].map((status) => held({ status: status as Run['status'] }))).toEqual([true, true, true]);
   expect(held({ status: 'stopped' })).toBe(false);
+});
+
+it('holds its worktrees, its own and its agents\', until it is ready or stopped', () => {
+  const plans: Plan[] = [{ projectId: 'p', contract: '', approved: true, branch: 'f', dir: '/shared' }];
+  const tasks = [{ id: 'ta', dir: '/a' }, { id: 'mine', dir: '/mine' }] as Task[];
+  const held = (status: Run['status']) =>
+    ['/shared', '/a', '/mine', '/other'].filter((dir) => heldByRun(dir, { runs: [run({ status })], plans, tasks }));
+  expect(held('running')).toEqual(['/shared', '/a']);
+  expect(held('paused')).toEqual(['/shared', '/a']);
+  expect(held('ready')).toEqual([]);
+  expect(held('stopped')).toEqual([]);
 });
 
 it('collects what agents did not test, knows its own tasks, and puts the chosen option on the first line', () => {

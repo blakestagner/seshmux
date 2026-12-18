@@ -40,7 +40,7 @@ import {
 import { useFlip } from '../../lib/client/use-flip';
 import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
-import { currentRuns, isManaged, type Run } from '../../lib/client/runs';
+import { currentRuns, heldByRun, isManaged, type Run } from '../../lib/client/runs';
 import { modelLabel, useCanLead, useModels } from '../../lib/client/models';
 import { rolesInUse } from '../../lib/client/run-plan';
 import { unmetTasks } from '../../lib/client/task-form';
@@ -534,9 +534,11 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               <BranchLabel branch={plan.branch!} />
             </span>
             {left ? <span className={styles.owns}>{left} unmerged</span> : null}
-            <Button variant="link" disabled={busy.has(project.id)} onClick={() => void act(project, () => openFinish(plan))}>
-              Finish branch
-            </Button>
+            {heldByRun(plan.dir, { runs, plans, tasks: [] }) ? null : (
+              <Button variant="link" disabled={busy.has(project.id)} onClick={() => void act(project, () => openFinish(plan))}>
+                Finish branch
+              </Button>
+            )}
           </>
         ) : null}
       </>

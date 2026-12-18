@@ -82,6 +82,17 @@ export function isManaged(runs: Run[], task: Pick<Task, 'id'>): boolean {
   return runs.some((r) => Object.values(r.taskIds).includes(task.id));
 }
 
+/** Why the worktree `dir` can't be finished now: a run that is not ready still works in it. */
+export function heldByRun(dir: string, board: { runs: Run[]; plans: Plan[]; tasks: Task[] }): string | undefined {
+  const run = currentRuns(board.runs, board.plans).find(
+    (r) =>
+      r.status !== 'ready' &&
+      (board.plans.some((p) => p.projectId === r.projectId && p.dir === dir) ||
+        board.tasks.some((t) => t.dir === dir && isManaged([r], t))),
+  );
+  return run && 'A run is still using this worktree. Finish it once the run is ready, or stop the run on the Agents board first.';
+}
+
 export interface RunAgent {
   key: string;
   name: string;

@@ -32,6 +32,7 @@ import {
   type WorkspaceRecord,
   type WorkspaceFinishMode,
 } from '../../lib/client/api';
+import { heldByRun } from '../../lib/client/runs';
 import { useAppState } from '../../lib/client/store';
 import { useDetectedProviders, bridgeTarget } from '../../lib/client/providers';
 import { retryRepaintUntilReady } from '../../lib/client/repaint-retry';
@@ -779,17 +780,17 @@ export default function TerminalPane({
 
   // The saved task this workspace belongs to, so its review is in view when you merge.
   const [finishTask, setFinishTask] = useState<Task>();
-  const wsDir = wsRecord?.dir;
-  useEffect(() => {
-    if (!finishOpen || !wsDir) return;
-    let cancelled = false;
-    getTasks()
-      .then((r) => !cancelled && setFinishTask(r.tasks.find((t) => t.dir === wsDir)))
-      .catch(() => {}); // the prompt works without it
-    return () => {
-      cancelled = true;
-    };
-  }, [finishOpen, wsDir]);
+  const [finishBlocked, setFinishBlocked] = useState<string>(); // a run is using it
+
+  // Everything the choice depends on is read again first: the dirty count (the lazy mount/focus
+  // poll above is not enough to gate a destructive discard safely), the task and the run.
+  async function openFinish() {
+    const [rec, board] = await Promise.all([refreshWsRecord(), getTasks().catch(() => null)]); // the server checks again
+    const dir = (rec ?? wsRecord)?.dir;
+    setFinishTask(board?.tasks.find((t) => t.dir === dir));
+    setFinishBlocked(board && dir ? heldByRun(dir, board) : undefined);
+    setFinishOpen(true);
+  }
 
   async function handleFinish(mode: WorkspaceFinishMode, force: boolean) {
     if (!wsRecord || finishBusy) return;
@@ -1096,12 +1097,7 @@ export default function TerminalPane({
                   ? 'Created outside seshmux — finish it with git, or from the session that made it'
                   : 'Finish workspace'
               }
-              onClick={() => {
-                // Freshen the dirty count right before the decision point —
-                // the lazy mount/focus poll above is not enough to gate a
-                // destructive discard safely.
-                void refreshWsRecord().then(() => setFinishOpen(true));
-              }}
+              onClick={() => void openFinish()}
             >
               ⌫
             </Button>
@@ -1116,6 +1112,7 @@ export default function TerminalPane({
           busy={finishBusy}
           error={finishError}
           task={finishTask}
+          blocked={finishBlocked}
           note={
             !finishTask?.base
               ? undefined

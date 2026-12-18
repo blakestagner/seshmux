@@ -18,6 +18,7 @@ export type WorkspaceFinishPromptProps = {
   busy?: boolean;
   error?: string | null;
   task?: Task; // the saved task this workspace belongs to
+  blocked?: string; // why it can't be finished now; then nothing is offered
   note?: string; // something to know before choosing
   // force is true only for a discard past the typed-confirm gate (dirty tree) —
   // the caller passes it straight through to the server's own dirty guard.
@@ -34,6 +35,7 @@ export default function WorkspaceFinishPrompt({
   busy,
   error,
   task,
+  blocked,
   note,
   onFinish,
   onClose,
@@ -60,41 +62,46 @@ export default function WorkspaceFinishPrompt({
           </div>
         ) : null}
 
-        {note ? <div className={styles.note}>{note}</div> : null}
+        {blocked ? <div className={styles.note}>{blocked}</div> : null}
+        {blocked ? null : (
+          <>
+            {note ? <div className={styles.note}>{note}</div> : null}
 
-        <OptionRow
-          icon="⇄"
-          title="Merge into the repo"
-          desc="git merge --no-ff · keeps history · removes the worktree"
-          disabled={busy}
-          onClick={() => onFinish('merge', false)}
-        />
+            <OptionRow
+              icon="⇄"
+              title="Merge into the repo"
+              desc="git merge --no-ff · keeps history · removes the worktree"
+              disabled={busy}
+              onClick={() => onFinish('merge', false)}
+            />
 
-        <OptionRow
-          icon="⎇"
-          title="Keep branch, remove worktree"
-          desc="branch survives · come back to it later"
-          disabled={busy}
-          onClick={() => onFinish('keep', false)}
-        />
+            <OptionRow
+              icon="⎇"
+              title="Keep branch, remove worktree"
+              desc="branch survives · come back to it later"
+              disabled={busy}
+              onClick={() => onFinish('keep', false)}
+            />
 
-        <OptionRow
-          icon="✕"
-          title="Discard everything"
-          desc="deletes the branch AND the worktree — cannot be undone"
-          danger
-          disabled={busy || !discardReady}
-          onClick={() => onFinish('discard', dirty)}
-        />
+            <OptionRow
+              icon="✕"
+              title="Discard everything"
+              desc="deletes the branch AND the worktree — cannot be undone"
+              danger
+              disabled={busy || !discardReady}
+              onClick={() => onFinish('discard', dirty)}
+            />
 
-        {dirty ? (
-          <div className={styles.confirmRow}>
-            <span className={styles.confirmLabel}>
-              Uncommitted changes — type “{CONFIRM_WORD}” to enable discard
-            </span>
-            <TextInput value={confirmText} onChange={setConfirmText} placeholder={CONFIRM_WORD} />
-          </div>
-        ) : null}
+            {dirty ? (
+              <div className={styles.confirmRow}>
+                <span className={styles.confirmLabel}>
+                  Uncommitted changes — type “{CONFIRM_WORD}” to enable discard
+                </span>
+                <TextInput value={confirmText} onChange={setConfirmText} placeholder={CONFIRM_WORD} />
+              </div>
+            ) : null}
+          </>
+        )}
 
         {error ? <div className={styles.error}>{error}</div> : null}
 
