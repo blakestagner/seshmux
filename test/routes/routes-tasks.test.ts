@@ -230,9 +230,10 @@ describe('/api/tasks', () => {
     }
   });
 
-  it('lists the models of each agent', async () => {
+  it('lists the models of each agent, and which agents can lead', async () => {
     const { body } = await app()('GET', '/api/models');
-    expect(body.claude).toContainEqual({ id: 'haiku', label: 'Haiku' });
+    expect(body.models.claude).toContainEqual({ id: 'haiku', label: 'Haiku' });
+    expect(body.canLead).toEqual(['claude']);
   });
 
   it('starts the lead on the chosen model, never with subagents, and remembers the model', async () => {

@@ -1,6 +1,6 @@
 // GET    /api/tasks            -> { tasks: (Task & { ptyId?, reviewing?, reviewStale? })[], leads, plans, runs }
 //                              ptyId = its live agent; leads = the running ones
-// GET    /api/models           -> { [provider]: ModelOption[] }
+// GET    /api/models           -> { models: { [provider]: ModelOption[] }, canLead: provider[] }
 // POST   /api/tasks            { projectId, goal, checks, provider, model? }
 // PATCH  /api/tasks/:id        { goal?, checks?, provider?, model? ('' = default), owns?, after?, queued?: false, state?: 'done' | 'open' }
 // POST   /api/tasks/:id/review a reviewer reads the committed work; defects go back to the agent
@@ -20,7 +20,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
-import type { ProviderId } from '../lib/providers/types';
+import type { AgentProvider, ProviderId } from '../lib/providers/types';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
 import type * as workspaces from '../lib/workspaces';
@@ -60,6 +60,9 @@ export interface TaskRouteDeps {
 type Body = { projectId?: unknown; goal?: unknown; checks?: unknown; provider?: unknown; model?: unknown; owns?: unknown; after?: unknown; queued?: unknown; state?: unknown };
 type Fields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>;
 type ModelCheck = (provider: ProviderId, model: string) => Promise<void>;
+
+/** A lead needs its tools at launch, and a known session id to be recognised by. */
+const canLead = (p: AgentProvider) => !!p.commands.withMcpConfig && !!p.commands.withSessionId;
 
 const defaultIsProvider = async (id: string) => (await getProviders()).some((p) => p.id === id);
 
@@ -178,7 +181,8 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
 
   f.get('/api/models', async () => {
     const providers = await getProviders();
-    return Object.fromEntries(await Promise.all(providers.map(async (p) => [p.id, await p.models()])));
+    const models = Object.fromEntries(await Promise.all(providers.map(async (p) => [p.id, await p.models()])));
+    return { models, canLead: providers.filter(canLead).map((p) => p.id) };
   });
 
   f.post<{ Body: Body }>('/api/tasks', async (req, reply) => {
@@ -313,7 +317,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
         return reply.code(409).send({ error: `The lead agent can't be reopened, because its folder is gone: ${saved.cwd}` });
       }
       const provider = (await getProviders()).find(
-        (p) => p.commands.withMcpConfig && p.commands.withSessionId && (!saved?.provider || p.id === saved.provider),
+        (p) => canLead(p) && (!saved?.provider || p.id === saved.provider),
       );
       if (!provider) return reply.code(400).send({ error: 'No agent here can be a lead' });
       if (saved) {
