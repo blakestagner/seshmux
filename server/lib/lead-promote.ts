@@ -8,7 +8,7 @@
 import { dial } from '../daemon-client';
 import type { startSession, StartSessionResult } from '../session-start';
 import { canLead, listLeads, newLeadToken, removeLead, saveLead } from './leads';
-import { readEntries, removeByPtyId, type LedgerEntry } from './live-ledger';
+import { readEntries, removeByPtyId, runningEntry, type LedgerEntry } from './live-ledger';
 import type { NIStatus } from './needs-input';
 import { getProviders, type ProviderId } from './providers/types';
 import { readScratchMap } from './scratch-store';
@@ -80,7 +80,7 @@ async function check(projectId: string, ptyId: string, wanted: unknown, deps: Pr
   const live = all.filter((p) => p.alive);
   const pty = live.find((p) => p.ptyId === ptyId);
   if (!pty || scratch[ptyId]) throw refuse('That is not a running agent');
-  const entryOf = (p: Terminal) => entries.find((e) => e.ptyId === p.ptyId && e.cwd === p.cwd);
+  const entryOf = (p: Terminal) => runningEntry(entries, p.ptyId, p.cwd);
   const entry = entryOf(pty);
   if (!entry) throw refuse('seshmux did not start this chat, so it cannot reopen it');
 

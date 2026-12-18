@@ -20,7 +20,7 @@ import {
   writeWorkingFile,
 } from '../lib/git-stats';
 import { killPort, listeningPorts, listPortsScoped } from '../lib/ports';
-import { readEntries } from '../lib/live-ledger';
+import { readEntries, runningEntry } from '../lib/live-ledger';
 import { reveal } from '../lib/reveal';
 import { syntaxCheck } from '../lib/syntax-check';
 import { search, replace, type ReplaceEdit, type SearchOpts } from '../lib/git-search';
@@ -205,7 +205,7 @@ export default async function gitRoutes(f: FastifyInstance, deps: GitRouteDeps =
   // restored tab), which made an external worktree's ports vanish.
   async function portsDir(project: string, branch: string | undefined, ptyId: string | undefined) {
     if (ptyId) {
-      const entry = (await readEntries().catch(() => [])).find((e) => e.ptyId === ptyId);
+      const entry = runningEntry(await readEntries().catch(() => []), ptyId);
       if (entry?.cwd) return { dir: entry.cwd };
     }
     return resolveTarget(project, branch);

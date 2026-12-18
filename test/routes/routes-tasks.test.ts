@@ -9,7 +9,7 @@ import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
 import { _resetTasksForTest, updateTask } from '../../server/lib/tasks';
 import type { PromoteDeps } from '../../server/lib/lead-promote';
 import { _resetLeadsForTest, listLeads, saveLead } from '../../server/lib/leads';
-import { _resetLedgerForTest, addEntry, readEntries, updateEntry } from '../../server/lib/live-ledger';
+import { _resetLedgerForTest, addEntry, readEntries, updateEntry, removeByPtyId } from '../../server/lib/live-ledger';
 import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
 import { _resetRunsForTest, saveRun, type Run } from '../../server/lib/runs';
 import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
@@ -440,6 +440,19 @@ describe('POST /api/leads/promote', () => {
     expect((await readEntries()).some((e) => e.ptyId === 'chat')).toBe(false); // or its exit could restore it as a crash
     expect(log).toEqual(['kill chat, lead sess', 'resume sess lead sonnet true, 0 open']);
     expect(await listLeads()).toMatchObject([{ projectId: 'p', sessionId: 'sess', model: 'sonnet' }]);
+  });
+
+  it('is not confused by a crashed chat that had the same terminal id', async () => {
+    const [chat] = await readEntries();
+    const crashed = { ...chat, sessionId: 'old', model: 'opus', startedAt: 0, endedAt: 5 };
+    await removeByPtyId('chat');
+    await addEntry(crashed);
+    expect((await promote()).body.error).toMatch(/did not start this chat/);
+    await untouched();
+    await addEntry(chat);
+    expect((await promote()).code).toBe(200);
+    expect(log[1]).toBe('resume sess lead sonnet true, 0 open');
+    expect(await readEntries()).toEqual([crashed]); // still restored at the next start
   });
 
   it('uses the model the user picked, and refuses an unknown one', async () => {

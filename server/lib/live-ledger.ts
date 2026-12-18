@@ -74,6 +74,11 @@ export async function readEntries(): Promise<LedgerEntry[]> {
   return (await getStore().read()).entries;
 }
 
+/** The entry of a PTY that runs now. ptyIds restart with a new daemon, so a crashed entry, kept
+ *  for the next start, can have the same one. Pass the folder too when it is known. */
+export const runningEntry = (entries: LedgerEntry[], ptyId: string, cwd?: string): LedgerEntry | undefined =>
+  entries.find((e) => !e.endedAt && e.ptyId === ptyId && (cwd === undefined || e.cwd === cwd));
+
 /** Rewrite one entry in place, matched by its CURRENT ptyId (restore rewrite +
  *  tmux ptyId refresh). No-op if absent. */
 export async function updateEntry(ptyId: string, patch: Partial<LedgerEntry>): Promise<void> {

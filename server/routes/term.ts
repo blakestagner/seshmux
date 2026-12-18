@@ -18,7 +18,7 @@ import { getProviders, type ProviderId } from '../lib/providers/types';
 import { derivedWorkspaceParent, worktreeParent } from '../lib/store/scan';
 import { WrongAgentError } from '../lib/run-folder';
 import { startSession } from '../session-start';
-import { readEntries, removeByPtyId, type LedgerEntry } from '../lib/live-ledger';
+import { readEntries, removeByPtyId, runningEntry, type LedgerEntry } from '../lib/live-ledger';
 import { readScratchMap } from '../lib/scratch-store';
 import type { StatusExplain } from '../events-hub';
 
@@ -186,8 +186,7 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
       const scratch = await readScratchMap();
       const entries = await readEntries();
       // cwd too: ptyIds restart from pty-1 with a new daemon, so a stale row can share one.
-      const entryFor = (p: { ptyId: string; cwd: string }) =>
-        entries.find((e) => e.ptyId === p.ptyId && e.cwd === p.cwd);
+      const entryFor = (p: { ptyId: string; cwd: string }) => runningEntry(entries, p.ptyId, p.cwd);
       const liveEntries = alive.filter((p) => !scratch[p.ptyId]).map(entryFor);
       // PTYs the ledger doesn't know share one resolve per cwd. Known ones each need their
       // own answer; the provider scans behind it are memoized.

@@ -122,6 +122,25 @@ describe('GET /api/sessions/live', () => {
     expect(calls).toEqual(['/repo/b']);
   });
 
+  it('a crashed session never stands in for the running one that got its id', async () => {
+    const ledger = await import('../../server/lib/live-ledger');
+    ledger._resetLedgerForTest();
+    const row = { ptyId: 'pty-1', tmuxName: null, provider: 'claude' as const, cwd: '/repo/a' };
+    await ledger.addEntry({ ...row, sessionId: 'old', startedAt: 1, endedAt: 2 });
+    await ledger.addEntry({ ...row, sessionId: 'now', startedAt: 3 });
+    try {
+      const f = makeApp({
+        dialFn: (async () => fakeDaemon([{ ...row, alive: true }])) as never,
+        resolveSessionForCwd: async (_cwd, spawn) => ({ sessionId: spawn?.entry.sessionId }),
+      });
+      const res = await f.inject({ method: 'GET', url: '/api/sessions/live' });
+      expect(res.json().live[0].sessionId).toBe('now');
+    } finally {
+      await ledger.removeByPtyId('pty-1');
+      ledger._resetLedgerForTest();
+    }
+  });
+
   it('returns empty live list (not an error) when the daemon is unreachable', async () => {
     const f = makeApp({ dialFn: (async () => { throw new Error('ECONNREFUSED'); }) as never });
     const res = await f.inject({ method: 'GET', url: '/api/sessions/live' });
