@@ -1,7 +1,7 @@
 // What needs the user, across projects. Pure: no store or react imports.
 
 import type { ClosedLead, Lead, Plan } from './api';
-import { blockReasons, checkName, isManaged, taskName, type Run } from './runs';
+import { blockReasons, checkName, isManaged, stuckReviews, taskName, type Run } from './runs';
 import type { BoardItem } from './task-board';
 
 export type NeedKind = 'plan' | 'commands' | 'question' | 'waiting' | 'blocked' | 'exhausted' | 'lead' | 'unverified' | 'ready';
@@ -70,8 +70,10 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedL
     }
   } else if (status === 'blocked') {
     // Says so because the terminals of its agents may be working meanwhile.
-    const why = blockReasons(run, items.flatMap((i) => i.task ?? []));
-    out.push(need('blocked', `The run is paused until you choose Try again. ${why.join(' · ')}`));
+    const tasks = items.flatMap((i) => i.task ?? []);
+    const why = blockReasons(run, tasks);
+    const or = stuckReviews(run, tasks).some((s) => !s.refused) ? ' or accept what the reviews found' : '';
+    out.push(need('blocked', `The run is paused until you choose Try again${or}. ${why.join(' · ')}`));
   } else if (status === 'exhausted') {
     out.push(need('exhausted', run.note ?? 'Checks still fail, and the repair rounds are used up'));
   } else if (status === 'ready') {

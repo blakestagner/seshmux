@@ -141,6 +141,10 @@ describe('needsYou for runs', () => {
       'The run is paused until you choose Try again. ta: Its terminal is closed · tb: Still has problems',
     ]);
     expect(list[0].ptyId ?? list[0].taskId).toBeUndefined();
+    const review = { commit: 'c', provider: 'claude' as const, at: 1, attempt: 3, verdict: 'defects' as const, checks: [], defects: ['x'] };
+    const text = (ok: boolean) => needsYou(boardItems([], [task('ta', { review, acceptReview: { ok } })], []), [], [blocked])[0].text;
+    expect(text(true)).toMatch(/choose Try again or accept what the reviews found\./);
+    expect(text(false)).toMatch(/choose Try again\./);
   });
 
   it('still shows an agent of a run that asks something in its terminal', () => {

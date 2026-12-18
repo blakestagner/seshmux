@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answerText, blockReasons, checkRows, closeWarning, currentRuns, heldByRun, inRun, isManaged, mustChoose, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import { answerText, blockReasons, checkRows, closeWarning, currentRuns, heldByRun, inRun, isManaged, mustChoose, reviewLeftovers, stuckReviews, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
 import type { PlanAgent } from '../../lib/client/run-plan';
 import type { Plan, Task } from '../../lib/client/api';
 
@@ -54,6 +54,27 @@ it('takes why a run is blocked from its agents, and from its note only what they
   expect(why('Setup failed')).toEqual(['Setup failed', a, 'Docs: no report']);
   expect(blockReasons(run({ agents: {}, note: 'Setup failed' }), [])).toEqual(['Setup failed']);
   expect(blockReasons(run({ agents: {}, note: undefined }), [])).toEqual(['The run stopped and needs you']);
+});
+
+describe('findings of an agent that is out of reviews', () => {
+  const review = { commit: 'c1', provider: 'claude' as const, at: 1, attempt: 3, verdict: 'defects' as const, checks: [{ text: 'x', result: 'met' as const, evidence: '' }], defects: ['bad'] };
+  const task = (over: object = {}, acceptReview?: Task['acceptReview']) => [{ id: 'ta', goal: 'A', acceptReview, review: { ...review, ...over } }] as Task[];
+  const blocked = run({ status: 'blocked', taskIds: { a: 'ta' } });
+
+  it('can be accepted when the server says so, and say why not otherwise', () => {
+    expect(stuckReviews(blocked, task({}, { ok: true }))).toMatchObject([{ agent: { key: 'a' }, review: { commit: 'c1' }, refused: undefined }]);
+    expect(stuckReviews(blocked, task({}, { ok: false, why: 'It changed' }))).toMatchObject([{ refused: 'It changed' }]);
+    expect(stuckReviews(blocked, task({}, { ok: false }))[0].refused).toBeTruthy();
+    expect(stuckReviews(blocked, task())).toEqual([]); // stuck for another reason
+    expect(stuckReviews(blocked, [])).toEqual([]);
+  });
+
+  it('stay listed at the end, apart from the minor ones', () => {
+    const left = reviewLeftovers(blocked, task({ verdict: 'pass', defects: [], minor: ['typo'], accepted: [{ text: 'bad', reason: 'rare', at: 1 }] }));
+    expect(left.accepted).toMatchObject([{ text: 'bad', reason: 'rare' }]);
+    expect(left.minor).toMatchObject([{ text: 'typo' }]);
+    expect(reviewLeftovers(blocked, task())).toEqual({ accepted: [], minor: [] }); // saved before these fields
+  });
 });
 
 it('asks before closing a terminal only when a run still needs it', () => {

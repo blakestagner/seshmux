@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { Task } from '../../lib/client/api';
 import Button from '../ui/Button/Button';
 import { PROV } from '../ui/ProviderBadge/ProviderBadge';
+import MinorNotes from './MinorNotes';
 import styles from './ReviewResult.module.scss';
 
 type ReviewResultProps = {
@@ -33,6 +34,7 @@ export default function ReviewResult({ task, open: startOpen = false }: ReviewRe
           <span className={reviewStale ? styles.stale : styles[review.verdict]}>
             {review.verdict === 'pass' ? 'Review passed' : `Review found ${problems} problem${problems === 1 ? '' : 's'}`}
           </span>
+          {review.accepted?.length ? <span className={styles.accepted}>{review.accepted.length} accepted by you</span> : null}
           {unverified ? <span className={styles.stale}>{unverified} unverified</span> : null}
           <Button variant="link" onClick={() => setOpen(!open)}>
             {open ? 'Hide' : 'Show'} evidence
@@ -59,8 +61,15 @@ export default function ReviewResult({ task, open: startOpen = false }: ReviewRe
               <span className={styles.defects}>defect</span> {d}
             </div>
           ))}
+          {review.accepted?.map((a, i) => (
+            <div key={i} className={styles.line}>
+              <span className={styles.accepted}>accepted by you</span> {a.text}
+              <div className={styles.evidence}>Reason: {a.reason}</div>
+            </div>
+          ))}
         </>
       ) : null}
+      <MinorNotes notes={(review?.minor ?? []).map((text) => ({ text }))} />
       {reviewNote && !reviewing ? <div className={styles.line}>{reviewNote}</div> : null}
     </div>
   );

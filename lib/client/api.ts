@@ -511,11 +511,14 @@ export type Task = {
     attempt: number;
     verdict: 'pass' | 'defects';
     checks: { text: string; result: 'met' | 'not met' | 'unverified'; evidence: string }[];
-    defects: string[];
+    defects: string[]; // blocking: one is enough to fail the review
+    minor?: string[]; // known problems that do not fail it
+    accepted?: { text: string; reason: string; at: number }[]; // by the user
   };
   reviewNote?: string; // why the last review stopped early
   reviewing?: 'reviewing' | 'fixing';
   reviewStale?: boolean; // the work changed after the review
+  acceptReview?: { ok: boolean; why?: string }; // set when its run is blocked and it is out of reviews: may the user accept its findings?
 };
 type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>; // model '' = default
 
@@ -589,7 +592,7 @@ export function reopenLead(projectId: string): Promise<{ ptyId: string; tabMeta:
 
 export function runAction(
   id: string,
-  action: 'approve-commands' | 'send-back-commands' | 'answer' | 'accept' | 'retry' | 'pause' | 'resume' | 'stop',
+  action: 'approve-commands' | 'send-back-commands' | 'answer' | 'accept' | 'accept-review' | 'retry' | 'pause' | 'resume' | 'stop',
   body?: object,
 ): Promise<{ ok: boolean }> {
   return req(`/api/runs/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: body && JSON.stringify(body) });

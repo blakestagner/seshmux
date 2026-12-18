@@ -142,6 +142,32 @@ export function blockReasons(run: Run, tasks: Task[]): string[] {
   return reasons.length ? reasons : ['The run stopped and needs you'];
 }
 
+export interface StuckReview {
+  agent: RunAgent & { task: Task };
+  review: NonNullable<Task['review']>;
+  refused?: string; // why its findings can't be accepted as they are
+}
+
+/** The agents of a run that are out of reviews, with what the last one found. The server decides
+ *  which those are and what may be accepted. */
+export function stuckReviews(run: Run, tasks: Task[]): StuckReview[] {
+  return runAgents(run, tasks).flatMap((agent) => {
+    const { task } = agent;
+    if (!task?.review || !task.acceptReview) return [];
+    const { ok, why } = task.acceptReview;
+    return [{ agent: { ...agent, task }, review: task.review, refused: ok ? undefined : (why ?? "This can't be accepted as it is.") }];
+  });
+}
+
+/** What the reviews of the agents' own work left open: accepted by the user, or minor. */
+export function reviewLeftovers(run: Run, tasks: Task[]) {
+  const of = runAgents(run, tasks);
+  return {
+    accepted: of.flatMap((a) => (a.task?.review?.accepted ?? []).map(({ text, reason }) => ({ name: a.name, text, reason }))),
+    minor: of.flatMap((a) => (a.task?.review?.minor ?? []).map((text) => ({ name: a.name, text }))),
+  };
+}
+
 /** The plan's agents, then those added later. */
 export function runAgents(run: Run, tasks: Task[]): RunAgent[] {
   const keys = [...new Set([...run.spec.agents.map((a) => a.key), ...Object.keys(run.taskIds)])];

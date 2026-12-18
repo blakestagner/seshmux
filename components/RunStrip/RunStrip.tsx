@@ -28,7 +28,7 @@ const STATUS: Record<Run['status'], string> = {
   lead: 'the lead agent is deciding',
   user: 'waiting for your answer',
   paused: 'paused. Agents already working go on, but nothing new starts.',
-  blocked: 'paused until you choose Try again',
+  blocked: 'paused until you decide',
   exhausted: 'out of repair rounds',
   ready: 'ready',
   stopped: 'stopped',
