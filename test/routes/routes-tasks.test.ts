@@ -118,6 +118,35 @@ describe('/api/tasks', () => {
     expect(trees).toHaveLength(1);
   });
 
+  it('starting again after a crash forgets the crashed session, so a restart opens no second agent there', async () => {
+    _resetLedgerForTest();
+    const call = app();
+    const { body: task } = await call('POST', '', NEW);
+    await call('POST', `/${task.id}/start`);
+    const { cwd } = live[0];
+    const entry = { tmuxName: null, provider: 'claude' as const, startedAt: 1, sessionId: 's' };
+    await addEntry({ ...entry, ptyId: 'pty-1', cwd, endedAt: 2 });
+    await addEntry({ ...entry, ptyId: 'pty-9', cwd: '/elsewhere', sessionId: 't', endedAt: 2 });
+    live = [];
+    start.mockImplementationOnce(async () => {
+      await addEntry({ ...entry, ptyId: 'new', cwd, startedAt: 3, sessionId: 'u' });
+      return { ptyId: 'new', promptSent: true };
+    });
+    expect((await call('POST', `/${task.id}/start`)).code).toBe(200);
+    expect((await readEntries()).map((e) => e.ptyId)).toEqual(['pty-9', 'new']);
+    _resetLedgerForTest();
+  });
+
+  it('a crashed lead does not count as running, also when its terminal id was given out again', async () => {
+    _resetLedgerForTest();
+    await saveLead({ token: 't', projectId: 'p', sessionId: 's', provider: 'claude', cwd: '/repo' });
+    const entry = { ptyId: 'pty-1', tmuxName: null, provider: 'claude' as const, cwd: '/repo', startedAt: 1, sessionId: 's' };
+    await addEntry({ ...entry, endedAt: 2 });
+    live = [{ ptyId: 'pty-1', cwd: '/other' }];
+    expect((await app()('GET', '')).body.leads).toEqual([]);
+    _resetLedgerForTest();
+  });
+
   it('a failed launch leaves the task startable, in the same worktree', async () => {
     const call = app();
     const { id } = (await call('POST', '', NEW)).body;

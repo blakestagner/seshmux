@@ -57,6 +57,12 @@ export async function removeByPtyId(ptyId: string, startedAt?: number): Promise<
   }));
 }
 
+/** An agent was started again in its own folder: forget the sessions that ended there, or the next
+ *  server start would reopen them beside it. */
+export async function forgetOthersIn(cwd: string, ptyId: string): Promise<void> {
+  await getStore().update((cur) => ({ ...cur, entries: cur.entries.filter((e) => e.cwd !== cwd || e.ptyId === ptyId) }));
+}
+
 /** A PTY exited. Exit code 0 means the agent was quit, so forget it; anything else is an
  *  interruption, so keep the entry for the next start. Closing a tab removes the entry itself. */
 export async function recordExit(ptyId: string, code: number | undefined): Promise<void> {

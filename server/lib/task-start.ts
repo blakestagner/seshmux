@@ -3,6 +3,7 @@
 
 import { startSession } from '../session-start';
 import { ensureSeshmuxIgnored } from './git-stats';
+import { forgetOthersIn } from './live-ledger';
 import { getPlan } from './plans';
 import { runBrief } from './run-prompts';
 import { agentPtys, type ListLivePtys } from './task-agents';
@@ -85,6 +86,7 @@ export function createStarter(deps: StarterDeps) {
       // blindly typed prompt would answer.
       typeFirstPrompt: false,
     });
+    await forgetOthersIn(dir, result.ptyId); // none of them runs: that was checked above
     await store.updateTask(id, {
       state: 'started',
       promptSent: result.promptSent === true,

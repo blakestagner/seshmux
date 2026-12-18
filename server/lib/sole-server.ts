@@ -17,6 +17,7 @@ export interface SoleServer {
 export function createSoleServer(opts: {
   socketPath: string;
   onRequest: (req: LeadRequest) => Promise<unknown>;
+  ready?: Promise<unknown>; // nothing may be done before this, such as reopening the sessions of before
   onOwned: () => void; // also when it takes over later
   retryMs?: number;
   settleMs?: number;
@@ -68,7 +69,7 @@ export function createSoleServer(opts: {
       const id = idNow();
       // Two servers can find the same dead socket file, and the slower one then replaces the
       // socket of the faster one. After this wait it is clear which of them has it.
-      await new Promise((r) => setTimeout(r, settleMs));
+      await Promise.all([new Promise((r) => setTimeout(r, settleMs)), opts.ready?.catch(() => {})]);
       if (closed) {
         if (idNow() === id) void listener.close();
         return;

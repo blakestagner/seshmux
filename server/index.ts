@@ -113,7 +113,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   // MUST come AFTER setSpawnListener so restored spawns get monitor tracking
   // (startSession calls onSpawned). A restored PTY racing the client's first
   // rehydrate getLive() is harmless — the session just appears on the next reload.
-  void import('./lib/restore')
+  const restored = import('./lib/restore')
     .then(async ({ reconcile }) => {
       const n = await reconcile();
       if (n > 0) hub.latchRestored(n);
@@ -347,7 +347,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
       const lead = (await listLeads()).find((l) => l.projectId === projectId);
       if (!lead) return null;
       const [entries, live] = await Promise.all([readEntries(), defaultListLivePtys()]);
-      const at = entries.find((e) => e.sessionId === lead.sessionId && live.some((p) => p.ptyId === e.ptyId));
+      const at = entries.find((e) => !e.endedAt && e.sessionId === lead.sessionId && live.some((p) => p.ptyId === e.ptyId));
       return at ? { ptyId: at.ptyId, token: lead.token } : null;
     },
   });
@@ -373,6 +373,8 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   const { configDir } = await import('./daemon-client');
   const sole = createSoleServer({
     socketPath: join(configDir(), 'lead.sock'),
+    // Or an agent could be started again while its old session is being reopened.
+    ready: withTimeout(restored, 60_000, 'restoring takes too long'),
     onOwned: lookAgain,
     onRequest: createLeadTools({
       ...agentDeps,
@@ -383,7 +385,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
       activeRun,
       decide: (projectId, decision) => engine.decide(projectId, decision),
       lastMessage: async (task, ptyId) => {
-        const sessionId = (await readEntries()).find((e) => e.ptyId === ptyId)?.sessionId;
+        const sessionId = (await readEntries()).find((e) => !e.endedAt && e.ptyId === ptyId)?.sessionId;
         const provider = (await getProviders()).find((p) => p.id === task.provider);
         if (!sessionId || !provider) return undefined;
         const items = await provider.activity(task.projectId, sessionId);

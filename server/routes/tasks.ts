@@ -153,7 +153,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     if (!leads.length) return [];
     const [entries, live] = await Promise.all([readEntries(), listLivePtys()]);
     return leads.flatMap(({ projectId, sessionId, model }) => {
-      const entry = entries.find((e) => e.sessionId === sessionId && live.some((p) => p.ptyId === e.ptyId));
+      const entry = entries.find((e) => !e.endedAt && e.sessionId === sessionId && live.some((p) => p.ptyId === e.ptyId));
       return entry ? [{ projectId, ptyId: entry.ptyId, provider: entry.provider, model: entry.model ?? model }] : [];
     });
   }

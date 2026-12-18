@@ -62,6 +62,22 @@ describe('the server that may act', () => {
     expect(await ask()).toBe('two');
   });
 
+  it('does nothing until the sessions of before are open again', async () => {
+    let done!: () => void;
+    let owned = 0;
+    const one = createSoleServer({
+      socketPath: sock, onRequest: async () => 'one', onOwned: () => void owned++, settleMs: 10, ready: new Promise<void>((r) => (done = r)),
+    });
+    open.push(one);
+    await until(() => existsSync(sock));
+    const answer = ask(); // a lead that asks now waits for the answer
+    await new Promise((r) => setTimeout(r, 200));
+    expect([one.whyNot(), owned]).toEqual([expect.stringMatching(/still starting/), 0]);
+    done();
+    await until(() => !one.whyNot());
+    expect([await answer, owned]).toEqual(['one', 1]);
+  });
+
   it.skipIf(process.platform === 'win32')('is one, also when several find the socket file of a crashed server', async () => {
     const crashed = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(sock)}, () => process.kill(process.pid, 'SIGKILL'))`]);
     await new Promise((r) => crashed.once('exit', r));
