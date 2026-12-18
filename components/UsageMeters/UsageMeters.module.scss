@@ -24,12 +24,15 @@
   align-items: center;
   gap: 8px;
   height: 24px;
+  min-width: 0;
+  flex-wrap: wrap; // the same for one meter of a provider
 }
 
 .meter {
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 24px;
   cursor: default;
 }
 
