@@ -1,7 +1,7 @@
 'use client';
 
 import type { DragEvent } from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import StatusDot from '../ui/StatusDot/StatusDot';
 import ProviderBadge from '../ui/ProviderBadge/ProviderBadge';
 import IconButton from '../ui/IconButton/IconButton';
@@ -55,6 +55,14 @@ export default function Tabs({ onClose }: TabsProps) {
   // rail's Sessions panel is where you get them back.
   const tabs = state.tabs.filter((t) => !t.minimized);
 
+  // The active tab is always fully in view, its close button too.
+  const stripRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    stripRef.current
+      ?.querySelector(`[data-tab-id="${CSS.escape(state.activeTab ?? '')}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [state.activeTab, tabs.length]);
+
   function handleDrop(e: DragEvent, targetId: string) {
     e.preventDefault();
     if (dragId && dragId !== targetId) {
@@ -65,7 +73,7 @@ export default function Tabs({ onClose }: TabsProps) {
   }
 
   return (
-    <div className={styles.tabbar}>
+    <div ref={stripRef} className={styles.tabbar}>
       {tabs.map((t, i) => {
         const prev = tabs[i - 1];
         const isGroupStart = tabs[i + 1] && tabs[i + 1].linked && tabs[i + 1].linkSrc === t.sessionId;
