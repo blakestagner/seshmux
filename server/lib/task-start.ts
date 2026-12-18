@@ -48,6 +48,9 @@ export function createStarter(deps: StarterDeps) {
     if (!byRun && task.state === 'todo' && run && Object.values(run.taskIds ?? {}).includes(id)) {
       throw new StartError(409, 'The run starts this agent itself when it is its turn');
     }
+    if (!byRun && task.state === 'done' && run && task.runId === run.id) {
+      throw new StartError(409, 'This agent is finished, and the run starts it again itself if it has to');
+    }
     const plan = await getPlan(task.projectId);
     if (task.state === 'todo') {
       if (task.fromLead && plan && !plan.approved) {

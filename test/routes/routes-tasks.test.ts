@@ -217,6 +217,45 @@ describe('/api/tasks', () => {
     });
   });
 
+  it('nobody changes the tasks of an active run behind its back', async () => {
+    let run: object | null = null;
+    const call = app(true, { activeRun: (async () => run) as unknown as TaskRouteDeps['activeRun'] });
+    const add = async (patch: object) => {
+      const { id } = (await call('POST', '', { ...NEW, model: 'haiku' })).body;
+      await updateTask(id, { runId: 'r', role: 'builder', ...patch });
+      return id as string;
+    };
+    const todo = await add({});
+    const working = await add({ state: 'started' });
+    const merged = await add({ state: 'done', merged: true });
+    const suggested = await add({ fromLead: true, queued: true }); // by the lead, not in the plan
+    const other = (await call('POST', '', NEW)).body.id; // not part of the run
+    const tasks = async () => (await call('GET', '')).body.tasks;
+    run = { id: 'r', taskIds: { a: todo, b: working, c: merged }, spec: { agents: [] } };
+
+    const before = await tasks();
+    const edits = [{ goal: 'x' }, { checks: [] }, { provider: 'claude' }, { model: '' }, { owns: ['a'] }, { after: [] }, { state: 'done' }, { state: 'open' }];
+    for (const id of [todo, working, merged]) {
+      for (const edit of edits) {
+        expect(await call('PATCH', `/${id}`, edit)).toMatchObject({ code: 409, body: { error: expect.stringMatching(/part of a run/) } });
+      }
+      expect((await call('DELETE', `/${id}`)).code).toBe(409);
+    }
+    expect((await call('PATCH', `/${suggested}`, { model: '' })).code).toBe(409);
+    expect((await call('POST', `/${merged}/start`)).code).toBe(409);
+    expect(await tasks()).toEqual(before);
+
+    expect((await call('PATCH', `/${suggested}`, { queued: false })).body).not.toHaveProperty('queued');
+    expect((await call('POST', `/${working}/start`)).code).toBe(200); // its terminal was closed
+    expect((await call('DELETE', `/${suggested}`)).code).toBe(200); // declined
+    expect((await call('PATCH', `/${other}`, { state: 'done' })).code).toBe(200);
+
+    run = null; // stopped, or its branch is finished
+    expect((await call('PATCH', `/${merged}`, { state: 'open' })).code).toBe(200);
+    for (const id of [todo, working, merged]) expect((await call('DELETE', `/${id}`)).code).toBe(200);
+    expect((await tasks()).map((t: { id: string }) => t.id)).toEqual([other]);
+  });
+
   it('sending the goal by hand gives exactly the prompt the starter would', async () => {
     const activeRun = (async () => ({ id: 'r', taskIds: {}, spec: { agents: [] } })) as unknown as TaskRouteDeps['activeRun'];
     const call = app(false, { activeRun });

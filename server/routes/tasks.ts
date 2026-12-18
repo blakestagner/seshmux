@@ -156,6 +156,12 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       return entry ? [{ projectId, ptyId: entry.ptyId, provider: entry.provider, model: entry.model ?? model }] : [];
     });
   }
+  const IN_RUN = 'This agent is part of a run, so its task cannot be changed here. Change the plan instead, or stop the run first.';
+  /** The active run `task` is part of. The engine works from the task, so nobody else may change it. */
+  const runOf = async (task: Task) => {
+    const run = task.runId ? await deps.activeRun?.(task.projectId) : undefined;
+    return run && run.id === task.runId ? run : undefined;
+  };
   const find = async (id: string) => (await store.listTasks()).find((t) => t.id === id);
 
   f.get('/api/tasks', async () => {
@@ -204,6 +210,9 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const task = await find(req.params.id);
     if (!task) return reply.code(404).send({ error: 'task not found' });
     const body = req.body ?? {};
+    // Taking back a Start is fine: the run waits only for agents that have started, or are in its plan.
+    const { queued: _, ...rest } = body;
+    if (Object.keys(rest).length && (await runOf(task))) return reply.code(409).send({ error: IN_RUN });
     let patch: Partial<Task>;
     try {
       patch = await parse(body, task.provider);
@@ -222,7 +231,13 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return saved;
   });
 
-  f.delete<{ Params: { id: string } }>('/api/tasks/:id', async (req) => {
+  f.delete<{ Params: { id: string } }>('/api/tasks/:id', async (req, reply) => {
+    const task = await find(req.params.id);
+    const run = task && (await runOf(task));
+    // An agent the lead suggested and nobody started is not the run's yet: deleting it declines it.
+    if (run && (task.state !== 'todo' || Object.values(run.taskIds).includes(task.id))) {
+      return reply.code(409).send({ error: IN_RUN });
+    }
     await store.removeTask(req.params.id);
     changed();
     return { ok: true };
