@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
 import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, outsideIn, readHead, reviewWork } from './review';
 import { followMerge, isAncestor, isUnmoved } from './run-head';
-import { decisionsText, grantedText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
+import { decisionsText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
 import { readReport, type AgentReport } from './run-report';
 import type { RunModel, RunRole } from './run-spec';
 import { setCommands } from './run-stages';
@@ -186,7 +186,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
       task,
       {
         ...(await scopeOf(run, key, task, commit)),
-        attempt: run.agents[key].attempts + 1, contract: [contract, decisionsText(run), grantedText(run, key)].join('\n\n'), answer: summary,
+        attempt: run.agents[key].attempts + 1, contract: [contract, decisionsText(run)].join('\n\n'), answer: summary,
       },
       { ask: (t, prompt) => ask(t.dir!, prompt, run.spec.models.reviewer), changed: defaultChanged },
     );

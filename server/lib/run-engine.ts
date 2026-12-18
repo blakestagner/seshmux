@@ -528,7 +528,7 @@ export function createRunEngine(deps: RunEngineDeps) {
         projectId = run.projectId;
         run.questions = run.questions.filter((q) => q !== question);
         run.decisions.push({ from: run.stage, question: question.text, answer, why: '', by: 'user', at: Date.now(), ...(question.check && { commit: question.check.commit }) });
-        if (!chooseFiles(run, question, answer, await store.listTasks())) await stages.useAnswer(run, question, answer, blockedAnswer);
+        if (!(await chooseFiles(run, question, answer, await store.listTasks()))) await stages.useAnswer(run, question, answer, blockedAnswer);
         if (run.status === 'user' && !run.questions.length) run.status = 'running';
       });
       await copyDecisions(projectId);
