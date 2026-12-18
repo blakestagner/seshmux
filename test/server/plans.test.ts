@@ -2,7 +2,7 @@
 // for each other, and merging reviewed work. Only the agents and the reviewer are fake.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -136,6 +136,53 @@ describe('the plan', () => {
     writeFileSync((await getPlan('p'))!.file, 'Goal: z');
     expect((await getPlan('p'))!.approved).toBe(false);
     expect(await approvedContract('p')).toBe('');
+  });
+
+  // Windows needs special rights to link a file.
+  it.skipIf(process.platform === 'win32')('never reads or writes the contract through a link', async () => {
+    const target = join(root, 'secret');
+    writeFileSync(target, 'secret');
+    const file = join(repo, '.seshmux', 'contract.md');
+    const link = () => {
+      rmSync(file, { force: true });
+      symlinkSync(target, file);
+    };
+    mkdirSync(join(repo, '.seshmux'));
+    for (const save of [proposePlan, approvePlan]) {
+      link();
+      await save('p', repo, { contract: 'Goal: x' });
+      expect(readFileSync(target, 'utf8')).toBe('secret');
+      expect(lstatSync(file).isFile()).toBe(true);
+      expect((await getPlan('p'))!.contract).toBe('Goal: x');
+    }
+    expect(await approvedContract('p')).toBe('Goal: x');
+
+    link();
+    expect(await getPlan('p')).toMatchObject({ contract: '', approved: false });
+    writeFileSync(target, 'Goal: x'); // not even when the text is the approved one
+    expect((await getPlan('p'))!.approved).toBe(false);
+
+    await approvePlan('p', repo, {}); // removes the link, not its target
+    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(target, 'utf8')).toBe('Goal: x');
+  });
+
+  it('refuses a linked .seshmux folder, and then changes nothing', async () => {
+    await approvePlan('p', repo, { contract: 'Goal: x' });
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'contract.md'), 'Goal: x');
+    rmSync(join(repo, '.seshmux'), { recursive: true });
+    symlinkSync(outside, join(repo, '.seshmux'), 'junction');
+
+    expect(await getPlan('p')).toMatchObject({ contract: '', approved: false });
+    await expect(proposePlan('p', repo, { contract: 'Goal: y' })).rejects.toThrow(/not a folder/);
+    await expect(approvePlan('p', repo, { contract: 'Goal: y', branch: 'feature/x' })).rejects.toThrow(/not a folder/);
+    await expect(approvePlan('p', repo, {})).rejects.toThrow(/not a folder/);
+    expect(git(repo, 'branch', '--list', 'feature/x')).toBe('');
+    expect(await getPlan('p')).not.toBeNull();
+    expect(readdirSync(outside)).toEqual(['contract.md']);
+    expect(readFileSync(join(outside, 'contract.md'), 'utf8')).toBe('Goal: x');
   });
 
   it('the same text with a new branch still needs a fresh approval', async () => {

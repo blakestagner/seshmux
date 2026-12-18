@@ -3,10 +3,8 @@
 // argument and Windows allows about 32,000 characters for all of them.
 
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { z } from 'zod';
-import { ensureSeshmuxIgnored } from './git-stats';
+import { readSeshmuxFile, replaceSeshmuxFile } from './git-stats';
 import { closingJson } from './review';
 import type { CheckResult } from './run-checks';
 import type { PlanCheck, ReviewerKind } from './run-spec';
@@ -251,36 +249,18 @@ export function leadPrompt(run: Run, findings: Defect[]): string {
     .join('\n\n');
 }
 
-/** Replaces a file in the project's .seshmux folder. Agents can write there, so a link is never followed. */
-async function replaceFile(repo: string, name: string, text: string): Promise<void> {
-  const dir = path.join(repo, '.seshmux');
-  const info = await lstat(dir).catch(() => null);
-  if (info && !info.isDirectory()) throw new Error(`${dir} is not a folder`);
-  await ensureSeshmuxIgnored(repo);
-  const temp = path.join(dir, `${name}.${randomUUID()}.tmp`);
-  try {
-    await writeFile(temp, text, { flag: 'wx' });
-    await rename(temp, path.join(dir, name)); // takes the place of a link, not of its target
-  } catch (e) {
-    await rm(temp, { force: true });
-    throw e;
-  }
-}
-
 /** Readable copies for agents and people. Nothing here is read back. */
 export async function writeDecisions(repo: string, run: Run): Promise<void> {
   const lines = run.decisions.map(
     (d) =>
       `- ${new Date(d.at).toISOString()} ${d.by}, ${d.from}: ${quoted(d.question)}\n  Answer: ${quoted(d.answer)}${d.why && `\n  Why: ${quoted(d.why)}`}`,
   );
-  await replaceFile(repo, 'decisions.md', `# Decisions for ${run.branch}\n\n${lines.join('\n')}\n`);
+  await replaceSeshmuxFile(repo, 'decisions.md', `# Decisions for ${run.branch}\n\n${lines.join('\n')}\n`);
 }
 
 /** Read by the project's next lead. Only the newest are kept. */
 export async function addLessons(repo: string, run: Run, lessons: string): Promise<void> {
-  const file = path.join(repo, '.seshmux', 'lessons.md');
-  const isFile = await lstat(file).then((i) => i.isFile(), () => false);
-  const before = isFile ? await readFile(file, 'utf8') : '';
+  const before = await readSeshmuxFile(repo, 'lessons.md');
   const all = `${before}\n## ${run.branch}, ${new Date().toISOString().slice(0, 10)}\n\n${lessons}\n`;
-  await replaceFile(repo, 'lessons.md', cutStart(all, 20_000));
+  await replaceSeshmuxFile(repo, 'lessons.md', cutStart(all, 20_000));
 }

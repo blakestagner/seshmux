@@ -9,9 +9,9 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { configDir } from '../daemon-client';
-import { ensureSeshmuxIgnored } from './git-stats';
+import { checkSeshmuxFolder, readSeshmuxFile, replaceSeshmuxFile } from './git-stats';
 import { createJsonStore, type JsonStore } from './json-store';
 import { checkModel } from './providers/types';
 import { parseSpec, specProblem, type RunSpec } from './run-spec';
@@ -67,7 +67,8 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 // Without a spec this is the contract alone, so plans approved before specs existed stay approved.
 const approvalOf = (p: { contract: string; branch?: string; spec?: RunSpec }) =>
   hash(p.spec ? JSON.stringify([p.contract, p.branch, p.spec]) : p.contract);
-const contractFile = (repo: string) => path.join(repo, '.seshmux', 'contract.md');
+const CONTRACT = 'contract.md';
+const contractFile = (repo: string) => path.join(repo, '.seshmux', CONTRACT);
 
 async function save(projectId: string, record: PlanRecord | null): Promise<void> {
   await getStore().update((cur) => ({
@@ -91,12 +92,11 @@ async function find(projectId: string): Promise<PlanRecord | undefined> {
 export async function getPlan(projectId: string): Promise<Plan | null> {
   const rec = await stored(projectId);
   if (!rec) return null;
-  const file = contractFile(rec.repo);
   // Windows editors save CRLF; that is not a change to what was approved.
-  const contract = (await readFile(file, 'utf8').catch(() => '')).replace(/\r\n/g, '\n');
+  const contract = (await readSeshmuxFile(rec.repo, CONTRACT)).replace(/\r\n/g, '\n');
   const approved = rec.approved === approvalOf({ contract, branch: rec.branch, spec: rec.spec });
   const { branch, dir, spec } = current(rec);
-  return { projectId, contract, file, approved, branch, dir, spec };
+  return { projectId, contract, file: contractFile(rec.repo), approved, branch, dir, spec };
 }
 
 export async function listPlans(): Promise<Plan[]> {
@@ -185,11 +185,6 @@ async function parseText(repo: string, input: Input, current?: PlanRecord): Prom
   return { contract, branch: branch || undefined };
 }
 
-async function writeContract(repo: string, contract: string): Promise<void> {
-  await ensureSeshmuxIgnored(repo);
-  await writeFile(contractFile(repo), contract);
-}
-
 /** The lead agent's suggestion. Nothing it starts can run until the user approves it. */
 export async function proposePlan(projectId: string, repo: string, input: Input, deps: PlanDeps = {}): Promise<void> {
   const current = await find(projectId);
@@ -197,7 +192,7 @@ export async function proposePlan(projectId: string, repo: string, input: Input,
   if (!contract) throw new Error('The contract is empty');
   // A new branch is part of what the user approves, so the same text with one needs a fresh yes.
   const approved = branch === current?.branch ? current?.approved : undefined;
-  await writeContract(repo, contract);
+  await replaceSeshmuxFile(repo, CONTRACT, contract);
   await save(projectId, { projectId, repo, dir: current?.dir, branch, approved, spec });
 }
 
@@ -208,6 +203,7 @@ export async function proposePlan(projectId: string, repo: string, input: Input,
 export async function approvePlan(projectId: string, repo: string, input: Input, deps: PlanDeps = {}): Promise<boolean> {
   const current = await find(projectId);
   const { contract, branch, spec } = await parse(projectId, repo, input, current, deps);
+  await checkSeshmuxFolder(repo); // before a branch is made or anything is removed
   if (!contract && !branch) {
     await rm(contractFile(repo), { force: true });
     await save(projectId, null);
@@ -216,7 +212,7 @@ export async function approvePlan(projectId: string, repo: string, input: Input,
   const approved = approvalOf({ contract, branch, spec });
   let dir = current?.dir;
   if (branch && !dir) ({ dir } = await workspaces.create(repo, { branch }));
-  await writeContract(repo, contract);
+  await replaceSeshmuxFile(repo, CONTRACT, contract);
   await save(projectId, { projectId, repo, dir, branch, approved, spec });
   return !!dir !== !!current?.dir || approved !== current?.approved;
 }

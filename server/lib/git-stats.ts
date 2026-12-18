@@ -13,7 +13,8 @@
 // reported as the new path (status R, the DETECTED line counts, so a pure
 // `git mv` counts ~0, not the whole file) plus the old path as a delete.
 
-import { mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './workspaces';
 
@@ -324,6 +325,41 @@ export async function ensureSeshmuxIgnored(root: string): Promise<void> {
   await mkdir(dir, { recursive: true }).catch(() => {});
   const fh = await open(path.join(dir, '.gitignore'), 'wx').catch(() => null);
   if (fh) await fh.writeFile('*\n').finally(() => fh.close());
+}
+
+// Agents can write in .seshmux, so the project's own files there are never reached through a link.
+
+/** Throws when .seshmux is there but is not a real folder. */
+export async function checkSeshmuxFolder(repo: string): Promise<void> {
+  const dir = path.join(repo, '.seshmux');
+  const info = await lstat(dir).catch(() => null);
+  if (info && !info.isDirectory()) throw new Error(`${dir} is a link or a file, not a folder. Remove it, then try again.`);
+}
+
+/** The text of a file directly in .seshmux. Empty when it is missing or reached through a link. */
+export async function readSeshmuxFile(repo: string, name: string): Promise<string> {
+  const file = path.join(repo, '.seshmux', name);
+  try {
+    await checkSeshmuxFolder(repo);
+    return (await lstat(file)).isFile() ? await readFile(file, 'utf8') : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Replaces a file directly in .seshmux. A link there is replaced too, and its target left alone. */
+export async function replaceSeshmuxFile(repo: string, name: string, text: string): Promise<void> {
+  await checkSeshmuxFolder(repo);
+  await ensureSeshmuxIgnored(repo);
+  const file = path.join(repo, '.seshmux', name);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, text, { flag: 'wx' });
+    await rename(temp, file);
+  } catch (e) {
+    await rm(temp, { force: true });
+    throw e;
+  }
 }
 
 /**
