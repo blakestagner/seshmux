@@ -37,3 +37,13 @@ export function promoteState(chat: Chat, board: Board | null, canLead: ProviderI
   if (chat.status !== 'idle') return { show: true, blocked: 'This chat is busy. Wait until it is idle.' };
   return { show: true };
 }
+
+/** What a new lead does to the project's saved one. undefined = nothing to say: there is none, or
+ *  it is lost anyway. */
+export function replacesLead(closed: ClosedLead[] | undefined, projectId: string | undefined): string | undefined {
+  const old = closed?.find((l) => l.projectId === projectId);
+  if (!old || old.reopen === 'no') return undefined;
+  return old.reopen === 'unknown'
+    ? 'Replaces this project’s lead agent, which may still be running.'
+    : 'Replaces this project’s closed lead agent. Its conversation stays in the session list.';
+}

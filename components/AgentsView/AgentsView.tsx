@@ -52,6 +52,7 @@ import NeedsYou from '../NeedsYou/NeedsYou';
 import ReviewResult from '../ReviewResult/ReviewResult';
 import RunDialog, { type RunAsk } from '../RunStrip/RunDialog';
 import RunStrip from '../RunStrip/RunStrip';
+import { replacesLead } from '../../lib/client/promote';
 import NewLeadModal from '../NewLeadModal/NewLeadModal';
 import PlanModal from '../PlanModal/PlanModal';
 import TaskModal from '../TaskModal/TaskModal';
@@ -330,6 +331,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const leadProject = leadless.find((p) => p.id === leadPicked);
   const leadProvider = canLead?.[0]; // the one the server starts
   // Hidden once it is known that no agent here can lead; off while that is not known yet.
+  const replaces = replacesLead(closedLeads, leadProject?.id);
   const leadPicker = leadless.length && (leadProvider || !canLead) ? (
     <span
       className={styles.leadPicker}
@@ -357,9 +359,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       >
         Start lead agent
       </Button>
-      {closedLeads.some((l) => l.projectId === leadProject?.id) ? (
-        <span className={styles.owns}>Replaces this project’s closed lead agent</span>
-      ) : null}
+      {replaces ? <span className={styles.owns}>{replaces}</span> : null}
     </span>
   ) : null;
   const newTask = () => setModal({ projectId: suggestProject(filter, items, projects) });

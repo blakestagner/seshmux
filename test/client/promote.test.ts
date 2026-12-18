@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { promoteState as stateOf, type Board, type Chat } from '../../lib/client/promote';
+import { promoteState as stateOf, replacesLead, type Board, type Chat } from '../../lib/client/promote';
 import type { Task } from '../../lib/client/api';
 
 const promoteState = (c: Chat, b: Board | null) => stateOf(c, b, ['claude']);
@@ -32,4 +32,12 @@ describe('promoteState', () => {
     expect(promoteState(chat, { ...none, leads: [{ projectId: 'p', ptyId: 'a' }] }).show).toBe(false);
     expect(promoteState(chat, { ...none, tasks: [{ ptyId: 'a' } as Task] }).show).toBe(false);
   });
+});
+
+it('says what happens to the saved lead, and nothing about a lost one', () => {
+  expect(replacesLead([{ projectId: 'p' }], 'p')).toMatch(/conversation stays/);
+  expect(replacesLead([{ projectId: 'p', reopen: 'unknown' }], 'p')).toMatch(/may still be running/);
+  expect(replacesLead([{ projectId: 'p', reopen: 'no' }], 'p')).toBeUndefined();
+  expect(replacesLead([{ projectId: 'q' }], 'p')).toBeUndefined();
+  expect(replacesLead(undefined, undefined)).toBeUndefined();
 });

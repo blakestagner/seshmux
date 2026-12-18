@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useId, useState } from 'react';
 import { getTasks } from '../../lib/client/api';
-import { promoteState, type Board, type Chat } from '../../lib/client/promote';
+import { promoteState, replacesLead, type Board, type Chat } from '../../lib/client/promote';
 import { useCanLead } from '../../lib/client/models';
 import ModelSelect from '../ModelSelect/ModelSelect';
 import Button from '../ui/Button/Button';
@@ -33,6 +33,7 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
   const { show, blocked } = promoteState(chat, board, useCanLead());
   if (!show || !chat.provider) return null;
   const hint = blocked ?? 'Make this chat the lead agent: it plans the work and suggests agents to do it';
+  const replaces = replacesLead(board?.closedLeads, chat.projectId);
   const off = busy || !!blocked;
   return (
     <>
@@ -61,9 +62,7 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
             Its terminal closes and opens again in the same tab. The conversation is kept. Shells you opened beside this
             chat close too, with anything running in them.
           </p>
-          {board?.closedLeads?.some((l) => l.projectId === chat.projectId) ? (
-            <p className={styles.text}>It replaces the closed lead agent, whose conversation stays in the session list.</p>
-          ) : null}
+          {replaces ? <p className={styles.text}>{replaces}</p> : null}
           <label className={styles.model}>
             <span>Model</span>
             <ModelSelect provider={chat.provider} value={model} onChange={setModel} emptyLabel="Keep this chat's model" />
