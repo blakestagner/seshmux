@@ -76,6 +76,7 @@ export interface StatusHookSupport {
   hooksAvailable(): boolean;
   installHooks(): Promise<void>;
   uninstallHooks(): Promise<void>;
+  refreshHookScript(): Promise<void>; // after an update; installs nothing
   hooksInstallState(): Promise<{ installed: boolean; upToDate: boolean; version: number | null }>;
 }
 

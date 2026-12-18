@@ -3,7 +3,8 @@
 // into a single file for the standalone build (scripts/build-standalone.sh), so a sibling
 // asset resolved via import.meta.url would NOT exist at the bundled location. Baking the
 // script body into the JS sidesteps the asset-copy problem entirely. installHooks() writes
-// this string out to <configDir>/claude-status-hook.sh at install time (chmod 0o755).
+// this string out to <configDir>/claude-status-hook.sh at install time (chmod 0o755), and
+// refreshHookScript() replaces an older copy there when the server starts.
 //
 // This is the ONLY copy of the script body — do not also keep a standalone .sh file, they
 // would drift. bash -n syntax-checked in test/status-hooks.test.ts.
@@ -31,14 +32,27 @@ set -euo pipefail
 
 input="$(cat)"
 
-event=""
-if command -v jq >/dev/null 2>&1; then
-  event="$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null || true)"
-fi
-# jq missing/failed: fall back to a crude grep so the hook degrades instead of
-# silently doing nothing (still best-effort — never blocks Claude on failure).
-if [ -z "$event" ]; then
-  event="$(printf '%s' "$input" | grep -o '"hook_event_name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed -E 's/.*:[[:space:]]*"([^"]*)"/\\1/' || true)"
+# Prints a text field of the payload, or nothing.
+field() {
+  local value=""
+  if command -v jq >/dev/null 2>&1; then
+    value="$(printf '%s' "$input" | jq -r ".$1 // empty" 2>/dev/null || true)"
+  fi
+  # jq missing/failed: fall back to a crude grep so the hook degrades instead of
+  # silently doing nothing (still best-effort — never blocks Claude on failure).
+  if [ -z "$value" ]; then
+    value="$(printf '%s' "$input" | grep -o "\\"$1\\"[[:space:]]*:[[:space:]]*\\"[^\\"]*\\"" | sed -E 's/.*:[[:space:]]*"([^"]*)"/\\1/' || true)"
+  fi
+  printf '%s' "$value"
+}
+
+event="$(field hook_event_name)"
+
+# Claude also notifies about 60 seconds after it finished, when nobody has typed
+# since. It asks nothing then, so the status stays what Stop made it. Any other
+# type, or none (an older Claude), still counts as waiting.
+if [ "$event" = "Notification" ] && [ "$(field notification_type)" = "idle_prompt" ]; then
+  exit 0
 fi
 
 case "$event" in

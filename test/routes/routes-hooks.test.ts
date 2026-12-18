@@ -14,6 +14,7 @@ function fakeStatusHooks(initial: { installed: boolean; upToDate: boolean; versi
     installHooks: async () => {
       state = { installed: true, upToDate: true, version: 1 };
     },
+    refreshHookScript: async () => {},
     uninstallHooks: async () => {
       state = { installed: false, upToDate: false, version: null };
     },
@@ -98,6 +99,7 @@ describe('POST /api/hooks/install', () => {
       installHooks: async () => {
         throw new Error('settings.json is not valid JSON');
       },
+      refreshHookScript: async () => {},
       uninstallHooks: async () => {},
       hooksInstallState: async () => ({ installed: false, upToDate: false, version: null }),
     };

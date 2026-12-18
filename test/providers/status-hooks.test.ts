@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   installHooks,
   uninstallHooks,
+  refreshHookScript,
   hooksInstallState,
   HOOK_INTEGRATION_VERSION,
   type StatusHookTargets,
@@ -29,6 +30,64 @@ describe('CLAUDE_STATUS_HOOK_SCRIPT', () => {
     const p = join(dir, 'check.sh');
     writeFileSync(p, CLAUDE_STATUS_HOOK_SCRIPT);
     expect(() => execFileSync('bash', ['-n', p])).not.toThrow();
+  });
+});
+
+describe.skipIf(IS_WIN)('what the script makes of a hook', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'seshmux-hook-run-'));
+  const script = join(dir, 'hook.sh');
+  writeFileSync(script, CLAUDE_STATUS_HOOK_SCRIPT);
+  const bin = join(dir, 'bin'); // the tools the script uses, without jq
+  mkdirSync(bin);
+  for (const tool of ['bash', 'cat', 'grep', 'sed', 'mkdir', 'date', 'mv', 'rm']) {
+    symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), join(bin, tool));
+  }
+  let n = 0;
+  /** The status after a Stop and then this hook. */
+  const after = (payload: object, PATH = process.env.PATH) => {
+    const id = `pty-${n++}`;
+    for (const input of [{ hook_event_name: 'Stop' }, payload]) {
+      const r = spawnSync(join(bin, 'bash'), [script], {
+        input: JSON.stringify({ session_id: 'abc', ...input }),
+        env: { PATH, SESHMUX_PTY_ID: id, SESHMUX_CONFIG_DIR: dir } as unknown as NodeJS.ProcessEnv,
+        encoding: 'utf8',
+      });
+      expect([r.status, r.stdout]).toEqual([0, '']);
+    }
+    return JSON.parse(readFileSync(join(dir, 'status', `${id}.json`), 'utf8')).status;
+  };
+  const notice = (type?: string, message = 'Claude needs your permission') => ({
+    hook_event_name: 'Notification',
+    message,
+    ...(type === undefined ? {} : { notification_type: type }),
+  });
+
+  it.each([['as here', process.env.PATH], ['without jq', bin]])('an idle prompt is not waiting, anything else is (%s)', (_, PATH) => {
+    expect(after(notice('idle_prompt', 'Claude is waiting for your input'), PATH)).toBe('idle');
+    for (const type of ['permission_prompt', 'elicitation_dialog', 'something_new', undefined]) {
+      expect(after(notice(type), PATH)).toBe('waiting');
+    }
+    expect(after(notice('permission_prompt', 'Run: echo \'"notification_type":"idle_prompt"\''), PATH)).toBe('waiting');
+    expect(after({ hook_event_name: 'PermissionRequest', tool_name: 'AskUserQuestion' }, PATH)).toBe('waiting');
+  });
+});
+
+describe('refreshHookScript', () => {
+  it('replaces the script of an older version, and leaves settings.json alone', async () => {
+    const { targets, settingsPath } = makeTargets();
+    await installHooks({ ...targets, scriptContent: '# old' });
+    const settings = readFileSync(settingsPath, 'utf8');
+    await refreshHookScript(targets);
+    expect(readFileSync(targets.scriptPath, 'utf8')).toBe(CLAUDE_STATUS_HOOK_SCRIPT);
+    if (!IS_WIN) expect(statSync(targets.scriptPath).mode & 0o777).toBe(0o755);
+    expect(readFileSync(settingsPath, 'utf8')).toBe(settings);
+    expect((await hooksInstallState(targets)).upToDate).toBe(true);
+  });
+
+  it('installs nothing for a user without the hooks', async () => {
+    const { targets, settingsPath } = makeTargets();
+    await refreshHookScript(targets);
+    expect([existsSync(targets.scriptPath), existsSync(settingsPath)]).toEqual([false, false]);
   });
 });
 
@@ -63,7 +122,6 @@ describe('installHooks', () => {
     // Windows. Not a real coverage gap: hooksAvailable() gates this whole feature off
     // on win32 (see status-hooks.ts), so installHooks() never runs there in production.
     if (!IS_WIN) {
-      const { statSync } = await import('node:fs');
       const mode = statSync(targets.scriptPath).mode & 0o777;
       expect(mode & 0o100).toBe(0o100); // owner-executable
     }

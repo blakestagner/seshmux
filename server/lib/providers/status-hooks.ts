@@ -26,9 +26,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CLAUDE_STATUS_HOOK_SCRIPT } from './status-hook-script';
 
-// Bump on any change to CLAUDE_STATUS_HOOK_SCRIPT's behavior/output shape so an
-// already-installed hook gets reinstalled instead of silently drifting stale
-// (herdr pattern referenced in the spec).
+// Bump when the entries in settings.json change: a user with older ones has to install again.
+// A change to the script alone needs no bump, because refreshHookScript() brings it.
 export const HOOK_INTEGRATION_VERSION = 1;
 
 const HOOK_EVENTS = ['Notification', 'Stop', 'PermissionRequest'] as const;
@@ -85,10 +84,11 @@ async function readJson(path: string): Promise<Record<string, unknown> | null> {
   }
 }
 
-async function atomicWrite(path: string, content: string): Promise<void> {
+async function atomicWrite(path: string, content: string, mode?: number): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, content, 'utf8');
+  if (mode !== undefined) await chmod(tmp, mode);
   await rename(tmp, path);
 }
 
@@ -138,6 +138,18 @@ export async function installHooks(targets: StatusHookTargets = defaultStatusHoo
 
   cfg.hooks = hooks;
   await atomicWrite(targets.settingsPath, JSON.stringify(cfg, null, 2) + '\n');
+}
+
+/**
+ * Replaces an installed script that another version of seshmux wrote. Without this, a user who
+ * installed the hooks once keeps the old script forever. Only our own script file is written, and
+ * only if it is there: settings.json stays as it is, and nothing gets installed.
+ */
+export async function refreshHookScript(targets: StatusHookTargets = defaultStatusHookTargets()): Promise<void> {
+  const now = await readFile(targets.scriptPath, 'utf8').catch(() => null);
+  const wanted = targets.scriptContent ?? CLAUDE_STATUS_HOOK_SCRIPT;
+  if (now === null || now === wanted) return;
+  await atomicWrite(targets.scriptPath, wanted, 0o755); // whole, because an agent may be running it
 }
 
 /**

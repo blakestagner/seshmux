@@ -31,6 +31,7 @@ import {
   hooksAvailable,
   hooksInstallState,
   installHooks,
+  refreshHookScript,
   uninstallHooks,
 } from './status-hooks';
 import {
@@ -258,6 +259,7 @@ export class ClaudeProvider implements AgentProvider {
     hooksAvailable,
     installHooks: () => installHooks(),
     uninstallHooks: () => uninstallHooks(),
+    refreshHookScript: () => refreshHookScript(),
     hooksInstallState: () => hooksInstallState(),
   };
 

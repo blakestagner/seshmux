@@ -120,6 +120,11 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     })
     .catch((e) => console.error('[seshmux] restore reconcile failed:', e));
 
+  // Status hooks the user installed with an older seshmux still run that version's script.
+  void getProviders()
+    .then((all) => Promise.all(all.map((p) => p.statusHooks?.refreshHookScript())))
+    .catch((e) => console.error('[seshmux] status hook script not updated:', e));
+
   // Events WS — one connection per browser, multiplexes status/ctx/session/*.
   // Guarded by the auth hook (it's under /ws/). Replay-on-connect handled in hub.
   f.get('/ws/events', { websocket: true }, (socket) => {
