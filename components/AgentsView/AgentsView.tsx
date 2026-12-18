@@ -38,10 +38,10 @@ import {
   type WorkspaceFinishMode,
 } from '../../lib/client/api';
 import { useFlip } from '../../lib/client/use-flip';
-import type { ProviderId, SessionMeta } from '../../lib/client/types';
+import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
 import { currentRuns, isManaged, type Run } from '../../lib/client/runs';
-import { modelLabel, useModels } from '../../lib/client/models';
+import { modelLabel, useCanLead, useModels } from '../../lib/client/models';
 import { rolesInUse } from '../../lib/client/run-plan';
 import { unmetTasks } from '../../lib/client/task-form';
 import ModelSelect from '../ModelSelect/ModelSelect';
@@ -82,8 +82,6 @@ const DOT: Record<BoardColumn, 'live' | 'waiting' | 'unviewed' | 'neutral'> = {
 
 // The lead has no column to say how it is doing.
 const LEAD_STATUS = { working: 'working', waiting: 'waiting for you', done: 'finished', idle: 'idle' };
-
-const LEAD_PROVIDER: ProviderId = 'claude'; // only Claude can lead
 
 const QUIET_MS = 3 * 60_000;
 
@@ -224,6 +222,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const [leadPick, setLeadPick] = useState('');
   const [leadModel, setLeadModel] = useState('');
   const models = useModels();
+  const canLead = useCanLead();
   const [showDone, setShowDone] = useState<Set<string>>(new Set()); // project ids
   const [busy, setBusy] = useState<Set<string>>(new Set()); // task and project ids
   // Success needs no handling here: the server's 'tasks' event refreshes every open board.
@@ -306,19 +305,23 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
 
   const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id));
   const leadProject = leadless.find((p) => p.id === leadPick) ?? leadless[0];
-  const leadPicker = leadProject ? (
+  const leadProvider = canLead?.[0]; // the one the server starts
+  // Hidden once it is known that no agent here can lead; off while that is not known yet.
+  const leadPicker = leadProject && (leadProvider || !canLead) ? (
     <span className={styles.leadPicker}>
       <Select
         options={leadless.map((p) => ({ value: p.id, label: p.name }))}
         value={leadProject.id}
         onChange={setLeadPick}
       />
-      <label className={styles.pick}>
-        <span>Model</span>
-        <ModelSelect provider={LEAD_PROVIDER} value={leadModel} onChange={setLeadModel} />
-      </label>
+      {leadProvider ? (
+        <label className={styles.pick}>
+          <span>Model</span>
+          <ModelSelect provider={leadProvider} value={leadModel} onChange={setLeadModel} />
+        </label>
+      ) : null}
       <Button
-        disabled={busy.has(leadProject.id)}
+        disabled={!leadProvider || busy.has(leadProject.id)}
         title="An agent that splits up the work, suggests other agents and keeps track of them"
         onClick={() => void act(leadProject, () => lead(leadProject))}
       >
@@ -635,7 +638,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             {task?.role ? <span>{task.role}</span> : null}
             {task?.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
             {column === 'lead' && leadOf?.model ? (
-              <span>{modelLabel(models[leadOf.provider ?? LEAD_PROVIDER], leadOf.model)}</span>
+              <span>{modelLabel(leadOf.provider && models[leadOf.provider], leadOf.model)}</span>
             ) : null}
             {column === 'lead' ? <span>{LEAD_STATUS[card.bucket]}</span> : null}
             {ago(card.lastActivityTs, now) ? <span>{ago(card.lastActivityTs, now)}</span> : null}

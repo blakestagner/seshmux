@@ -522,8 +522,10 @@ type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' |
 export type ModelOption = { id: string; label: string };
 export type Models = Partial<Record<ProviderId, ModelOption[]>>;
 
-export function getModels(): Promise<Models> {
-  return req('/api/models');
+/** `canLead` = the agents that can be a project's lead. */
+export async function getModels(): Promise<{ models: Models; canLead: ProviderId[] }> {
+  const r = await req<{ models?: Models; canLead?: ProviderId[] }>('/api/models');
+  return { models: r.models ?? {}, canLead: r.canLead ?? [] }; // an older server sends another shape
 }
 
 /** A project's running lead agent. */

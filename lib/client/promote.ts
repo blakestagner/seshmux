@@ -19,14 +19,14 @@ export interface Board {
   runs: { projectId: string; status: string }[];
 }
 
-/** `board` null = not loaded yet. `blocked` = shown, but off, and why. */
-export function promoteState(chat: Chat, board: Board | null): { show: boolean; blocked?: string } {
-  if (chat.provider !== 'claude') return { show: false }; // only Claude can lead
+/** `board` and `canLead` null = not loaded yet. `blocked` = shown, but off, and why. */
+export function promoteState(chat: Chat, board: Board | null, canLead: ProviderId[] | null): { show: boolean; blocked?: string } {
+  if (!chat.provider || (canLead && !canLead.includes(chat.provider))) return { show: false };
   if (board?.leads.some((l) => l.ptyId === chat.ptyId) || board?.tasks.some((t) => t.ptyId === chat.ptyId)) {
     return { show: false };
   }
   const here = (x: { projectId: string }) => x.projectId === chat.projectId;
-  if (!board) return { show: true, blocked: 'Checking this project' };
+  if (!board || !canLead) return { show: true, blocked: 'Checking this project' };
   if (board.runs.some((r) => here(r) && r.status !== 'stopped' && r.status !== 'ready')) {
     return { show: true, blocked: 'This project already has an active run' };
   }

@@ -1,7 +1,8 @@
 'use client';
-// The models each agent can be started on.
+// The models each agent can be started on, and which agents can lead.
 
 import { useEffect, useState } from 'react';
+import type { ProviderId } from './types';
 import { getModels, type ModelOption, type Models } from './api';
 
 /** Shares one request between all callers. A failed one is not kept, so the next caller retries. */
@@ -18,19 +19,30 @@ export function loadOnce<T>(load: () => Promise<T>): () => Promise<T> {
 
 const loadModels = loadOnce(getModels);
 
-/** Empty until loaded, and when loading failed. */
-export function useModels(): Models {
-  const [models, setModels] = useState<Models>({});
+/** null until loaded, and when loading failed. */
+function useLoaded() {
+  const [loaded, setLoaded] = useState<Awaited<ReturnType<typeof getModels>> | null>(null);
   useEffect(() => {
     let cancelled = false;
     loadModels()
-      .then((m) => !cancelled && setModels(m))
+      .then((m) => !cancelled && setLoaded(m))
       .catch(() => {}); // the CLI default still works
     return () => {
       cancelled = true;
     };
   }, []);
-  return models;
+  return loaded;
+}
+
+const NONE: Models = {};
+
+export function useModels(): Models {
+  return useLoaded()?.models ?? NONE;
+}
+
+/** The agents that can be a lead. null = not known yet. */
+export function useCanLead(): ProviderId[] | null {
+  return useLoaded()?.canLead ?? null;
 }
 
 export function modelLabel(list: ModelOption[] | undefined, id: string): string {
