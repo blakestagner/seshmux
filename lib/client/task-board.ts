@@ -56,6 +56,19 @@ export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[]
   return items;
 }
 
+/** The project to preselect out of `choices`: the one the board is filtered to, else the one whose
+ *  agent or task was active last. '' = none, so the user has to choose: never just the first. */
+export function suggestProject(filter: string, items: BoardItem[], choices: { id: string }[]): string {
+  const can = (id: string | undefined) => choices.some((c) => c.id === id);
+  if (filter) return can(filter) ? filter : '';
+  let best = { id: '', at: 0 };
+  for (const { projectId, agent, task } of items) {
+    const at = Math.max(agent?.lastActivityTs ?? 0, agent?.startedAt ?? 0, task?.createdAt ?? 0, task?.review?.at ?? 0);
+    if (projectId && can(projectId) && at > best.at) best = { id: projectId, at };
+  }
+  return best.id;
+}
+
 /** A colour slot per card. It comes from the id, so an agent keeps its colour across reloads,
  *  and moves to the next free slot when an earlier card has it. */
 export function botColors(ids: string[], count: number): Map<string, number> {

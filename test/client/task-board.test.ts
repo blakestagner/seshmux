@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { boardItems, botColors } from '../../lib/client/task-board';
+import { boardItems, botColors, suggestProject } from '../../lib/client/task-board';
 import type { Task } from '../../lib/client/api';
 import { mergeLive, rollup, type AgentCardData } from '../../lib/client/status-rollup';
 
@@ -58,5 +58,24 @@ describe('botColors', () => {
     expect(new Set(all.values()).size).toBe(8);
     expect([...botColors(ids.slice(0, 3), 8)]).toEqual([...all].slice(0, 3));
     expect(botColors([...ids, 'f'], 8).get('f')).toBeLessThan(8);
+  });
+});
+
+describe('suggestProject', () => {
+  const choices = [{ id: 'first' }, { id: 'p' }, { id: 'q' }];
+  const items = boardItems(
+    [{ ...agent('a', 'idle'), projectId: 'p', lastActivityTs: 50 }],
+    [task('t', { projectId: 'q', createdAt: 40 }), task('u', { projectId: 'hidden', createdAt: 99 })],
+  );
+  it('takes the project the board is filtered to', () => {
+    expect(suggestProject('q', items, choices)).toBe('q');
+  });
+  it('without a filter, takes the one active last that can be chosen', () => {
+    expect(suggestProject('', items, choices)).toBe('p');
+    expect(suggestProject('', items, [{ id: 'first' }, { id: 'q' }])).toBe('q');
+  });
+  it('never falls back to another project', () => {
+    expect(suggestProject('', [], choices)).toBe('');
+    expect(suggestProject('q', items, [{ id: 'first' }, { id: 'p' }])).toBe('');
   });
 });

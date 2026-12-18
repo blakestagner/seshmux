@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { loadOnce, modelLabel, modelOptions } from '../../lib/client/models';
-import { unmetTasks, usesMoreOptions } from '../../lib/client/task-form';
+import { projectOptions, unmetTasks, usesMoreOptions } from '../../lib/client/task-form';
 import type { Task } from '../../lib/client/api';
 
 const list = [{ id: 'haiku', label: 'Haiku' }];
@@ -43,5 +43,10 @@ describe('task form', () => {
     expect(usesMoreOptions(task('t', { checks: [{ text: 'x', done: false }] }))).toBe(true);
     expect(usesMoreOptions(task('t', { owns: ['a'] }))).toBe(true);
     expect(usesMoreOptions(task('t', { after: ['a'] }))).toBe(true);
+  });
+  it('asks for a project until one is chosen', () => {
+    const projects = [{ id: 'p', name: 'P' }];
+    expect(projectOptions(projects, false).map((o) => o.label)).toEqual(['Choose a project', 'P']);
+    expect(projectOptions(projects, true)).toEqual([{ value: 'p', label: 'P' }]);
   });
 });

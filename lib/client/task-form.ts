@@ -11,3 +11,9 @@ export function unmetTasks(after: string[] | undefined, tasks: Task[]): (Task | 
 export function usesMoreOptions(task: Task | undefined): boolean {
   return !!(task?.checks.length || task?.owns?.length || task?.after?.length);
 }
+
+/** For a project select. Until one is chosen it says so, instead of showing the first as if it were. */
+export function projectOptions(projects: { id: string; name: string }[], chosen: boolean): { value: string; label: string }[] {
+  const all = projects.map((p) => ({ value: p.id, label: p.name }));
+  return chosen ? all : [{ value: '', label: 'Choose a project' }, ...all];
+}

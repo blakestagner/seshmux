@@ -13,7 +13,7 @@ import { boardsByProject, mergeLive, rollup, type AgentCardData } from '../../li
 import { openLive } from '../../lib/client/dismissed';
 import { needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
 import type { NIStatus } from '../../lib/client/ws';
-import { boardItems, botColors, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
+import { boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
   deleteTask,
   finishWorkspace,
@@ -43,7 +43,7 @@ import { customNameFor, useSessionNames } from '../../lib/client/session-names';
 import { currentRuns, heldByRun, inRun, isManaged, type Run } from '../../lib/client/runs';
 import { modelLabel, useCanLead, useModels } from '../../lib/client/models';
 import { rolesInUse } from '../../lib/client/run-plan';
-import { unmetTasks } from '../../lib/client/task-form';
+import { projectOptions, unmetTasks } from '../../lib/client/task-form';
 import ModelSelect from '../ModelSelect/ModelSelect';
 import NeedsYou from '../NeedsYou/NeedsYou';
 import ReviewResult from '../ReviewResult/ReviewResult';
@@ -219,7 +219,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   }
 
   const [modal, setModal] = useState<{ projectId?: string; task?: Task } | null>(null);
-  const [leadPick, setLeadPick] = useState('');
+  const [leadPick, setLeadPick] = useState<{ filter: string; id: string } | null>(null);
+  const [leadHeld, setLeadHeld] = useState<string | null>(null);
   const [leadModel, setLeadModel] = useState('');
   const models = useModels();
   const canLead = useCanLead();
@@ -303,34 +304,6 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     </Notice>
   ) : null;
 
-  const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id));
-  const leadProject = leadless.find((p) => p.id === leadPick) ?? leadless[0];
-  const leadProvider = canLead?.[0]; // the one the server starts
-  // Hidden once it is known that no agent here can lead; off while that is not known yet.
-  const leadPicker = leadProject && (leadProvider || !canLead) ? (
-    <span className={styles.leadPicker}>
-      <Select
-        aria-label="Project for the lead agent"
-        options={leadless.map((p) => ({ value: p.id, label: p.name }))}
-        value={leadProject.id}
-        onChange={setLeadPick}
-      />
-      {leadProvider ? (
-        <label className={styles.pick}>
-          <span>Model</span>
-          <ModelSelect provider={leadProvider} value={leadModel} onChange={setLeadModel} />
-        </label>
-      ) : null}
-      <Button
-        disabled={!leadProvider || busy.has(leadProject.id)}
-        title="An agent that splits up the work, suggests other agents and keeps track of them"
-        onClick={() => void act(leadProject, () => lead(leadProject))}
-      >
-        Start lead agent
-      </Button>
-    </span>
-  ) : null;
-
   const items = boardItems(cards, tasks ?? [], leads);
   const colors = botColors(items.map((i) => i.id), BOT_COLORS);
   const needs = needsYou(items, plans, runs, leads);
@@ -341,6 +314,46 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   // '' = all. Not cleared from storage when missing: the project list may still be loading.
   const only = filterOptions.find((p) => p.id === savedProject);
   const filter = only?.id ?? '';
+  const leadless = projects.filter((p) => !leads.some((l) => l.projectId === p.id));
+  // The user's pick counts only under the filter it was made with. The suggestion follows the
+  // board, but is held while the pointer or the focus is here, so it can't change under a click.
+  const leadPicked =
+    leadPick?.filter === filter ? leadPick.id : (leadHeld ?? suggestProject(filter, items, leadless));
+  const holdLead = () => setLeadHeld((cur) => cur ?? leadPicked);
+  const leadProject = leadless.find((p) => p.id === leadPicked);
+  const leadProvider = canLead?.[0]; // the one the server starts
+  // Hidden once it is known that no agent here can lead; off while that is not known yet.
+  const leadPicker = leadless.length && (leadProvider || !canLead) ? (
+    <span
+      className={styles.leadPicker}
+      onPointerEnter={holdLead}
+      onFocus={holdLead}
+      onPointerLeave={(e) => !e.currentTarget.contains(document.activeElement) && setLeadHeld(null)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setLeadHeld(null)}
+    >
+      <Select
+        aria-label="Project for the lead agent"
+        options={projectOptions(leadless, !!leadProject)}
+        value={leadProject?.id ?? ''}
+        onChange={(id) => setLeadPick({ filter, id })}
+      />
+      {leadProvider ? (
+        <label className={styles.pick}>
+          <span>Model</span>
+          <ModelSelect provider={leadProvider} value={leadModel} onChange={setLeadModel} />
+        </label>
+      ) : null}
+      <Button
+        disabled={!leadProvider || !leadProject || busy.has(leadProject.id)}
+        title="An agent that splits up the work, suggests other agents and keeps track of them"
+        onClick={() => leadProject && void act(leadProject, () => lead(leadProject))}
+      >
+        Start lead agent
+      </Button>
+    </span>
+  ) : null;
+  const newTask = () => setModal({ projectId: suggestProject(filter, items, projects) });
+
   const pickProject = (id: string) => {
     setSavedProject(id);
     localStorage.setItem(PROJECT_KEY, id);
@@ -376,7 +389,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         {tasks ? <div>No agents or tasks yet.</div> : null}
         {notice}
         {projects.length ? (
-          <Button variant="primary" onClick={() => setModal({})}>
+          <Button variant="primary" onClick={newTask}>
             New task
           </Button>
         ) : null}
@@ -730,7 +743,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       ) : null}
       {notice}
       <div className={styles.toolbar}>
-        <Button variant="primary" disabled={!projects.length} onClick={() => setModal({})}>
+        <Button variant="primary" disabled={!projects.length} onClick={newTask}>
           New task
         </Button>
         {leadPicker}

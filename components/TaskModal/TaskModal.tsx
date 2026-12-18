@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { createTask, updateTask, type Task } from '../../lib/client/api';
 import type { ProviderId } from '../../lib/client/types';
 import { useDetectedProviders } from '../../lib/client/providers';
-import { unmetTasks, usesMoreOptions } from '../../lib/client/task-form';
+import { projectOptions, unmetTasks, usesMoreOptions } from '../../lib/client/task-form';
 import ModelSelect from '../ModelSelect/ModelSelect';
 import Checkbox from '../ui/Checkbox/Checkbox';
 import Button from '../ui/Button/Button';
@@ -18,7 +18,7 @@ import styles from './TaskModal.module.scss';
 
 export type TaskModalProps = {
   projects: { id: string; name: string }[];
-  projectId?: string; // preselected
+  projectId?: string; // preselected when it opens; without one the user has to choose
   task?: Task; // set = edit
   tasks: Task[]; // every saved task, to choose what this one waits for
   onStart: (task: Task) => void; // the form is closed by then, so failures are the caller's to show
@@ -27,7 +27,9 @@ export type TaskModalProps = {
 
 export default function TaskModal({ projects, projectId, task, tasks, onStart, onClose }: TaskModalProps) {
   const providers = useDetectedProviders();
-  const [project, setProject] = useState(projectId ?? projects[0]?.id ?? '');
+  const [project, setProject] = useState(projectId ?? '');
+  // Also false when the chosen project left the list: a select would then show another one.
+  const hasProject = projects.some((p) => p.id === project);
   const [goal, setGoal] = useState(task?.goal ?? '');
   const [checks, setChecks] = useState(task?.checks.map((c) => c.text).join('\n') ?? '');
   const [owns, setOwns] = useState(task?.owns?.join('\n') ?? '');
@@ -42,6 +44,8 @@ export default function TaskModal({ projects, projectId, task, tasks, onStart, o
   const chosen = others.map((t) => t.id).filter((id) => after.includes(id));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const off = busy || !goal.trim() || (!task && !hasProject);
 
   async function save(startNow = false) {
     setBusy(true);
@@ -68,8 +72,8 @@ export default function TaskModal({ projects, projectId, task, tasks, onStart, o
           <label className={styles.field}>
             <span className={styles.label}>Project</span>
             <Select
-              options={projects.map((p) => ({ value: p.id, label: p.name }))}
-              value={project}
+              options={projectOptions(projects, hasProject)}
+              value={hasProject ? project : ''}
               onChange={setProject}
             />
           </label>
@@ -136,11 +140,11 @@ export default function TaskModal({ projects, projectId, task, tasks, onStart, o
         ) : null}
         <div className={styles.actions}>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant={task ? 'primary' : 'default'} disabled={busy || !goal.trim()} onClick={() => void save()}>
+          <Button variant={task ? 'primary' : 'default'} disabled={off} onClick={() => void save()}>
             {task ? 'Save' : 'Add task'}
           </Button>
           {task ? null : (
-            <Button variant="primary" disabled={busy || !goal.trim()} onClick={() => void save(true)}>
+            <Button variant="primary" disabled={off} onClick={() => void save(true)}>
               {unmetTasks(chosen, tasks).length ? 'Start when ready' : 'Start now'}
             </Button>
           )}
