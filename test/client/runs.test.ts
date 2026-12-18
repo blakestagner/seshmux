@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answerText, checkRows, currentRuns, isManaged, notTested, runAgents, stagesOf, type Run } from '../../lib/client/runs';
+import { answerText, checkRows, currentRuns, isManaged, notTested, openFailures, runAgents, stagesOf, type Run } from '../../lib/client/runs';
 import type { PlanAgent } from '../../lib/client/run-plan';
 import type { Plan, Task } from '../../lib/client/api';
 
@@ -50,6 +50,26 @@ describe('checkRows', () => {
   });
   it('does not show the trial on the starting code as a result', () => {
     expect(checkRows(run({ commands: [check('a')], results: [result('a', false, 1)] }))[0].state).toBe('not run');
+  });
+});
+
+describe('openFailures', () => {
+  const defect = (id: string, over: object = {}) => ({ id, check: 'security', location: '', expected: '', actual: '', owner: 'a', kind: 'other' as const, ...over });
+  const commands = [{ id: 'a', name: 'a', proves: 'p' }];
+  const results = [{ checkId: 'a', ok: false, at: 1, commit: 'c', output: '', by: 'command' as const }];
+  const targets = (over: Partial<Run>) => openFailures(run({ commands, results, ...over })).map((f) => f.target);
+
+  it('lists each failed check, with its defects, and each finding nobody accepted', () => {
+    const defects = [
+      defect('d1', { check: 'a', failedCheck: true }), defect('d2'), defect('d3', { accepted: { by: 'user', reason: 'ok' } }),
+    ];
+    expect(targets({ stage: 'review', defects })).toEqual([{ checkId: 'a' }, { defectId: 'd2' }]);
+    expect(openFailures(run({ stage: 'review', commands, results, defects }))[0].defects.map((d) => d.id)).toEqual(['d1']);
+    expect(targets({ stage: 'review', defects, accepted: [{ checkId: 'a', commit: 'c', reason: 'known' }] })).toEqual([{ defectId: 'd2' }]);
+  });
+
+  it('in the harness stage, lists the commands that do not do what they should', () => {
+    expect(targets({ stage: 'harness', defects: [defect('d1', { check: 'a', failedCheck: true })] })).toEqual([{ defectId: 'd1' }]);
   });
 });
 

@@ -85,7 +85,7 @@ export default function RunStrip({ run, tasks, models, working, busy, onPause, o
       </div>
       <div className={styles.dim}>
         {[models, `${working} working`, STATUS[run.status]].filter(Boolean).join(' · ')}
-        {run.note && run.status !== 'ready' ? `: ${run.note}` : ''}
+        {run.note && run.status !== 'ready' ? ` · ${run.note}` : ''}
       </div>
       {open ? (
         <div id={panelId} className={styles.panel}>

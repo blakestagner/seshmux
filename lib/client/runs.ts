@@ -12,6 +12,7 @@ export interface CheckResult {
   checkId: string;
   commit: string;
   ok: boolean;
+  broken?: boolean; // its command could not start, or ran too long
   output: string;
   at: number;
   by: 'command' | 'reviewer' | 'user';
@@ -157,6 +158,29 @@ export function checkRows(run: Run): CheckRow[] {
     const accepted = run.accepted.find((a) => a.checkId === check.id && a.commit === result.commit);
     return accepted ? { check, state: 'accepted', result, reason: accepted.reason } : { check, state: 'failed', result };
   });
+}
+
+export interface OpenFailure {
+  target: { checkId: string } | { defectId: string };
+  row?: CheckRow; // set for a failed check
+  defects: Defect[];
+}
+
+/** What the user can accept once the repair rounds are used up. The engine counts the same way. */
+export function openFailures(run: Run): OpenFailure[] {
+  const open = run.defects.filter((d) => !d.accepted);
+  // There a "failure" is a command that did not do what it should on the starting code.
+  const harness = run.stage === 'harness';
+  return [
+    ...checkRows(run)
+      .filter((row) => row.state === 'failed')
+      .map((row) => ({
+        target: { checkId: row.check.id },
+        row,
+        defects: open.filter((d) => d.failedCheck && d.check === row.check.id),
+      })),
+    ...open.filter((d) => harness || !d.failedCheck).map((d) => ({ target: { defectId: d.id }, defects: [d] })),
+  ];
 }
 
 export function checkName(run: Run, id: string): string {

@@ -4,7 +4,7 @@
 
 import { useId, useState } from 'react';
 import { runAction, type Task } from '../../lib/client/api';
-import { answerText, checkName, checkRows, notTested, runAgents, type Run } from '../../lib/client/runs';
+import { answerText, checkName, checkRows, notTested, openFailures, runAgents, type Run } from '../../lib/client/runs';
 import CheckCommand, { Command, RUNS_AGENT_CODE } from '../PlanModal/CheckCommand';
 import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
@@ -29,7 +29,7 @@ const TITLE = {
   commands: 'Approve the check commands',
   question: 'The run has a question',
   blocked: 'The run is blocked',
-  exhausted: 'Checks still fail',
+  exhausted: 'Out of repair rounds',
   ready: 'The run is finished',
   stop: 'Stop this run?',
 };
@@ -41,19 +41,21 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
   const [read, setRead] = useState(run);
   const [option, setOption] = useState('');
   const [note, setNote] = useState('');
+  const [accepting, setAccepting] = useState<string | null>(null); // the failure whose reason is being written
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function send(action: Parameters<typeof runAction>[1], body?: object) {
+  async function send(action: Parameters<typeof runAction>[1], body?: object, stay = false) {
     setBusy(true);
     setError(null);
     try {
       await runAction(run.id, action, body);
-      onClose();
+      if (!stay) onClose();
+      setAccepting(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'something went wrong');
-      setBusy(false);
     }
+    setBusy(false);
     onRefresh();
   }
 
@@ -61,6 +63,7 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
   const changed = ask.kind === 'commands' && run.commandsOffered !== read.commandsOffered;
   const commands = read.commands.filter((c) => c.command);
   const judged = read.commands.length - commands.length;
+  const failures = openFailures(run);
   const untested = notTested(run, tasks);
   const agentName = question?.agent ? runAgents(run, tasks).find((a) => a.key === question.agent)?.name : undefined;
   const stop = (
@@ -147,12 +150,53 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
         {ask.kind === 'exhausted' ? (
           <>
             {run.note ? <div className={styles.prose}>{run.note}</div> : null}
-            <CheckResults rows={checkRows(run).filter((r) => r.state === 'failed')} />
-            <Defects run={run} tasks={tasks} defects={run.defects.filter((d) => !d.accepted)} />
-            <label className={styles.field}>
-              <span className={styles.dim}>To accept this as it is, say why. The reason is kept with the results.</span>
-              <TextInput value={note} onChange={setNote} multiline={2} />
-            </label>
+            <ul className={styles.list}>
+              {failures.map(({ target, row, defects }) => {
+                const key = 'checkId' in target ? target.checkId : target.defectId;
+                const name = row?.check.name ?? `${checkName(run, defects[0].check)}, ${defects[0].location}`;
+                return (
+                  <li key={key} className={styles.failure}>
+                    {row ? <CheckResults rows={[row]} /> : null}
+                    <Defects run={run} tasks={tasks} defects={defects} />
+                    {accepting === key ? (
+                      <>
+                        <label className={styles.field}>
+                          <span className={styles.dim}>Why is this acceptable? The reason is kept with the results.</span>
+                          <TextInput value={note} onChange={setNote} multiline={2} autoFocus />
+                        </label>
+                        <div className={styles.actions}>
+                          <Button disabled={busy} onClick={() => setAccepting(null)}>
+                            Don&apos;t accept
+                          </Button>
+                          <Button
+                            disabled={busy || !note.trim()}
+                            title={`Accept ${name}`}
+                            onClick={() => void send('accept', { reason: note.trim(), ...target }, failures.length > 1)}
+                          >
+                            Accept as it is
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <div>
+                        <Button
+                          variant="chip"
+                          disabled={busy}
+                          title={`Accept ${name}`}
+                          onClick={() => {
+                            setAccepting(key);
+                            setNote('');
+                          }}
+                        >
+                          Accept…
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <div className={styles.dim}>The run goes on by itself once everything here is accepted.</div>
           </>
         ) : null}
 
@@ -219,9 +263,6 @@ export default function RunDialog({ ask, run, tasks, onAsk, onFinishBranch, onRe
           ) : null}
           {ask.kind === 'exhausted' ? (
             <>
-              <Button disabled={busy || !note.trim()} onClick={() => void send('accept', { reason: note.trim() })}>
-                Accept the failure
-              </Button>
               <Button variant="primary" disabled={busy} onClick={() => void send('retry')}>
                 One more round
               </Button>

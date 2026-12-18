@@ -23,15 +23,17 @@ describe('/api/runs/:id', () => {
     const { engine, onChanged, post } = app();
     expect(await post('approve-commands', { hash: 'abc' })).toEqual({ code: 200, body: { ok: true } });
     await post('answer', { questionId: 'q1', text: ' keep them ' });
-    await post('accept', { reason: ' known issue ' });
+    await post('accept', { reason: ' known issue ', checkId: 'c1' });
+    await post('accept', { reason: 'fine', defectId: 'd1' });
     for (const action of ['retry', 'pause', 'resume', 'stop']) expect((await post(action)).code).toBe(200);
     expect(engine.approveCommands).toHaveBeenCalledWith('r1', 'abc');
     expect(engine.answer).toHaveBeenCalledWith('r1', 'q1', 'keep them');
-    expect(engine.acceptFailure).toHaveBeenCalledWith('r1', 'known issue');
+    expect(engine.acceptFailure).toHaveBeenNthCalledWith(1, 'r1', 'known issue', { checkId: 'c1' });
+    expect(engine.acceptFailure).toHaveBeenNthCalledWith(2, 'r1', 'fine', { defectId: 'd1' });
     for (const fn of [engine.oneMoreRound, engine.pause, engine.resume, engine.stop]) {
       expect(fn).toHaveBeenCalledExactlyOnceWith('r1');
     }
-    expect(onChanged).toHaveBeenCalledTimes(7);
+    expect(onChanged).toHaveBeenCalledTimes(8);
   });
 
   it("answers a wrong state with 409 and the engine's words", async () => {
@@ -47,8 +49,9 @@ describe('/api/runs/:id', () => {
   it('never approves commands, accepts a failure or answers without saying what', async () => {
     const { engine, post } = app();
     const bad: [string, object?][] = [
-      ['approve-commands'], ['approve-commands', { hash: '' }], ['accept'], ['accept', { reason: '  ' }],
-      ['accept', { reason: 'x'.repeat(4001) }], ['answer', { questionId: 'q1' }], ['answer', { text: 'yes' }],
+      ['approve-commands'], ['approve-commands', { hash: '' }], ['accept'], ['accept', { reason: '  ', checkId: 'c1' }],
+      ['accept', { reason: 'fine' }], ['accept', { reason: 'fine', checkId: '' }], ['accept', { reason: 'fine', checkId: 'c', defectId: 'd' }],
+      ['accept', { reason: 'x'.repeat(4001), checkId: 'c1' }], ['answer', { questionId: 'q1' }], ['answer', { text: 'yes' }],
     ];
     for (const [action, body] of bad) {
       const r = await post(action, body);

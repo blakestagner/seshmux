@@ -2,7 +2,8 @@
 //
 // POST /api/runs/:id/approve-commands { hash }     the run's commandsOffered, as the user read it
 // POST /api/runs/:id/answer { questionId, text }  the user's answer to a question
-// POST /api/runs/:id/accept { reason }            accept what still fails
+// POST /api/runs/:id/accept { reason, checkId }   accept one failed check as it is,
+//                            { reason, defectId }  or one finding
 // POST /api/runs/:id/retry                        one more repair round
 // POST /api/runs/:id/{pause,resume,stop}
 //
@@ -15,7 +16,7 @@ import { clean } from '../lib/task-agents';
 export interface RunActions {
   approveCommands(id: string, hash: string): Promise<unknown>;
   answer(id: string, questionId: string, text: string): Promise<unknown>;
-  acceptFailure(id: string, reason: string): Promise<unknown>;
+  acceptFailure(id: string, reason: string, target: { checkId: string } | { defectId: string }): Promise<unknown>;
   oneMoreRound(id: string): Promise<unknown>;
   pause(id: string): Promise<unknown>;
   resume(id: string): Promise<unknown>;
@@ -46,7 +47,13 @@ export default async function runRoutes(f: FastifyInstance, { engine, onChanged 
       engine.approveCommands(id, text(hash, 'Open the commands and read them before approving')),
     answer: async (id, body) =>
       engine.answer(id, text(body.questionId, 'Which question is this for?'), text(body.text, 'Write an answer')),
-    accept: async (id, { reason }) => engine.acceptFailure(id, text(reason, 'Say why this failure is acceptable')),
+    accept: async (id, { reason, checkId, defectId }) => {
+      // Without one, the engine would accept everything that is open.
+      const which = 'Say which failed check or finding to accept, one at a time';
+      if (checkId !== undefined && defectId !== undefined) throw new BadRequest(which);
+      const target = checkId !== undefined ? { checkId: text(checkId, which) } : { defectId: text(defectId, which) };
+      return engine.acceptFailure(id, text(reason, 'Say why this failure is acceptable'), target);
+    },
     retry: (id) => engine.oneMoreRound(id),
     pause: (id) => engine.pause(id),
     resume: (id) => engine.resume(id),

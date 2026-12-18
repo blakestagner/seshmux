@@ -13,7 +13,10 @@ export function CheckResults({ rows }: { rows: CheckRow[] }) {
       {rows.map(({ check, state, result, reason }) => (
         <li key={check.id} className={styles.row}>
           <div>
-            <span className={TONE[state]}>{state === 'accepted' ? 'failed, accepted by you' : state}</span> {check.name}
+            <span className={TONE[state]}>
+              {result?.broken ? 'could not run' : state === 'accepted' ? 'failed' : state}
+              {state === 'accepted' ? ', accepted by you' : ''}
+            </span> {check.name}
             {result ? (
               <span className={styles.dim}>
                 {' '}
