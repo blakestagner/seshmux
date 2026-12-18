@@ -32,6 +32,13 @@ describe('notChecked', () => {
     expect(await left('make')).toEqual([]);
   });
 
+  it('gets through scripts that call themselves with ever more arguments, and odd values', async () => {
+    const twice = (name: string) => `npm run ${name} -- x && npm run ${name} -- y`;
+    pkg({ lint: 'eslint', test: 'npm run test -- x', build: twice('a'), a: twice('b'), b: twice('a') }, { name: { toString: 1 } });
+    expect(await left('npm run lint', 'npm run test', 'npm run a')).toEqual([BUILD]);
+    expect(await left('npm run a', 'npm run lint')).toContain(BUILD);
+  });
+
   it.each([
     'npm run lint', 'npm run-script lint', 'npm run lint --silent', 'npm --prefix . run lint', 'CI=1 npm run lint 2>&1',
     'pnpm lint', 'pnpm run lint', 'yarn lint', 'yarn run lint', 'bun run lint', 'cd src && cd .. && npm run lint',

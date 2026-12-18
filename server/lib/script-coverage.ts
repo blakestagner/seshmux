@@ -15,6 +15,7 @@ interface Package {
 const KINDS = ['build', 'lint', 'type-?check|check-?types|types|tsc', 'check', 'test'];
 const NOT_A_CHECK = /[:-](watch|dev|debug|ui|fix|update|write|serve|open|headed|report)\b/;
 const TO_PACKAGES = /\b(turbo|nx|lerna|wsrun)\b|\s-(ws|r)\b|--workspaces\b|--recursive\b|\bworkspaces (foreach|run)\b/;
+const STEPS_MAX = 1000; // scripts can call each other without end, with other arguments each time
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 
 /** The scripts of one kind: `lint`, or without it `lint:js` and `lint:css`. */
@@ -93,6 +94,10 @@ class Trace {
   script(pkg: Package, name: string, args: string[] = []): void {
     const key = JSON.stringify([pkg.dir, name, args]);
     if (this.seen.has(key)) return;
+    if (this.seen.size >= STEPS_MAX) {
+      this.followed = false;
+      return;
+    }
     this.seen.add(key);
     if (!args.length) this.scripts.add(idOf(pkg, name));
     const own = (n: string) => (Object.hasOwn(pkg.scripts, n) ? pkg.scripts[n] : '');
@@ -163,9 +168,19 @@ function program(words: string[]): string[] {
 
 /**
  * Those scripts as the user would run them, such as `npm run build`. Undefined when there is no
- * package.json to read, because then nothing is known.
+ * package.json to read, because then nothing is known. Never throws: the board shows every project
+ * at once, and one odd package.json must not take the others with it.
  */
 export async function notChecked(root: string, checks: { command?: string }[]): Promise<string[] | undefined> {
+  try {
+    return await find(root, checks);
+  } catch (e) {
+    console.error('[seshmux] could not read the scripts of', root, e);
+    return undefined;
+  }
+}
+
+async function find(root: string, checks: { command?: string }[]): Promise<string[] | undefined> {
   const rootPkg = await readPkg(root);
   if (!rootPkg) return undefined;
   const packages: Package[] = [];
@@ -173,7 +188,7 @@ export async function notChecked(root: string, checks: { command?: string }[]): 
   for (const [i, pkg] of (await Promise.all(dirs.map((d) => (d ? readPkg(path.join(root, d)) : rootPkg)))).entries()) {
     if (!pkg) continue;
     const scripts = Object.entries(Object(pkg.scripts)).filter((e): e is [string, string] => typeof e[1] === 'string');
-    packages.push({ dir: dirs[i], name: String(pkg.name ?? ''), scripts: Object.fromEntries(scripts) });
+    packages.push({ dir: dirs[i], name: typeof pkg.name === 'string' ? pkg.name : '', scripts: Object.fromEntries(scripts) });
   }
   const manager = detectManager(await readdir(root).catch(() => []));
 
