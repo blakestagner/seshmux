@@ -1,0 +1,154 @@
+// After a server restart the hub knows nothing about the terminals that kept running. Until it has
+// read a terminal's screen it must not call it idle: whoever types at an idle agent would answer
+// the question that is open there. The screens are captured ones, shown by a real daemon's PTYs.
+
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { createEventsHub, type EventsHub } from '../../server/events-hub';
+import { dial, socketPath, type DaemonConnection } from '../../server/daemon-client';
+import { ipcPath } from '../../server/lib/ipc';
+import { renderScreen } from '../../server/lib/render-screen';
+
+const require = createRequire(import.meta.url);
+const { startDaemon } = require('../../daemon/index.js');
+const { encode, createDecoder } = require('../../daemon/protocol.js');
+
+const fixtures = fileURLToPath(new URL('../fixtures/tui', import.meta.url));
+const fx = (name: string) => readFileSync(path.join(fixtures, name), 'utf8');
+const claudePermission = fx('claude-permission.raw');
+const claudeTrust = (JSON.parse(fx('claude-trust-chunks.json')) as string[]).join('');
+const codex = fx('codex-trust-and-boot.raw');
+const codexTrust = codex.slice(0, codex.lastIndexOf('Press enter to continue') + 40);
+const codexAnswered = codex.slice(0, Math.floor(codex.length * 0.3)); // its trust question was just answered
+
+let dir: string;
+let prev: string | undefined;
+let daemon: { close(): Promise<void> };
+let conn: DaemonConnection;
+const deps = { scratchPtyIds: async () => new Set<string>(), onOwnerExit: async () => {} };
+
+async function until<T>(get: () => T | null | undefined | false | Promise<T | null | undefined | false>, ms = 12_000): Promise<T> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
+    const value = await get();
+    if (value) return value;
+  }
+  throw new Error('timed out');
+}
+
+/** A terminal that shows `raw` and then stays silent, as it is before the server starts. */
+async function silent(raw: string): Promise<string> {
+  const file = path.join(dir, `${Math.random()}.raw`);
+  writeFileSync(file, raw);
+  const script = `process.stdout.write(require('fs').readFileSync(${JSON.stringify(file)}));setInterval(()=>{},1e6)`;
+  const { ptyId } = await conn.spawn({ cwd: dir, args: [process.execPath, '-e', script], cols: 100, rows: 40 });
+  await until(async () => (await conn.history(ptyId)).data.length > raw.length / 2);
+  await new Promise((r) => setTimeout(r, 200));
+  return ptyId;
+}
+
+const firstStatus = async (hub: EventsHub, ptyId: string) => (await until(() => hub.getStatusExplain(ptyId))).status;
+
+beforeAll(async () => {
+  dir = mkdtempSync(path.join(os.tmpdir(), 'smx-re-'));
+  prev = process.env.SESHMUX_CONFIG_DIR;
+  process.env.SESHMUX_CONFIG_DIR = dir;
+  daemon = await startDaemon({ configDir: dir });
+  conn = await dial();
+});
+afterAll(async () => {
+  for (const p of (await conn.list()).ptys) await conn.kill(p.ptyId).catch(() => {});
+  conn.close();
+  await daemon.close();
+  if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
+  else process.env.SESHMUX_CONFIG_DIR = prev;
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+it('sees a question that was open before the server started', async () => {
+  const ids = await Promise.all([claudePermission, claudeTrust, codexTrust].map(silent));
+  const hub = await createEventsHub(deps);
+  try {
+    // The first thing it ever says about them, so there was no moment in which they looked idle.
+    expect(await Promise.all(ids.map((id) => firstStatus(hub, id)))).toEqual(['waiting', 'waiting', 'waiting']);
+  } finally {
+    await hub.close();
+  }
+}, 40_000);
+
+it('does not take an answered question for an open one', async () => {
+  expect(codexAnswered).toContain('continue'); // the raw output still has it
+  const id = await silent(codexAnswered);
+  const hub = await createEventsHub(deps);
+  try {
+    expect(await firstStatus(hub, id)).toBe('working');
+  } finally {
+    await hub.close();
+  }
+}, 30_000);
+
+it('never looks at a scratch shell', async () => {
+  const [shell, agent] = await Promise.all([claudePermission, claudePermission].map(silent));
+  const hub = await createEventsHub({ ...deps, scratchPtyIds: async () => new Set([shell]) });
+  try {
+    expect(await firstStatus(hub, agent)).toBe('waiting');
+    expect(hub.getStatusExplain(shell)).toBeNull();
+  } finally {
+    await hub.close();
+  }
+}, 30_000);
+
+it('says nothing about a terminal it could not read, and tries again', async () => {
+  // A stand-in daemon, because a real one can't be made to fail on request.
+  const own = mkdtempSync(path.join(os.tmpdir(), 'smx-rf-'));
+  const before = process.env.SESHMUX_CONFIG_DIR;
+  process.env.SESHMUX_CONFIG_DIR = own;
+  let tries = 0;
+  const socks = new Set<net.Socket>();
+  const fake = net.createServer((sock) => {
+    socks.add(sock);
+    const decoder = createDecoder();
+    sock.setEncoding('utf8');
+    sock.on('error', () => {});
+    sock.on('data', (chunk: string) => {
+      for (const { id, method } of decoder.push(chunk)) {
+        if (method === 'hello') sock.write(encode({ id, result: { protocol: 1, version: '0', ptyCount: 1 } }));
+        if (method === 'list') sock.write(encode({ id, result: { ptys: [{ ptyId: 'p', cwd: own, args: [], tmuxName: null, alive: true, cols: 100, rows: 40 }] } }));
+        if (method !== 'attach') continue;
+        if (++tries < 2) sock.write(encode({ id, error: { message: 'not now' } }));
+        else sock.write(encode({ event: 'data', ptyId: 'p', data: claudePermission }) + encode({ id, result: { ptyId: 'p' } }));
+      }
+    });
+  });
+  await new Promise<void>((r) => fake.listen(ipcPath(socketPath()), r));
+  const hub = await createEventsHub(deps);
+  try {
+    await until(() => tries === 1);
+    for (const end = Date.now() + 1500; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+      expect(hub.getStatusExplain('p')).toBeNull();
+    }
+    expect(await firstStatus(hub, 'p')).toBe('waiting');
+    expect(tries).toBe(2);
+
+    // The connection drops: what happened meanwhile is unknown, so it is read again.
+    for (const s of socks) s.destroy();
+    await until(() => hub.getStatusExplain('p') === null);
+    expect(await firstStatus(hub, 'p')).toBe('waiting');
+    expect(tries).toBe(3);
+  } finally {
+    await hub.close();
+    for (const s of socks) s.destroy();
+    await new Promise((r) => fake.close(r));
+    process.env.SESHMUX_CONFIG_DIR = before;
+    rmSync(own, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it('draws what is on the screen, not what was', async () => {
+  expect(await renderScreen('old question\x1b[2J\x1b[Hnew \x1b[1mtext', 80, 24)).toBe('new text');
+  expect(await renderScreen('')).toBe('');
+});

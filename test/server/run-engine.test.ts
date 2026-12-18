@@ -531,6 +531,24 @@ describe('integrate', () => {
     await drive(engine, reaches('ready'));
   }, 60_000);
 
+  it('types nothing at an agent whose screen is unknown, and counts it as busy', async () => {
+    await approve({ agents: [agent('a'), agent('b')] });
+    acts.a = () => {}; // goes quiet, so it would be reminded
+    const known = { now: false };
+    limit = 1;
+    const { engine } = build({ statusOf: (id) => (id === 'lead' || known.now ? 'idle' : undefined) });
+    await engine.startRun('p');
+    for (let i = 0; i < 5; i++) {
+      await engine.tick();
+      await engine.settled();
+    }
+    expect(told).toEqual([]);
+    expect(started).toEqual(['a']);
+    known.now = true;
+    await drive(engine, () => told.length > 0);
+    expect(told[0].text).toContain('your report does not count yet');
+  }, 60_000);
+
   it('runs no check while somebody works in the folder of the shared branch', async () => {
     await approve();
     const busy = { now: true };

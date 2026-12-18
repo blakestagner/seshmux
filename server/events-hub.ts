@@ -14,7 +14,7 @@
 // /ws/term sockets (routes/term.ts) — this hub never carries terminal bytes.
 
 import type { WebSocket } from '@fastify/websocket';
-import { DaemonConnection, dial, socketPath } from './daemon-client';
+import { DaemonConnection, dial, socketPath, withTimeout } from './daemon-client';
 import {
   classifyExplain,
   hookFileExists,
@@ -25,6 +25,7 @@ import {
   type NIState,
   type NIStatus,
 } from './lib/needs-input';
+import { renderScreen } from './lib/render-screen';
 import { startWatching, type WatchEvent, type Watcher } from './lib/store/watch';
 import { removeByPtyId } from './lib/live-ledger';
 import { bindSessionFromWatch } from './lib/ledger-binding';
@@ -39,6 +40,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
+const READ_TIMEOUT_MS = 5000; // for the daemon to send a PTY's screen
 const TICK_MS = 4000; // empty-tick cadence for idle/waiting-persist transitions
 
 // Resolve a fresh hook status against the heuristic (R2-4). A fresh hook normally WINS
@@ -190,6 +192,11 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
   // Spec 6: latest classify evidence per PTY (N=1, overwritten every classify —
   // no history kept, see StatusExplain doc comment).
   const explainByPty = new Map<string, ExplainStash>();
+  // PTYs whose screen has not been read since they were attached -> their output so far. Until it
+  // is read they have no explain entry: an open prompt prints nothing, so silence would make it
+  // look idle, and whoever types at an idle agent would answer it.
+  const unread = new Map<string, string>();
+  const reading = new Set<string>();
 
   // needs-input waiting patterns come from provider.needsInputPatterns (Task 15).
   // We don't know a PTY's provider from the daemon (provider-agnostic), so use
@@ -316,6 +323,41 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     );
     return p;
   }
+  /** One chunk of output, or the drawn screen of a PTY that was attached. */
+  function classifyData(ptyId: string, chunk: string) {
+    const st = stateFor(ptyId);
+    // classifyExplain() delegates the actual status decision to classify()
+    // (byte-identical mutation/return), so wrapping it here to capture
+    // evidence for Spec 6 cannot change Spec 2/hot-path behavior.
+    const result = classifyExplain(chunk, st, waitingPatterns);
+    const heuristic = result.status;
+    recordExplain(ptyId, heuristic, result, chunk, null);
+    if (!hooksActive.has(ptyId)) {
+      setStatus(ptyId, heuristic);
+      return;
+    }
+    // Hook file exists for this PTY — a fresh one WINS over heuristics
+    // outright (never blended). Guarded by `attached.has` on resolve: the
+    // PTY may have exited (and been deleted from statusByPty/attached)
+    // between the read starting and finishing — never resurrect a dead
+    // PTY's status after its 'exit' broadcast already fired 'idle'.
+    void readHookStatusDetail(statusDir(), ptyId).then((detail) => {
+      if (!attached.has(ptyId)) return;
+      const hookWon = detail.fresh && detail.status
+        ? resolveHookVsHeuristic(detail.status, heuristic, result.matchedPattern)
+        : heuristic;
+      const finalStatus = hookWon;
+      // override reflects the ACTUAL winner: null when the heuristic overrode a stale
+      // waiting hook (R2-4), so status-explain doesn't claim the hook decided it.
+      const override =
+        detail.fresh && detail.status && finalStatus === detail.status
+          ? { path: detail.path, ageMs: detail.ageMs, hookStatus: detail.status }
+          : null;
+      recordExplain(ptyId, finalStatus, result, chunk, override);
+      setStatus(ptyId, finalStatus);
+    });
+  }
+
   async function dialMonitor(): Promise<DaemonConnection> {
     const conn = await dial(socketPath());
     if (closing) {
@@ -332,39 +374,9 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         // skip-set), so their output never becomes a status/dot/toast. Exits are
         // still handled below for ALL PTYs (ledger + scratch cleanup need them).
         if (!attached.has(e.ptyId)) return;
-        const st = stateFor(e.ptyId);
-        // classifyExplain() delegates the actual status decision to classify()
-        // (byte-identical mutation/return), so wrapping it here to capture
-        // evidence for Spec 6 cannot change Spec 2/hot-path behavior.
-        const result = classifyExplain(e.data, st, waitingPatterns);
-        const heuristic = result.status;
-        recordExplain(e.ptyId, heuristic, result, e.data, null);
-        if (!hooksActive.has(e.ptyId)) {
-          setStatus(e.ptyId, heuristic);
-          return;
-        }
-        // Hook file exists for this PTY — a fresh one WINS over heuristics
-        // outright (never blended). Guarded by `attached.has` on resolve: the
-        // PTY may have exited (and been deleted from statusByPty/attached)
-        // between the read starting and finishing — never resurrect a dead
-        // PTY's status after its 'exit' broadcast already fired 'idle'.
-        const ptyId = e.ptyId;
-        const chunk = e.data;
-        void readHookStatusDetail(statusDir(), ptyId).then((detail) => {
-          if (!attached.has(ptyId)) return;
-          const hookWon = detail.fresh && detail.status
-            ? resolveHookVsHeuristic(detail.status, heuristic, result.matchedPattern)
-            : heuristic;
-          const finalStatus = hookWon;
-          // override reflects the ACTUAL winner: null when the heuristic overrode a stale
-          // waiting hook (R2-4), so status-explain doesn't claim the hook decided it.
-          const override =
-            detail.fresh && detail.status && finalStatus === detail.status
-              ? { path: detail.path, ageMs: detail.ageMs, hookStatus: detail.status }
-              : null;
-          recordExplain(ptyId, finalStatus, result, chunk, override);
-          setStatus(ptyId, finalStatus);
-        });
+        const soFar = unread.get(e.ptyId);
+        if (soFar !== undefined) unread.set(e.ptyId, soFar + e.data);
+        else classifyData(e.ptyId, e.data);
       } else if (e.event === 'exit') {
         // Any PTY exit (clean finish or user kill) drops its ledger entry — the
         // ONLY removal trigger. Tab-close reaches it the same way as any other
@@ -375,6 +387,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         attached.delete(e.ptyId);
         hooksActive.delete(e.ptyId);
         explainByPty.delete(e.ptyId);
+        unread.delete(e.ptyId);
         broadcast({ event: 'status', ptyId: e.ptyId, status: 'idle' });
         settleWaiters(e.ptyId, 'idle');
         // Scratch bookkeeping: if THIS pty is a scratch, prune its record; if it
@@ -388,6 +401,9 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     conn.onClose(() => {
       monitor = null;
       attached.clear();
+      // Whatever they print until they are attached again is missed.
+      unread.clear();
+      explainByPty.clear();
       if (closing) return; // intentional shutdown — don't reconnect
       // Daemon connection dropped (e.g. server-side hiccup) — re-dial + re-attach.
       setTimeout(() => void reattachAll(), 500);
@@ -412,28 +428,70 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     // dead PTY as a permanent 'working' ghost (exit already broadcast 'idle',
     // and no further exit would ever clean it up).
     attached.add(ptyId);
+    unread.set(ptyId, '');
+    explainByPty.delete(ptyId);
     let m: DaemonConnection;
     try {
       m = await ensureMonitor();
     } catch {
       attached.delete(ptyId); // daemon unreachable — reattachAll retries later
+      unread.delete(ptyId);
       return;
     }
-    // fromScrollback:false — the monitor wants LIVE output for classification,
-    // not a scrollback replay (which would re-classify stale frames).
-    await m.attach(ptyId, false).catch(() => {});
-    if (!attached.has(ptyId)) return; // exit broadcast landed mid-attach — stay dead
-    if (!statusByPty.has(ptyId)) setStatus(ptyId, 'working');
-    // Seed hooksActive immediately (don't wait up to TICK_MS) — matters for a
-    // resumed/rehydrated session whose hook file may already exist at attach.
-    // A FRESH hook status also corrects the 'working' default right away: after a
-    // server-restart reattach, an idle/waiting session otherwise shows a wrong
-    // 'working' dot until the next data chunk or tick re-classifies it.
-    void readHookStatusDetail(statusDir(), ptyId).then((detail) => {
-      if (detail.status === null) return; // no/malformed hook file — tick still probes
-      hooksActive.add(ptyId);
-      if (detail.fresh && attached.has(ptyId)) setStatus(ptyId, detail.status);
-    });
+    await readScreen(m, ptyId);
+  }
+
+  /**
+   * Attaches with the scrollback and classifies the screen it draws. Not the `history` method: in
+   * tmux that stops above the visible screen. Everything comes through one socket in order, and the
+   * scrollback has all output before it, so the end of what was collected is always the newest.
+   * On a failure the PTY stays unread and the tick tries again.
+   */
+  async function readScreen(m: DaemonConnection, ptyId: string): Promise<void> {
+    if (reading.has(ptyId)) return;
+    reading.add(ptyId);
+    try {
+      const ok = await withTimeout(m.attach(ptyId, true), READ_TIMEOUT_MS, 'attach timed out').then(
+        () => true,
+        () => false,
+      );
+      if (!attached.has(ptyId)) return; // exit broadcast landed mid-attach — stay dead
+      if (!statusByPty.has(ptyId)) setStatus(ptyId, 'working');
+      // Seed hooksActive immediately (don't wait up to TICK_MS) — matters for a
+      // resumed/rehydrated session whose hook file may already exist at attach.
+      // A FRESH hook status also corrects the 'working' default right away: after a
+      // server-restart reattach, an idle/waiting session otherwise shows a wrong
+      // 'working' dot until the next data chunk or tick re-classifies it.
+      const detail = await readHookStatusDetail(statusDir(), ptyId);
+      if (!attached.has(ptyId)) return;
+      if (detail.status !== null) {
+        hooksActive.add(ptyId);
+        if (detail.fresh) setStatus(ptyId, detail.status);
+      }
+      if (!ok) {
+        unread.set(ptyId, ''); // the next try sends all of it again
+        return;
+      }
+      const { ptys } = await withTimeout(m.list(), READ_TIMEOUT_MS, 'list timed out');
+      const size = ptys.find((p) => p.ptyId === ptyId);
+      const raw = unread.get(ptyId) ?? '';
+      const screen = await renderScreen(raw, size?.cols, size?.rows);
+      const all = unread.get(ptyId);
+      if (all === undefined || monitor !== m) return; // it exited, or it has to be attached again
+      unread.delete(ptyId);
+      if (stripAnsi(screen).trim()) {
+        // As if a prompt was open: then one that is still drawn counts, even with a spinner below it.
+        const st: NIState = { lastActivityTs: statusByPty.get(ptyId) === 'idle' ? 0 : now(), lastFrameWaiting: true, now };
+        niStateByPty.set(ptyId, st);
+        classifyData(ptyId, screen);
+      }
+      if (all.length > raw.length) classifyData(ptyId, all.slice(raw.length)); // came while it was drawn
+    } catch (e) {
+      if (unread.has(ptyId)) unread.set(ptyId, '');
+      console.error('[seshmux] could not read the screen of', ptyId, e);
+    } finally {
+      reading.delete(ptyId);
+    }
   }
 
   async function reattachAll() {
@@ -447,7 +505,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
       const skip = await scratchIds().catch(() => new Set<string>());
       for (const p of ptys) if (p.alive && !skip.has(p.ptyId)) await attachPty(p.ptyId, skip);
     } catch {
-      /* daemon not up yet — trackPty/tick will retry */
+      /* daemon not up yet — the tick tries again */
     }
   }
 
@@ -459,6 +517,8 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
   // Also refreshes hooksActive (existence-only probe) so the data path knows,
   // without a per-chunk fs read, whether a given PTY has hooks installed/firing.
   const timer = setInterval(() => {
+    if (!monitor) void reattachAll();
+    else for (const ptyId of unread.keys()) void readScreen(monitor, ptyId);
     for (const ptyId of statusByPty.keys()) {
       const st = stateFor(ptyId);
       const result = classifyExplain('', st, waitingPatterns);
@@ -470,7 +530,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
       // No hook file for this PTY (the common case) → heuristic decides; skip the
       // per-PTY read that could never override. Same gate the data path uses.
       if (!hooksActive.has(ptyId)) {
-        recordExplain(ptyId, heuristic, result, '', null);
+        if (explainByPty.has(ptyId)) recordExplain(ptyId, heuristic, result, '', null);
         setStatus(ptyId, heuristic);
         continue;
       }
@@ -487,7 +547,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
           detail.fresh && detail.status && finalStatus === detail.status
             ? { path: detail.path, ageMs: detail.ageMs, hookStatus: detail.status }
             : null;
-        recordExplain(ptyId, finalStatus, result, '', override);
+        if (explainByPty.has(ptyId)) recordExplain(ptyId, finalStatus, result, '', override);
         setStatus(ptyId, finalStatus);
       });
     }

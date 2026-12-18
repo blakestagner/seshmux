@@ -293,8 +293,7 @@ export function createRunEngine(deps: RunEngineDeps) {
       checks: () => {
         // They read the files in this folder, so nobody may be changing those meanwhile.
         const ptyId = ptys.get(run.dir);
-        const status = ptyId && deps.statusOf(ptyId);
-        if (status === 'working' || status === 'waiting') {
+        if (ptyId && deps.statusOf(ptyId) !== 'idle') {
           run.note = CHECKS_WAIT;
           return;
         }

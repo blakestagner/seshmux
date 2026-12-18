@@ -65,6 +65,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
       idleSince.delete(task.id);
       return true;
     }
+    if (status === undefined) return true; // its screen was not read yet, as just after a restart
     return status !== 'waiting' && Date.now() - (spoken.get(task.id) ?? 0) < quietMs;
   }
 
