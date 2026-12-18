@@ -91,7 +91,7 @@ Harness -> Foundation -> Build -> Integrate -> Review -> Ready
 
 Run state is saved to disk after every step. After a seshmux restart the run continues from the last saved step; a step that was running without a terminal, such as a review, is run again. A run can be paused, resumed and stopped by the user. Stopping closes no terminals and deletes nothing.
 
-**Harness** (optional, alone). Builds the check scripts and writes no product code. It reports a command for each check and the expected result on unchanged code: passes, or fails because the feature does not exist yet. seshmux runs each command on the run's starting code and compares. Then the user approves the commands (section 5).
+**Harness** (optional, alone). Builds the check scripts and writes no product code. It reports a command for each check and the expected result on unchanged code: passes, or fails because the feature does not exist yet. The user approves the commands (section 5). Only then does seshmux run each one on the shared branch, where nothing but the harness has changed, and compare. A difference goes back to the harness agent as a defect, and its fix needs approval again.
 
 **Foundation** (optional, alone). Builds the shared layer and an interface document, committed to the shared branch. A separate reviewer checks it. After it is merged, its files and the document are frozen: no builder may own them. A builder that needs a change asks; the lead can send the foundation agent back, and then work merged before the change is checked again.
 
@@ -111,7 +111,7 @@ Run state is saved to disk after every step. After a seshmux restart the run con
 
 seshmux runs these itself, outside any agent's permission prompts, so they need the user's approval.
 
-- The user sees each command, what it proves and its result on the starting code, and approves them once. Without a harness stage, commands come from the plan and are covered by its approval.
+- The user sees each command, what it proves and what it should do on the starting code, and approves them once. Nothing runs before that. Without a harness stage, commands come from the plan and are covered by its approval.
 - Approval covers the command text and the content of the harness's files. If either changes, checks stop and approval is asked for again.
 - A new worktree has no installed packages. The setup command runs there before the checks, and again when a lockfile changes. It is approved with the check commands. If it fails, the run is blocked; that is never a defect sent to a builder. Secrets such as `.env` are not copied.
 - Commands run in the shared branch's worktree, or in the task's worktree before its review, with a time limit of 15 minutes. Output is saved, shortened, with the commit it ran on. A result for an older commit does not count.

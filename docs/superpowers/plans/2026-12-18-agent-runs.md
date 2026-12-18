@@ -175,7 +175,7 @@ createRunEngine(deps): {
 
 - [ ] **Step 1: Failing tests with fake agents, real store and real git:**
   - happy path through every stage, and a plan without harness, foundation and reviewers going straight to build.
-  - harness: expected result differs from the real one on the starting commit, so the run is blocked; commands wait for the user.
+  - harness: commands wait for the user and none runs before approval; after approval, a result on the starting code that differs from the expected one goes back to the harness, and its fix needs approval again.
   - foundation's files are refused to builders; a sent-back foundation reruns the checks of merged work.
   - a blocked builder is retried once with the lead's answer, then needs the user.
   - in a run, a review with only unverified checks merges; outside a run it still waits for the user.
@@ -219,7 +219,7 @@ POST /api/leads/promote { projectId, ptyId, model? } -> StartSessionResult
 **Interfaces, produces:** `POST /api/runs/:id/{approve-commands,answer,accept,retry,pause,resume,stop}`; `GET /api/tasks` gains `runs`.
 
 - [ ] **Step 1: Failing route tests:** each action reaches the engine; a wrong state gives 409 with a readable message; approving a plan with a spec starts its run once, also on a double click.
-- [ ] **Step 2: Implement.** PlanModal shows why, agents grouped by what runs side by side, owned files, models and checks, all editable. The commands approval shows each command, what it proves and its result on the starting code, and says that a check such as `npm test` also runs code the agents wrote. The strip is `Harness ✓  Foundation ✓ (1 repair)  Build 2/4  Integrate  Review`; selecting a stage shows its agents, results and defects. Ready shows results, accepted failures and what was not tested, beside Finish branch.
+- [ ] **Step 2: Implement.** PlanModal shows why, agents grouped by what runs side by side, owned files, models and checks, all editable. The commands approval shows each command, what it proves and its expected result on the starting code, and says that a check such as `npm test` also runs code the agents wrote. The strip is `Harness ✓  Foundation ✓ (1 repair)  Build 2/4  Integrate  Review`; selecting a stage shows its agents, results and defects. Ready shows results, accepted failures and what was not tested, beside Finish branch.
 - [ ] **Step 3:** tests, `npm run lint:styles`, tsc, style-guardian. **Commit** `feat(agents): follow and steer runs from the board`
 
 ### Task 10: Prove it and document it
