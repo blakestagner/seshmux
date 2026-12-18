@@ -152,3 +152,10 @@ it('draws what is on the screen, not what was', async () => {
   expect(await renderScreen('old question\x1b[2J\x1b[Hnew \x1b[1mtext', 80, 24)).toBe('new text');
   expect(await renderScreen('')).toBe('');
 });
+
+it('is not stopped by counts that are far larger than a screen', async () => {
+  const huge = ['b', 'S', 'T', 'L', 'M', 'I', 'Z'].map((final) => `x\x1b[2147483647${final}`).join('');
+  const start = Date.now();
+  expect(await renderScreen(huge.repeat(1000) + '\x1b[2J\x1b[H' + 'Esc to cancel')).toBe('Esc to cancel');
+  expect(Date.now() - start).toBeLessThan(5000);
+});
