@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { closedLeadActions, needsYou, splitNeeds } from '../../lib/client/needs-you';
 import { boardItems } from '../../lib/client/task-board';
 import type { Run } from '../../lib/client/runs';
-import type { Lead, Plan, Task } from '../../lib/client/api';
+import type { ClosedLead, Lead, Plan, Task } from '../../lib/client/api';
 import { rollup, type AgentCardData } from '../../lib/client/status-rollup';
 
 const agent = (ptyId: string, ni: 'working' | 'waiting' | 'idle', projectId = 'p'): AgentCardData =>
@@ -81,7 +81,6 @@ describe('needsYou for runs', () => {
 
   it('has one need for each thing only the user can do', () => {
     expect(of({ status: 'approve-commands', commands: [check('a', 'npm test'), check('b')] })).toEqual([['commands', 'Approve 1 check command']]);
-    expect(of({ status: 'lead' }, [{ projectId: 'q', ptyId: 'l' }])).toEqual([['lead', 'The run is waiting for its lead agent, which is closed']]);
     expect(of({ status: 'blocked', note: 'Setup failed' })).toEqual([['blocked', 'Setup failed']]);
     expect(of({ status: 'exhausted' })[0][0]).toBe('exhausted');
     expect(of({ status: 'ready' })[0][0]).toBe('ready');
@@ -93,6 +92,16 @@ describe('needsYou for runs', () => {
     expect(needsYou([], [], [silent], leads)).toMatchObject([{ kind: 'lead', ptyId: 'l', runId: 'r' }]);
     expect(needsYou([], [], [silent], [])[0].ptyId).toBeUndefined();
     expect(of({ status: 'running', leadSilent: true }, leads)).toEqual([]);
+  });
+
+  it('reopens a closed lead, and asks for a new one only when the old one is lost', () => {
+    const waiting = (closed: ClosedLead[], leads: Lead[] = [{ projectId: 'q', ptyId: 'l' }]) =>
+      needsYou([], [], [run({ status: 'lead' })], leads, closed).map((n) => [n.text.replace(/.*lead agent/, ''), !!n.newLead]);
+    expect(waiting([{ projectId: 'p' }])).toEqual([[', which is closed', false]]);
+    expect(waiting([{ projectId: 'p', reopen: 'no' }])).toEqual([[", which can't be reopened", true]]);
+    expect(waiting([{ projectId: 'q' }])).toEqual([[", which can't be reopened", true]]); // none is saved here
+    expect(waiting([{ projectId: 'p', reopen: 'unknown' }])).toEqual([[". seshmux can't tell whether that is still running.", false]]);
+    expect(waiting([{ projectId: 'p', reopen: 'no' }], [{ projectId: 'p', ptyId: 'l' }])).toEqual([]);
   });
 
   it('offers to reopen a closed lead in one place, and to forget it only when no run needs it', () => {

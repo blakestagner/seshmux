@@ -1,6 +1,6 @@
 // What needs the user, across projects. Pure: no store or react imports.
 
-import type { Lead, Plan } from './api';
+import type { ClosedLead, Lead, Plan } from './api';
 import { checkName, runAgents, taskName, type Run } from './runs';
 import type { BoardItem } from './task-board';
 
@@ -17,6 +17,7 @@ export interface Need {
   taskId?: string;
   runId?: string;
   questionId?: string;
+  newLead?: boolean; // the old one can't be reopened
 }
 
 function needOf({ id, projectId = '', task, agent, column }: BoardItem): Need | null {
@@ -35,7 +36,7 @@ function needOf({ id, projectId = '', task, agent, column }: BoardItem): Need | 
   return null;
 }
 
-function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
+function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedLead[]): Need[] {
   const { id: runId, projectId, status } = run;
   if (status === 'paused' || status === 'stopped') return [];
   const need = (kind: NeedKind, text: string, more: Partial<Need> = {}): Need => ({
@@ -60,8 +61,14 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
     }
   } else if (status === 'lead') {
     const lead = leads.find((l) => l.projectId === projectId);
-    if (!lead) out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
-    else if (run.leadSilent) {
+    const old = closed.find((l) => l.projectId === projectId);
+    if (!lead && old?.reopen === 'unknown') {
+      out.push(need('lead', "The run is waiting for its lead agent. seshmux can't tell whether that is still running."));
+    } else if (!lead && old && !old.reopen) {
+      out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
+    } else if (!lead) {
+      out.push(need('lead', "The run is waiting for its lead agent, which can't be reopened", { newLead: true }));
+    } else if (run.leadSilent) {
       out.push(need('lead', 'The lead agent was asked twice and has not decided how the run goes on', { ptyId: lead.ptyId }));
     }
   } else if (status === 'blocked') {
@@ -75,11 +82,11 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
 }
 
 /** At most one need per card, so each agent or task asks for one thing at a time. */
-export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], leads: Lead[] = []): Need[] {
+export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], leads: Lead[] = [], closed: ClosedLead[] = []): Need[] {
   const unapproved = plans
     .filter((p) => !p.approved)
     .map(({ projectId }): Need => ({ id: `plan-${projectId}`, projectId, kind: 'plan', text: 'Read and approve the plan' }));
-  const ofRuns = runs.flatMap((run) => needsOfRun(run, items, leads));
+  const ofRuns = runs.flatMap((run) => needsOfRun(run, items, leads, closed));
   const ofItems = items.map(needOf).filter((n) => n !== null);
   return [...unapproved, ...ofRuns, ...ofItems.filter((n) => !n.taskId || !ofRuns.some((r) => r.taskId === n.taskId))];
 }

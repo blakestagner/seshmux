@@ -28,7 +28,7 @@ function columnOf(task: Task | undefined, agent: AgentCardData | undefined): Boa
   return task || agent.bucket === 'done' ? 'review' : 'idle';
 }
 
-/** Every task, every live agent and every closed lead, each exactly once. */
+/** Every task, every live agent and every closed lead that can be reopened, each exactly once. */
 export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[] = [], closed: ClosedLead[] = []): BoardItem[] {
   const byPty = new Map(agents.map((a) => [a.ptyId, a]));
   const taken = new Set<string>();
@@ -55,8 +55,8 @@ export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[]
     });
   }
   for (const closedLead of closed) {
-    const { projectId } = closedLead;
-    if (!leads.some((l) => l.projectId === projectId)) items.push({ id: `lead-${projectId}`, projectId, closedLead, column: 'lead' });
+    const { projectId, reopen } = closedLead;
+    if (!reopen && !leads.some((l) => l.projectId === projectId)) items.push({ id: `lead-${projectId}`, projectId, closedLead, column: 'lead' });
   }
   return items;
 }

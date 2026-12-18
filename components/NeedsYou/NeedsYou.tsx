@@ -27,6 +27,7 @@ const ACTION: Partial<Record<Need['kind'], string>> = {
 };
 
 function actionFor(need: Need): string {
+  if (need.newLead) return 'Start a new one';
   return need.ptyId ? 'Open' : (ACTION[need.kind] ?? 'Show');
 }
 

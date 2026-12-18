@@ -531,8 +531,9 @@ export async function getModels(): Promise<{ models: Models; canLead: ProviderId
 /** A project's running lead agent. */
 export type Lead = { projectId: string; ptyId: string; provider?: ProviderId; model?: string };
 
-/** A lead whose terminal was closed. Its conversation can be opened again. */
-export type ClosedLead = Omit<Lead, 'ptyId'>;
+/** A saved lead that is not running. Its conversation can be opened again, unless `reopen` says
+ *  that it can't, or that the server could not tell. */
+export type ClosedLead = Omit<Lead, 'ptyId'> & { reopen?: 'no' | 'unknown' };
 
 /** What a project's agents work to. `dir` is set once its shared branch exists. */
 export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string; spec?: RunSpec };

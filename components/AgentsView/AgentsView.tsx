@@ -52,6 +52,7 @@ import NeedsYou from '../NeedsYou/NeedsYou';
 import ReviewResult from '../ReviewResult/ReviewResult';
 import RunDialog, { type RunAsk } from '../RunStrip/RunDialog';
 import RunStrip from '../RunStrip/RunStrip';
+import NewLeadModal from '../NewLeadModal/NewLeadModal';
 import PlanModal from '../PlanModal/PlanModal';
 import TaskModal from '../TaskModal/TaskModal';
 import WorkspaceFinishPrompt from '../WorkspaceFinishPrompt/WorkspaceFinishPrompt';
@@ -202,6 +203,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   }, [tasks, state.tabs]);
 
   const [ask, setAsk] = useState<RunAsk | null>(null);
+  const [newLeadFor, setNewLeadFor] = useState<{ id: string; name: string } | null>(null);
   const [planFor, setPlanFor] = useState<{ id: string; name: string } | null>(null);
   // Finishing a shared branch: the same prompt and route as any other workspace.
   const [finish, setFinish] = useState<{ plan: Plan; filesChanged: number; busy?: boolean; error?: string } | null>(null);
@@ -263,8 +265,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     void act(task, () => start(task));
   }
 
-  async function lead(project: { id: string; name: string }) {
-    showLead(project, await startLead(project.id, leadModel));
+  async function lead(project: { id: string; name: string }, model: string) {
+    showLead(project, await startLead(project.id, model));
   }
   function showLead(project: { id: string; name: string }, { ptyId, tabMeta }: { ptyId: string; tabMeta: TabMeta }) {
     setLeads((cur) => [...cur.filter((l) => l.projectId !== project.id), { projectId: project.id, ptyId }]);
@@ -311,7 +313,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
 
   const items = boardItems(cards, tasks ?? [], leads, closedLeads);
   const colors = botColors(items.map((i) => i.id), BOT_COLORS);
-  const needs = needsYou(items, plans, runs, leads);
+  const needs = needsYou(items, plans, runs, leads, closedLeads);
   const allBoards = boardsByProject(items, state.projects);
 
   const [savedProject, setSavedProject] = useState(() => localStorage.getItem(PROJECT_KEY) ?? '');
@@ -351,7 +353,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       <Button
         disabled={!leadProvider || !leadProject || busy.has(leadProject.id)}
         title="An agent that splits up the work, suggests other agents and keeps track of them"
-        onClick={() => leadProject && void act(leadProject, () => lead(leadProject))}
+        onClick={() => leadProject && void act(leadProject, () => lead(leadProject, leadModel))}
       >
         Start lead agent
       </Button>
@@ -380,10 +382,11 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     else return;
     dispatch({ type: 'setView', view: 'tabs' });
   }
-  function resolveNeed({ id, kind, projectId, ptyId, taskId, runId, questionId }: Need) {
+  function resolveNeed({ id, kind, projectId, ptyId, taskId, runId, questionId, newLead }: Need) {
     const project = { id: projectId, name: projectName(projectId) };
     if (kind === 'plan') setPlanFor(project);
     else if (ptyId) openCard(ptyId);
+    else if (newLead) setNewLeadFor(project);
     else if (kind === 'lead') void act(project, async () => showLead(project, await reopenLead(projectId)));
     else if (runId && !taskId) setAsk({ runId, questionId, kind: questionId ? 'question' : (kind as RunAsk['kind']) });
     else if (kind === 'waiting' && taskId) void act({ id: taskId }, () => sendTaskGoal(taskId));
@@ -782,6 +785,17 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       {taskModal}
       {planFor ? (
         <PlanModal project={planFor} plan={plans.find((p) => p.projectId === planFor.id)} running={runs.some((r) => r.projectId === planFor.id)} onClose={() => setPlanFor(null)} />
+      ) : null}
+      {newLeadFor ? (
+        <NewLeadModal
+          projectName={newLeadFor.name}
+          old={closedLeads.find((l) => l.projectId === newLeadFor.id)}
+          onStart={(model) => {
+            setNewLeadFor(null);
+            void act(newLeadFor, () => lead(newLeadFor, model));
+          }}
+          onClose={() => setNewLeadFor(null)}
+        />
       ) : null}
       {ask && askedRun ? (
         <RunDialog

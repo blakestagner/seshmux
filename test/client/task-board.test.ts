@@ -65,6 +65,7 @@ it('a closed lead keeps a card, and its project, until another one leads', () =>
   const closed = [{ projectId: 'q', provider: 'claude' as const }];
   expect(boardItems([], [], [], closed)).toMatchObject([{ id: 'lead-q', projectId: 'q', column: 'lead', closedLead: closed[0] }]);
   expect(boardItems([agent('a', 'idle')], [], [{ projectId: 'q', ptyId: 'a' }], closed).map((i) => i.closedLead)).toEqual([undefined]);
+  expect(boardItems([], [], [], [{ projectId: 'q', reopen: 'no' }, { projectId: 'p', reopen: 'unknown' }])).toEqual([]);
   expect(suggestProject('', boardItems([], [], [], closed), [{ id: 'first' }])).toBe('');
 });
 
