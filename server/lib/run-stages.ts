@@ -280,7 +280,6 @@ export function applyDecision(run: Run, d: StageDecision): void {
   run.decided = d.proceed ? 'proceed' : 'back';
   run.status = run.questions.length ? 'user' : 'running';
   run.note = undefined;
-  run.leadSilent = undefined;
 }
 
 /** Does what the lead decided, once the user answered what it passed on. `blocked` = the agents it was asked about. */

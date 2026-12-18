@@ -82,6 +82,7 @@ export function createRunEngine(deps: RunEngineDeps) {
 
   async function save(run: Run, before?: string): Promise<void> {
     await offer(run);
+    if (run.status !== 'lead') run.leadSilent = undefined;
     if (JSON.stringify(run) === before) return;
     await saveRun(run);
     deps.onChanged();

@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { needsYou } from '../../lib/client/needs-you';
 import { _resetPlansForTest, approvePlan, getPlan, proposePlan } from '../../server/lib/plans';
 import { createReviewer, defaultBase } from '../../server/lib/review';
 import { createRunEngine } from '../../server/lib/run-engine';
@@ -828,16 +829,29 @@ describe('what stops a run', () => {
     await engine.startRun('p');
     const asked = () => told.filter((t) => t.to === 'lead').length;
     await drive(engine, () => asked() === 2);
-    expect((await run()).leadSilent).toBeUndefined(); // it may still be busy with the second one
+    const shown = async () => needsYou([], [], [await run()] as never, [{ projectId: 'p', ptyId: 'lead' }] as never);
+    expect(await shown()).toEqual([]); // it may still be busy with the second one
     await drive(engine, (r) => !!r.leadSilent);
-    expect(asked()).toBe(2);
+    expect(await shown()).toHaveLength(1); // what the board tells the user
+    const { id, dir, head } = await run();
+    commit(dir, 'other', '1'); // the run waits for something else now
+    await drive(engine, reaches('user'));
+    expect(await run()).not.toHaveProperty('leadSilent');
+    git(dir, 'reset', '-q', '--hard', head);
+    await drive(engine, (r) => !!r.leadSilent);
+    await engine.pause(id);
+    expect(await run()).not.toHaveProperty('leadSilent');
+    await engine.resume(id);
+    await drive(engine, (r) => !!r.leadSilent);
+    told = [];
     token = 'two';
-    await drive(engine, () => asked() === 3);
+    await drive(engine, () => asked() === 1);
     expect(await run()).not.toHaveProperty('leadSilent');
     await drive(engine, (r) => !!r.leadSilent);
     lead = () => ({});
     await engine.decide('p', { proceed: true, answers: [], accept: [], forUser: [], instructions: '' });
     expect(await run()).not.toHaveProperty('leadSilent');
+    expect(await shown()).toEqual([]);
     await drive(engine, reaches('ready'));
   }, 60_000);
 
