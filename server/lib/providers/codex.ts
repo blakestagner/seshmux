@@ -72,9 +72,9 @@ const MODEL_WINDOWS: Record<string, number> = {
 const LIVE_WINDOW_MS = 60_000;
 
 // Options go after the subcommand, where `exec` and `resume` document them, and before any `--`.
-function withOption(argv: string[], option: string): string[] {
+function withOptions(argv: string[], ...options: string[]): string[] {
   const at = argv[1] === 'exec' || argv[1] === 'resume' ? 2 : 1;
-  return [...argv.slice(0, at), option, ...argv.slice(at)];
+  return [...argv.slice(0, at), ...options, ...argv.slice(at)];
 }
 
 function codexStoreRoot(): string {
@@ -784,8 +784,9 @@ export class CodexProvider implements AgentProvider {
     // positional [SESSION_ID], never a flag, even if it starts with `-`. Verified: the CLI
     // treats `resume -- --evil` as a positional (reaches runtime, not an arg-parse error).
     resume: (_cwd, id) => [CODEX_BIN, 'resume', '--', id],
-    withModel: (argv, model) => withOption(argv, `--model=${model}`),
-    withoutSubagents: (argv) => withOption(argv, '--disable=multi_agent'),
+    withModel: (argv, model) => withOptions(argv, `--model=${model}`),
+    // v2 is a separate switch, off unless the user turned it on.
+    withoutSubagents: (argv) => withOptions(argv, '--disable=multi_agent', '--disable=multi_agent_v2'),
     // no interactive plan mode — omitted intentionally.
     // Headless read-only exec: `-s read-only` sandbox refuses writes (verified). `-C` sets
     // the working root; `--` shields the task. Same argv for plan-off and ask (codex has no

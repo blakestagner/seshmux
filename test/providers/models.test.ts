@@ -21,7 +21,7 @@ describe('withModel and withoutSubagents', () => {
   const { commands: codex } = new CodexProvider();
   const both = (c: typeof claude, argv: string[]) => c.withoutSubagents(c.withModel(argv, 'm1'));
   const C = ['--disallowedTools=Agent,Task,Workflow', '--model=m1'];
-  const X = ['--disable=multi_agent', '--model=m1'];
+  const X = ['--disable=multi_agent', '--disable=multi_agent_v2', '--model=m1'];
 
   it('claude: options go straight after the binary, the rest stays last', () => {
     for (const argv of [
