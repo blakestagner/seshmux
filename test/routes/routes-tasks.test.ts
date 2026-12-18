@@ -1,12 +1,15 @@
 // /api/tasks. Hermetic: tmp config dir, injected worktree/spawn/daemon seams.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Fastify from 'fastify';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
 import { _resetTasksForTest, updateTask } from '../../server/lib/tasks';
-import { _resetLeadsForTest, listLeads } from '../../server/lib/leads';
+import type { PromoteDeps } from '../../server/lib/lead-promote';
+import { _resetLeadsForTest, listLeads, saveLead } from '../../server/lib/leads';
+import { _resetLedgerForTest, addEntry, updateEntry } from '../../server/lib/live-ledger';
 import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
 import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
 
@@ -42,7 +45,7 @@ function app(promptSent = true, over: Partial<TaskRouteDeps> = {}) {
     write: async (_pty: string, data: string) => void written.push(data),
     ...over,
   } as unknown as TaskRouteDeps);
-  return async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
+  return async (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
     const r = await f.inject({ method, url: url.startsWith('/api/') ? url : `/api/tasks${url}`, payload });
     return { code: r.statusCode, body: r.json() };
   };
@@ -212,7 +215,7 @@ describe('/api/tasks', () => {
   });
 
   it('sending the goal by hand gives exactly the prompt the starter would', async () => {
-    const activeRun = vi.fn(async () => ({ id: 'r' }));
+    const activeRun = (async () => ({ id: 'r', taskIds: {}, spec: { agents: [] } })) as unknown as TaskRouteDeps['activeRun'];
     const call = app(false, { activeRun });
     await approvePlan('p', dir, { contract: 'Goal: the run' });
     for (const runId of [undefined, 'r']) {
@@ -243,5 +246,167 @@ describe('/api/tasks', () => {
     await call('POST', '/api/leads', { projectId: 'p' });
     expect(start.mock.calls[1][0].noSubagents).toBe(true);
     expect((await listLeads())[0].model).toBeUndefined();
+  });
+
+  it('approving a plan with agents starts its run once, also on a double click', async () => {
+    const repo = join(dir, 'repo');
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x'], { cwd: repo });
+    let run: { id: string } | null = null;
+    const onPlanApproved = vi.fn(async () => void (run = { id: 'r' }));
+    const call = app(true, {
+      resolveRepo: async () => repo,
+      onPlanApproved,
+      activeRun: (async () => run && { ...run, spec, taskIds: {} }) as unknown as TaskRouteDeps['activeRun'],
+    });
+    const model = { provider: 'claude', model: 'haiku' };
+    const spec = {
+      why: 'w', models: { builder: model, reviewer: model }, checks: [{ id: 'c', name: 'n', proves: 'p' }], atOnce: 1,
+      agents: [{ key: 'a', role: 'builder', name: 'A', goal: 'g', owns: ['a'] }],
+    };
+    const plan = { projectId: 'p', contract: 'Goal', branch: 'feature/x', spec };
+    onPlanApproved.mockRejectedValueOnce(new Error('boom'));
+    expect(await call('PUT', '/api/plans', plan)).toMatchObject({ code: 500, body: { error: expect.stringMatching(/approved.*boom/) } });
+    const codes = (await Promise.all([call('PUT', '/api/plans', plan), call('PUT', '/api/plans', plan)])).map((r) => r.code);
+    expect(codes.sort()).toEqual([200, 409]);
+    expect((await call('PUT', '/api/plans', plan)).code).toBe(200);
+    expect(onPlanApproved).toHaveBeenCalledTimes(2); // the failed one and one more
+    await call('PUT', '/api/plans', { ...plan, contract: 'Goal 2' }); // a changed plan is a new approval
+    expect(onPlanApproved).toHaveBeenCalledTimes(3);
+    expect((await call('GET', '')).body.plans[0].spec.why).toBe('w');
+  }, 30_000);
+});
+
+describe('POST /api/leads/promote', () => {
+  type Pty = { ptyId: string; cwd: string; alive: boolean; args?: string[] };
+  let ptys: Pty[];
+  let log: string[];
+  let status: string;
+  let at: { projectId?: string; sessionId?: string };
+  let quits: number; // how many launches close again at once
+  let dep: Partial<PromoteDeps>;
+
+  beforeEach(async () => {
+    _resetLedgerForTest();
+    ptys = [{ ptyId: 'chat', cwd: '/repo', alive: true, args: ['claude'] }];
+    log = [];
+    status = 'idle';
+    at = { projectId: 'p', sessionId: 'sess' };
+    quits = 0;
+    await addEntry({ ptyId: 'chat', tmuxName: null, provider: 'claude', cwd: '/repo', startedAt: 1, sessionId: 'sess', model: 'sonnet' });
+    dep = {
+      terminals: {
+        list: async () => ptys,
+        kill: async (id) => {
+          log.push(`kill ${id}, lead ${(await listLeads())[0]?.sessionId}`);
+          setTimeout(() => ptys.forEach((p) => p.ptyId === id && (p.alive = false)), 20);
+        },
+      },
+      statusOf: (() => status) as PromoteDeps['statusOf'],
+      resolveSession: async () => at,
+      startSession: (async (o: { resumeId: string; leadToken?: string; model?: string; noSubagents?: boolean }) => {
+        const open = ptys.filter((p) => p.alive).length;
+        log.push(`resume ${o.resumeId} ${o.leadToken ? 'lead' : 'plain'} ${o.model} ${!!o.noSubagents}, ${open} open`);
+        const ptyId = `new-${ptys.length}`;
+        ptys.push({ ptyId, cwd: '/repo', alive: quits-- <= 0, args: [`--resume=${o.resumeId}`] });
+        return { ptyId, tabMeta: {} };
+      }) as unknown as PromoteDeps['startSession'],
+      pollMs: 2, endMs: 200, settleMs: 20,
+    };
+  });
+  afterEach(() => _resetLedgerForTest());
+
+  const promote = (body: object = {}, over: Partial<TaskRouteDeps> = {}) =>
+    app(true, { ...over, promote: dep })('POST', '/api/leads/promote', { projectId: 'p', ptyId: 'chat', ...body });
+  const untouched = async () => {
+    expect(log).toEqual([]);
+    expect(ptys[0].alive).toBe(true);
+    expect(await listLeads()).toEqual([]);
+  };
+
+  it('saves the lead, ends the old terminal, and only then resumes the session with the tools', async () => {
+    expect(await promote()).toMatchObject({ code: 200, body: { ptyId: 'new-1' } });
+    expect(log).toEqual(['kill chat, lead sess', 'resume sess lead sonnet true, 0 open']);
+    expect(await listLeads()).toMatchObject([{ projectId: 'p', sessionId: 'sess', model: 'sonnet' }]);
+  });
+
+  it('uses the model the user picked, and refuses an unknown one', async () => {
+    expect((await promote({ model: 'nope' })).code).toBe(400);
+    await untouched();
+    await promote({ model: 'haiku' });
+    expect(log[1]).toBe('resume sess lead haiku true, 0 open');
+  });
+
+  it('refuses before touching anything', async () => {
+    for (const s of ['working', 'waiting']) {
+      status = s;
+      expect((await promote()).code).toBe(409);
+      await untouched();
+    }
+    status = 'idle';
+    const run = (async () => ({ id: 'r' })) as unknown as TaskRouteDeps['activeRun'];
+    expect((await promote({}, { activeRun: run })).body.error).toMatch(/run is active/);
+    expect((await promote({ ptyId: 'other' })).code).toBe(409);
+    expect((await promote({ projectId: 'nope' })).code).toBe(404);
+    at = { projectId: 'q', sessionId: 'sess' };
+    expect((await promote()).body.error).toMatch(/another project/);
+    at = { projectId: 'p' };
+    expect((await promote()).body.error).toMatch(/Send it a message first/);
+    at = { projectId: 'p', sessionId: 'sess' };
+    ptys.push({ ptyId: 'twin', cwd: '/elsewhere', alive: true, args: ['claude', '--resume=sess'] });
+    expect((await promote()).body.error).toMatch(/another terminal/);
+    ptys.pop();
+    dep.hasLiveLead = async () => true;
+    expect((await promote()).body.error).toMatch(/already has a lead/);
+    delete dep.hasLiveLead;
+    await addScratch('chat', { ownerPtyId: 'x', ownerTmuxName: null, cwd: '/repo', createdAt: 1 });
+    expect((await promote()).body.error).toMatch(/not a running agent/);
+    await untouched();
+  });
+
+  it('a kind of agent that cannot lead is refused', async () => {
+    await updateEntry('chat', { provider: 'codex' });
+    expect((await promote()).code).toBe(409);
+    await untouched();
+  });
+
+  it('reopens the chat as it was when the lead closes at once, and gives the old lead its place back', async () => {
+    await saveLead({ token: 'old', projectId: 'p', sessionId: 'before' });
+    quits = 1;
+    const { code, body } = await promote({ model: 'haiku' });
+    expect(code).toBe(200);
+    expect(body).toMatchObject({ ptyId: 'new-2', error: expect.stringMatching(/reopened as it was/) });
+    expect(log.slice(1)).toEqual(['resume sess lead haiku true, 0 open', 'resume sess plain sonnet false, 0 open']);
+    expect(await listLeads()).toMatchObject([{ token: 'old' }]);
+  });
+
+  it('says how to find the chat when it cannot be reopened at all', async () => {
+    quits = 2;
+    const { code, body } = await promote();
+    expect(code).toBe(500);
+    expect(body).toMatchObject({ sessionId: 'sess', error: expect.stringMatching(/Open session sess from the session list/) });
+    expect(await listLeads()).toEqual([]);
+  });
+
+  it('never resumes while the old terminal may still be open', async () => {
+    dep.terminals = { ...dep.terminals!, kill: async () => void log.push('kill') };
+    expect((await promote()).body).toMatchObject({ sessionId: 'sess', error: expect.stringMatching(/did not close/) });
+    expect(log).toEqual(['kill']);
+    // The daemon stops answering after the kill: silence is not proof that it ended.
+    let asked = 0;
+    dep.terminals = { kill: async () => {}, list: async () => (asked++ ? Promise.reject(new Error('down')) : ptys) };
+    expect((await promote()).code).toBe(500);
+    expect(log).toEqual(['kill']);
+    expect(await listLeads()).toEqual([]);
+  });
+
+  it('does not open it twice when a failed launch may have opened it anyway', async () => {
+    dep.startSession = (async () => {
+      log.push('resume');
+      ptys.push({ ptyId: 'ghost', cwd: '/repo', alive: true, args: ['claude', '--resume=sess'] });
+      throw new Error('daemon connection closed');
+    }) as unknown as PromoteDeps['startSession'];
+    expect((await promote()).body).toMatchObject({ sessionId: 'sess' });
+    expect(log.filter((l) => l === 'resume')).toHaveLength(1);
   });
 });

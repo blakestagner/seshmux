@@ -11,7 +11,7 @@ import { ipcPath } from '../ipc';
 
 export interface LeadRequest {
   token: string;
-  method: 'propose_plan' | 'start_agent' | 'list_agents' | 'message_agent' | 'review_agent';
+  method: 'propose_plan' | 'start_agent' | 'list_agents' | 'message_agent' | 'review_agent' | 'decide_stage';
   params: Record<string, unknown>;
 }
 

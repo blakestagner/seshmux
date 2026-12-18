@@ -3,10 +3,13 @@
 // start_agent does NOT start anything: it puts a task in the project's To do column, and the
 // user pressing Start there is the approval. Nothing expires and nothing needs a pop-up.
 
+import { z } from 'zod';
 import type { NIStatus } from './needs-input';
 import type { LeadRequest } from './bridge/lead-socket';
 import { listLeads } from './leads';
 import { getPlan, proposePlan } from './plans';
+import type { checkModel } from './providers/types';
+import type { Run, StageDecision } from './runs';
 import { agentPtys, clean, tell, type ListLivePtys, type WritePty } from './task-agents';
 import * as store from './tasks';
 import type { Task } from './tasks';
@@ -16,18 +19,47 @@ export const MAX_WORKERS = 10;
 const MAX_WAIT_SEC = 300;
 const MESSAGE_MAX = 4000;
 
+type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>;
+
 export interface LeadToolDeps {
   listLivePtys: ListLivePtys;
   write: WritePty;
   statusOf: (ptyId: string) => NIStatus | undefined;
   lastMessage: (task: Task, ptyId: string) => Promise<string | undefined>;
-  parseTask: (body: Record<string, unknown>) => Promise<Partial<Pick<Task, 'goal' | 'checks' | 'provider' | 'owns' | 'after'>>>;
+  parseTask: (body: Record<string, unknown>) => Promise<Partial<TaskFields>>;
   resolveRepo: (projectId: string) => Promise<string | null>;
   review: (task: Task) => Promise<void>;
   reviewing: (id: string) => 'reviewing' | 'fixing' | undefined;
   onChanged: () => void;
+  activeRun?: (projectId: string) => Promise<Run | null>;
+  decide?: (projectId: string, decision: StageDecision) => Promise<void>;
+  checkModel?: typeof checkModel;
   pollMs?: number;
 }
+
+const line = (max: number) => z.string().transform(clean).pipe(z.string().min(1, 'is empty').max(max));
+const Decision = z.object({
+  proceed: z.boolean(),
+  answers: z.array(z.object({ question: line(1000), answer: line(2000), why: line(1000) })).max(20).default([]),
+  accept: z.array(z.object({ defectId: line(200), reason: line(1000) })).max(50).default([]),
+  forUser: z
+    .array(z.object({ question: line(1000), options: z.array(line(300)).max(6).default([]), recommendation: line(1000) }))
+    .max(10)
+    .default([]),
+  instructions: z.string().transform(clean).pipe(z.string().max(MESSAGE_MAX)).default(''),
+  lessons: z.string().transform(clean).pipe(z.string().max(MESSAGE_MAX)).optional(),
+});
+
+/** Where the run is, so a lead that was closed can pick it up again. */
+const runText = (run: Run) => ({
+  stage: run.stage,
+  status: run.status === 'lead' ? 'lead: waiting for you to call decide_stage' : run.status,
+  note: run.note,
+  blockedAgents: run.asking.length ? run.asking : undefined,
+  repairRound: run.round,
+  openDefects: run.defects.filter((d) => !d.accepted),
+  questions: run.questions,
+});
 
 function statusText(task: Task, ptyId: string | undefined, status: NIStatus | undefined): string {
   if (task.state === 'done') return task.merged ? `done: merged into ${task.base}` : 'done';
@@ -37,6 +69,26 @@ function statusText(task: Task, ptyId: string | undefined, status: NIStatus | un
   if (!task.promptSent) return 'waiting: the user must press Send goal on the Agents board';
   if (status === 'waiting') return 'waiting: it needs an answer from the user';
   return status === 'idle' ? 'idle: it stopped, so check what it said' : 'working';
+}
+
+/** Files another agent of the run still needs. Unlike outside a run, waiting for it is not enough:
+ *  a repair can send it back to them. */
+function checkRunFiles(run: Run, files: string[], tasks: Task[]): void {
+  const lower = (paths: string[]) => paths.map((p) => p.toLowerCase()); // Src is src on macOS and Windows
+  for (const a of run.spec.agents) {
+    const path = store.sharedPath(lower(files), lower(a.owns));
+    if (!path) continue;
+    if (a.role !== 'builder') throw new Error(`${path} belongs to the ${a.role}, so no other agent may change it.`);
+    if (tasks.find((t) => t.id === run.taskIds[a.key])?.state !== 'done') {
+      throw new Error(`${path} belongs to ${a.name} (${a.key}), which is not finished. Choose other files, or wait.`);
+    }
+  }
+  const planned = run.spec.agents.map((a) => run.taskIds[a.key]);
+  for (const t of tasks) {
+    if (t.runId !== run.id || t.state === 'done' || planned.includes(t.id)) continue;
+    const path = store.sharedPath(lower(files), lower(t.owns ?? []));
+    if (path) throw new Error(`${path} belongs to agent ${t.id}, which is not finished. Choose other files, or wait.`);
+  }
 }
 
 export function createLeadTools(deps: LeadToolDeps) {
@@ -63,10 +115,14 @@ export function createLeadTools(deps: LeadToolDeps) {
     if (open.length >= MAX_WORKERS) {
       throw new Error(`You already have ${open.length} unfinished agents. The limit is ${MAX_WORKERS}.`);
     }
-    const { goal, checks = [], agent = 'claude', files = [], after = [] } = params;
+    const run = await deps.activeRun?.(projectId);
+    const { goal, checks = [], files = [], after = [] } = params;
+    // In a run the approved plan decides which agent and model build things, not the lead.
+    const { provider, model } = run?.spec.models.builder ?? { provider: params.agent ?? 'claude', model: undefined };
     const list = Array.isArray(checks) ? checks.map((text) => ({ text })) : checks;
-    const fields = await deps.parseTask({ goal: goal ?? '', checks: list, provider: agent, owns: files, after });
+    const fields = await deps.parseTask({ goal: goal ?? '', checks: list, provider, model, owns: files, after });
     const all = rows.map((r) => r.task);
+    if (run) checkRunFiles(run, fields.owns ?? [], all);
     store.checkAfter(fields.after ?? [], projectId, all);
     for (const { task } of rows) {
       // Done, or done before this one starts: then its files are free again.
@@ -79,7 +135,8 @@ export function createLeadTools(deps: LeadToolDeps) {
     const task = await store.addTask({
       projectId,
       fromLead: true,
-      ...(fields as Pick<Task, 'goal' | 'checks' | 'provider' | 'owns' | 'after'>),
+      ...(fields as TaskFields),
+      ...(run && { runId: run.id, role: 'builder' as const }),
     });
     deps.onChanged();
     return {
@@ -92,9 +149,10 @@ export function createLeadTools(deps: LeadToolDeps) {
     const deadline = Date.now() + Math.min(Math.max(Number(waitSec) || 0, 0), MAX_WAIT_SEC) * 1000;
     for (;;) {
       const rows = await snapshot(projectId);
-      const plan = await getPlan(projectId);
+      const [plan, run] = await Promise.all([getPlan(projectId), deps.activeRun?.(projectId)]);
+      const stage = run && runText(run);
       const key = [
-        `${plan?.approved} ${plan?.dir}`,
+        `${plan?.approved} ${plan?.dir} ${JSON.stringify(stage)}`,
         ...rows.map((r) => `${r.task.id} ${r.status} ${r.task.review?.at ?? ''} ${r.task.reviewNote ?? ''}`),
       ].join('\n');
       // Compared with what this lead saw last, so a change between two calls is never missed.
@@ -106,6 +164,8 @@ export function createLeadTools(deps: LeadToolDeps) {
       const agents = await Promise.all(
         rows.map(async ({ task, ptyId, status }) => ({
           id: task.id,
+          name: task.name,
+          key: run && Object.keys(run.taskIds).find((k) => run.taskIds[k] === task.id),
           startedBy: task.fromLead ? 'you' : 'the user',
           agent: task.provider,
           status,
@@ -127,6 +187,7 @@ export function createLeadTools(deps: LeadToolDeps) {
               sharedBranch: plan.branch,
             }
           : 'none',
+        run: stage ?? undefined,
         agents,
       };
     }
@@ -160,11 +221,22 @@ export function createLeadTools(deps: LeadToolDeps) {
   async function propose(projectId: string, params: Record<string, unknown>) {
     const repo = await deps.resolveRepo(projectId);
     if (!repo) throw new Error('project not found');
-    await proposePlan(projectId, repo, { contract: params.contract, branch: params.shared_branch });
+    await proposePlan(projectId, repo, { contract: params.contract, branch: params.shared_branch, spec: params.spec }, deps);
     deps.onChanged();
     return (await getPlan(projectId))?.approved
       ? 'Saved. The user already approved this plan.'
       : 'Saved. The user must read and approve it on the Agents board before your agents can start.';
+  }
+
+  async function decide(projectId: string, params: Record<string, unknown>) {
+    if (!deps.decide) throw new Error('There is no run to decide on.');
+    const parsed = Decision.safeParse(params);
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues.map((i) => `${i.path.join('.') || 'decision'}: ${i.message}`).join('; '));
+    }
+    await deps.decide(projectId, parsed.data);
+    deps.onChanged();
+    return { ok: true, next: 'Use list_agents with waitSec to follow the run.' };
   }
 
   return async function handle(req: LeadRequest): Promise<unknown> {
@@ -172,6 +244,7 @@ export function createLeadTools(deps: LeadToolDeps) {
     if (!lead) throw new Error('This session is no longer the lead for its project.');
     const params = req.params && typeof req.params === 'object' ? req.params : {};
     if (req.method === 'propose_plan') return propose(lead.projectId, params);
+    if (req.method === 'decide_stage') return decide(lead.projectId, params);
     if (req.method === 'review_agent') return review(lead.projectId, params.id);
     if (req.method === 'start_agent') return start(lead.projectId, params);
     if (req.method === 'list_agents') return list(lead.token, lead.projectId, params.waitSec);

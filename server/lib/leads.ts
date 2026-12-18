@@ -43,6 +43,10 @@ export async function saveLead(lead: Lead): Promise<void> {
   }));
 }
 
+export async function removeLead(token: string): Promise<void> {
+  await getStore().update((cur) => ({ v: 1, leads: leadsOf(cur).filter((l) => l.token !== token) }));
+}
+
 export const newLeadToken = (): string => randomUUID();
 
 /** Writes the MCP config that gives a session the lead tools. Rewritten on every launch, so a

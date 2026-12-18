@@ -5,7 +5,8 @@
 // PATCH  /api/tasks/:id        { goal?, checks?, provider?, model? ('' = default), owns?, after?, queued?: false, state?: 'done' | 'open' }
 // POST   /api/tasks/:id/review a reviewer reads the committed work; defects go back to the agent
 // POST   /api/tasks/:id/merge  a passed review's work into the project's shared branch
-// PUT    /api/plans            { projectId, contract, branch? } save and approve the project's plan (plans.ts)
+// PUT    /api/plans            { projectId, contract, branch?, spec? } save and approve the project's plan (plans.ts)
+// POST   /api/leads/promote    { projectId, ptyId, model? } turn an idle chat into the lead (lead-promote.ts)
 // POST   /api/leads            { projectId, model? } start the project's lead agent (leads.ts)
 // DELETE /api/tasks/:id        forgets the task; its worktree, branch and agent are untouched
 // POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal,
@@ -14,20 +15,23 @@
 //
 // Spawning reuses the shared startSession() (hard rule: one spawn path).
 
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
 import type * as workspaces from '../lib/workspaces';
-import { approvePlan, approvedContract, listPlans } from '../lib/plans';
-import { createStarter, StartError, type StarterDeps } from '../lib/task-start';
+import { approvePlan, approvedContract, listPlans, type PlanDeps } from '../lib/plans';
+import { createStarter, StartError } from '../lib/task-start';
 import { startSession } from '../session-start';
 import { agentPtys as findAgentPtys, clean, defaultWrite, tell } from '../lib/task-agents';
 import { createReviewer, readHead } from '../lib/review';
 import { listLeads, newLeadToken, saveLead } from '../lib/leads';
+import { daemonTerminals, promoteLead, PromoteError, type PromoteDeps } from '../lib/lead-promote';
 import { readEntries } from '../lib/live-ledger';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
+import { defaultResolveSessionForCwd } from './term';
 
 export interface TaskRouteDeps {
   onChanged?: () => void;
@@ -35,7 +39,11 @@ export interface TaskRouteDeps {
   resolveRepo?: (projectId: string) => Promise<string | null>;
   isProvider?: (id: string) => Promise<boolean>;
   checkModel?: ModelCheck;
-  activeRun?: StarterDeps['activeRun'];
+  activeRun?: PlanDeps['activeRun'];
+  /** The user approved a plan with agents: start its run, or let it go on. */
+  onPlanApproved?: (projectId: string) => Promise<void>;
+  statusOf?: PromoteDeps['statusOf']; // without it no chat counts as idle, so none can be promoted
+  promote?: Partial<PromoteDeps>;
   listLivePtys?: () => Promise<{ ptyId: string; cwd: string }[]>;
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
   startSession?: typeof startSession;
@@ -92,7 +100,8 @@ export async function parseTask(
   if (body.owns !== undefined) {
     if (!Array.isArray(body.owns)) throw new Error('owns must be a list');
     const owns = body.owns
-      .map((p) => (typeof p === 'string' ? clean(p).replace(/\\/g, '/').replace(/^(\.\/)+|\/+$/g, '') : ''))
+      .map((p) => (typeof p === 'string' ? clean(p).replace(/\\/g, '/') : ''))
+      .map((p) => p && path.posix.normalize(p).replace(/(.)\/+$/, '$1'))
       .filter(Boolean);
     if (owns.length > store.OWNS_MAX) throw new Error(`A task can own at most ${store.OWNS_MAX} paths`);
     const bad = owns.find((p) => p === '.' || /^\/|^[a-z]:|[*?\n]|(^|\/)\.\.(\/|$)/i.test(p) || p.length > 300);
@@ -256,17 +265,24 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
   });
 
   const starting = new Set<string>(); // a double click must not make two leads or two branches
-  f.put<{ Body: { projectId?: unknown; contract?: unknown; branch?: unknown } }>('/api/plans', async (req, reply) => {
-    const { projectId, contract, branch } = req.body ?? {};
+  f.put<{ Body: { projectId?: unknown; contract?: unknown; branch?: unknown; spec?: unknown } }>('/api/plans', async (req, reply) => {
+    const { projectId, contract, branch, spec } = req.body ?? {};
     const repo = typeof projectId === 'string' && projectId ? await resolveRepo(projectId) : null;
     if (typeof projectId !== 'string' || !repo) return reply.code(404).send({ error: 'project not found' });
     const key = `plan ${projectId}`;
     if (starting.has(key)) return reply.code(409).send({ error: 'The plan is already being saved' });
     starting.add(key);
     try {
-      await approvePlan(projectId, repo, { contract, branch });
+      const isNew = await approvePlan(projectId, repo, { contract, branch, spec }, deps);
+      // A second click on the same plan starts nothing, unless the first start failed.
+      if (spec && deps.onPlanApproved && (isNew || !(await deps.activeRun?.(projectId)))) {
+        await deps.onPlanApproved(projectId).catch((e: Error) => {
+          throw Object.assign(new Error(`The plan is approved, but its run did not start: ${e.message}`), { code: 500 });
+        });
+      }
     } catch (e) {
-      return reply.code(400).send({ error: (e as Error).message });
+      const { message, code } = e as Error & { code?: unknown };
+      return reply.code(code === 500 ? 500 : 400).send({ error: message });
     } finally {
       starting.delete(key);
     }
@@ -300,6 +316,35 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       return result;
     } catch (e) {
       return reply.code(500).send({ error: (e as Error).message });
+    } finally {
+      starting.delete(key);
+      changed();
+    }
+  });
+
+  f.post<{ Body: { projectId?: unknown; ptyId?: unknown; model?: unknown } }>('/api/leads/promote', async (req, reply) => {
+    const { projectId, ptyId, model } = req.body ?? {};
+    if (typeof projectId !== 'string' || !projectId || !(await resolveRepo(projectId))) {
+      return reply.code(404).send({ error: 'project not found' });
+    }
+    if (typeof ptyId !== 'string' || !ptyId) return reply.code(400).send({ error: 'ptyId is required' });
+    const key = `lead ${projectId}`;
+    if (starting.has(key)) return reply.code(409).send({ error: 'The lead agent is already starting' });
+    starting.add(key);
+    try {
+      return await promoteLead(projectId, ptyId, model, {
+        terminals: daemonTerminals,
+        statusOf: deps.statusOf ?? (() => undefined),
+        resolveSession: (cwd, spawn) => defaultResolveSessionForCwd(cwd, undefined, spawn),
+        startSession: doStart,
+        hasLiveLead: async (id) => (await liveLeads()).some((l) => l.projectId === id),
+        activeRun: deps.activeRun,
+        parseModel: (wanted, provider) => parseModel(wanted, provider, check),
+        ...deps.promote,
+      });
+    } catch (e) {
+      const { code, sessionId } = e instanceof PromoteError ? e : { code: 500 as const, sessionId: undefined };
+      return reply.code(code).send({ error: (e as Error).message, sessionId });
     } finally {
       starting.delete(key);
       changed();

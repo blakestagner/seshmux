@@ -7,6 +7,8 @@ import { startLeadListener, requestLead, type LeadRequest } from '../../server/l
 import { createLeadTools, MAX_WORKERS } from '../../server/lib/lead-tools';
 import { approvePlan } from '../../server/lib/plans';
 import { saveLead } from '../../server/lib/leads';
+import type { RunSpec } from '../../server/lib/run-spec';
+import type { Run, StageDecision } from '../../server/lib/runs';
 import { addTask, listTasks, removeTask, updateTask } from '../../server/lib/tasks';
 import { parseTask } from '../../server/routes/tasks';
 
@@ -14,6 +16,8 @@ let status: 'working' | 'idle' | 'waiting';
 let written: string[];
 let reviewed: string[];
 const repo = join(configDir(), 'repo');
+let run: Run | null;
+let decided: StageDecision[];
 let close: () => Promise<void>;
 const live = [{ ptyId: 'a', cwd: '/wt' }];
 const sock = () => join(configDir(), 'lead.sock');
@@ -26,6 +30,8 @@ beforeEach(async () => {
   status = 'idle';
   written = [];
   reviewed = [];
+  run = null;
+  decided = [];
   const onRequest = createLeadTools({
     listLivePtys: async () => live,
     write: async (_p, d) => void written.push(d),
@@ -36,12 +42,31 @@ beforeEach(async () => {
     resolveRepo: async () => repo,
     review: async (t) => void reviewed.push(t.id),
     reviewing: () => undefined,
+    activeRun: async () => run,
+    decide: async (_p, d) => void decided.push(d),
     pollMs: 5,
   });
   ({ close } = await startLeadListener({ socketPath: sock(), onRequest }));
 });
 afterEach(() => close());
 
+/** One foundation and one builder. Fresh on every call, so a test can change it. */
+const spec = (): RunSpec => ({
+  why: 'two parts',
+  models: {
+    foundation: { provider: 'claude', model: 'haiku' },
+    builder: { provider: 'claude', model: 'haiku' },
+    reviewer: { provider: 'claude', model: 'sonnet' },
+  },
+  checks: [{ id: 'ok', name: 'works', proves: 'it works', command: 'npm test' }],
+  agents: [
+    { key: 'base', role: 'foundation', name: 'Base', goal: 'g', checks: [], owns: ['src/base'], after: [] },
+    { key: 'api', role: 'builder', name: 'Api', goal: 'g', checks: [], owns: ['src/api'], after: [] },
+  ],
+  reviewers: [],
+  atOnce: 2,
+  repairRounds: 2,
+});
 const started = async (fromLead: boolean) => {
   const t = await addTask({ projectId: 'p', goal: 'g', checks: [], provider: 'claude', fromLead });
   await updateTask(t.id, { state: 'started', dir: '/wt', promptSent: true });
@@ -120,5 +145,67 @@ describe('lead tools', () => {
     const theirs = await started(false);
     await expect(call('message_agent', { id: theirs, message: 'hi' })).rejects.toThrow(/user started/);
     expect(written).toHaveLength(2);
+  });
+
+  describe('during a run', () => {
+    let api: string;
+    beforeEach(async () => {
+      ({ id: api } = await addTask({ projectId: 'p', goal: 'g', checks: [], provider: 'claude', owns: ['src/api'], runId: 'r', role: 'builder' }));
+      run = {
+        id: 'r', projectId: 'p', spec: spec(), taskIds: { api }, stage: 'build', status: 'lead', round: 1, asking: [],
+        defects: [
+          { id: 'd1', check: 'ok', location: 'a', expected: 'b', actual: 'c', owner: 'api', kind: 'other' },
+          { id: 'd2', check: 'ok', location: 'z', expected: 'b', actual: 'c', owner: 'api', kind: 'other', accepted: { by: 'lead', reason: 'x' } },
+        ],
+        questions: [{ id: 'q', text: 'which?', options: [], recommendation: 'a' }],
+      } as unknown as Run;
+    });
+
+    it('an extra agent joins it as a builder on the plan’s model, whatever the lead asked for', async () => {
+      const { id } = await call('start_agent', { goal: 'more', files: ['src/more'], agent: 'codex' });
+      expect((await listTasks()).find((t) => t.id === id)).toMatchObject({
+        runId: 'r', role: 'builder', provider: 'claude', model: 'haiku', state: 'todo',
+      });
+      run!.taskIds[id] = id; // how the engine keeps extra agents
+      await expect(call('start_agent', { goal: 'x', files: ['src/more/a.ts'] })).rejects.toThrow(/not finished/);
+    });
+
+    it('it may not take files of an unfinished agent, or ever of the foundation', async () => {
+      for (const path of ['src/api/x.ts', 'SRC/API', 'src//api', 'src/./api', 'src']) {
+        await expect(call('start_agent', { goal: 'x', files: [path], after: [api] }), path).rejects.toThrow(/belongs to/);
+      }
+      await updateTask(api, { state: 'done' });
+      await call('start_agent', { goal: 'x', files: ['src/api/x.ts'] });
+      await expect(call('start_agent', { goal: 'x', files: ['src/base/x.ts'] })).rejects.toThrow(/foundation/);
+    });
+
+    it('list_agents shows where the run is, for a lead that was closed', async () => {
+      const { run: shown, agents } = await call('list_agents');
+      expect(shown).toMatchObject({ stage: 'build', status: expect.stringMatching(/decide_stage/), questions: [{ id: 'q' }] });
+      expect(shown.openDefects.map((d: { id: string }) => d.id)).toEqual(['d1']);
+      expect(agents).toMatchObject([{ id: api, key: 'api' }]);
+      const waiting = call('list_agents', { waitSec: 4 });
+      run!.stage = 'integrate';
+      expect((await waiting).run.stage).toBe('integrate');
+    });
+
+    it('decide_stage reaches the engine cleaned and complete; a bad one is refused with the field', async () => {
+      await call('decide_stage', { proceed: true, accept: [{ defectId: 'd1', reason: 'fine\u0003' }] });
+      expect(decided).toEqual([
+        { proceed: true, answers: [], accept: [{ defectId: 'd1', reason: 'fine' }], forUser: [], instructions: '' },
+      ]);
+      await expect(call('decide_stage', { proceed: 'yes' })).rejects.toThrow(/proceed/);
+      await expect(call('decide_stage', { proceed: true, accept: [{ defectId: 'd1', reason: ' ' }] })).rejects.toThrow(/accept\.0\.reason/);
+      expect(decided).toHaveLength(1);
+    });
+  });
+
+  it('a plan with agents is proposed with them, and a bad model names the ones to choose from', async () => {
+    const plan = { contract: 'Goal: agents', shared_branch: 'feature/a' };
+    expect(await call('propose_plan', { ...plan, spec: spec() })).toMatch(/must read and approve/);
+    const bad = spec();
+    bad.models.builder.model = 'nope';
+    await expect(call('propose_plan', { ...plan, spec: bad })).rejects.toThrow(/builder model.*haiku, sonnet/);
+    await call('propose_plan', { contract: 'Goal: x', spec: null });
   });
 });
