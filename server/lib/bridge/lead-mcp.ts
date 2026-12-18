@@ -122,9 +122,9 @@ export function createLeadMcpServer(
           .optional()
           .describe('Findings to leave as they are. Never a failed check, or a data or security finding.'),
         forUser: z
-          .array(z.object({ question: z.string(), options: z.array(z.string()), recommendation: z.string() }))
+          .array(z.object({ question: z.string(), options: z.array(z.string()), recommendation: z.string(), finding: z.string().optional() }))
           .optional()
-          .describe('Questions only the user can answer. For a change in a file of another agent, name the file with its path: seshmux then adds the options to allow it, or to send it to the owner.'),
+          .describe('Questions only the user can answer. When it is about an open finding, put its id in finding, one question for each, and give only ways to fix it as options: seshmux adds the option to leave it, and does what the user chooses. For a change in a file of another agent, name the file with its path: seshmux then adds the options to allow it, or to send it to the owner.'),
         sendTo: z.string().optional().describe('With proceed false: the key of the finished agent that gets the instructions, because it owns the files to change. One agent. Left out, they go to the foundation agent.'),
         instructions: z.string().optional().describe('For the agents of the next stage, or with proceed false for the agent that gets the work back.'),
         fix: z

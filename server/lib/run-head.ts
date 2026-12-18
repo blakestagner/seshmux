@@ -3,9 +3,9 @@
 // turns up there stops the run until the user says what to do with it. So do changes in its folder
 // that are in no commit: checks and reviewers read those files, and the next merge would mix with them.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Run, RunQuestion } from './runs';
-import { uncommitted } from './run-checks';
+import { contentsOf, hiddenFiles, uncommitted } from './run-checks';
 import { clean } from './task-agents';
 import type { Task } from './tasks';
 import { git } from './workspaces';
@@ -36,7 +36,11 @@ async function isUnmoved(run: Run): Promise<boolean> {
 
 /** Changes in the folder of the shared branch that nobody committed. No agent of the run works there. */
 async function strayFiles(run: Run): Promise<string[]> {
-  return (await uncommitted(run.dir)).filter((f) => !run.leftovers?.includes(f));
+  const [changed, hidden] = await Promise.all([uncommitted(run.dir, 'all'), hiddenFiles(run.dir)]);
+  // What the checks left is fine only while it is still exactly that.
+  const left = new Map(Object.entries(run.leftovers ?? {}));
+  const now = await contentsOf(run.dir, changed.filter((f) => left.has(f)));
+  return [...changed.filter((f) => !now[f] || now[f] !== left.get(f)), ...hidden.map((f) => `${f} (git is told to ignore changes in it)`)];
 }
 
 /** The folder is exactly the commit the run is at. If not, the next step asks the user. */
@@ -141,7 +145,7 @@ export async function checkHead(run: Run, tasks: Task[], checking = false): Prom
     }
     return true;
   }
-  const moved = stray.length ? `uncommitted ${stray.join(' ')}` : `${at.branch} ${at.folder}`;
+  const moved = stray.length ? `uncommitted ${createHash('sha256').update(stray.join('\0')).digest('hex')}` : `${at.branch} ${at.folder}`;
   if (asked?.moved !== moved) {
     run.questions = [await askAbout(run, at, stray, moved), ...run.questions.filter((q) => q !== asked)];
   }

@@ -1260,6 +1260,59 @@ describe('the review stage', () => {
     await expect(engine.decide('p', decision())).rejects.toThrow(/does not wait/);
   }, 120_000);
 
+  describe('a question about an open finding, with no rounds left', () => {
+    const askAbout = async (kind: string, over: Partial<StageDecision['forUser'][number]> = {}) => {
+      const { engine, waits } = await leftover(kind);
+      const [d] = waits.defects;
+      const question = { question: `Finding ${d.id}: which rule?`, options: ['Rule A', 'Rule B'], recommendation: '' };
+      await expect(engine.decide('p', decision({ forUser: [{ ...question, options: ['Rule A', 'Leave for later'] }] }))).rejects.toThrow(/seshmux adds "Leave it as it is"[^]*not "Leave for later"/);
+      await expect(engine.decide('p', decision({ forUser: [{ ...question, finding: 'nope' }] }))).rejects.toThrow(/no open finding nope/);
+      await engine.decide('p', decision({ proceed: false, instructions: 'Hold until the user answers', forUser: [{ ...question, ...over }] }));
+      const { id, questions } = await drive(engine, reaches('user'));
+      expect(questions).toMatchObject([{ finding: d.id, options: ['Rule A', 'Rule B', 'Leave it as it is'], text: expect.stringMatching(/Every other option starts the repair at once/) }]);
+      [told, asked] = [[], []];
+      return { engine, id, q: questions[0], d };
+    };
+    const statuses: string[] = [];
+    const follow = (done: (r: Run) => boolean) => (r: Run) => (statuses.push(r.status), done(r));
+    beforeEach(() => void (statuses.length = 0));
+
+    it('a way to fix it is the extra round, without another question', async () => {
+      const { engine, id, q } = await askAbout('data');
+      await engine.answer(id, q.id, 'Rule B\nand a test');
+      reply = () => undefined;
+      lead = () => ({});
+      await drive(engine, follow(reaches('ready')));
+      expect(statuses).not.toContain('exhausted');
+      expect(statuses).not.toContain('user');
+      expect(turns.a).toBe(4);
+      expect(toOwner()[0].text).toMatch(/src\/a\/x:1[^]*this answer of the user, which is final: "Rule B and a test"/);
+      expect(rechecks()).toHaveLength(1);
+    }, 120_000);
+
+    it('leaving it is accepted by the user, also for data, and starts no work', async () => {
+      const { engine, id, q, d } = await askAbout('data');
+      lead = () => ({});
+      await engine.answer(id, q.id, 'Leave it as it is\nnext month');
+      const end = await drive(engine, follow(reaches('ready')));
+      expect(statuses).not.toContain('exhausted');
+      expect(end.defects).toMatchObject([{ id: d.id, accepted: { by: 'user', reason: 'next month' } }]);
+      expect(turns.a).toBe(3);
+      expect(told.find((t) => t.to === 'lead')!.text).toMatch(/Do not ask about them again:\n- src\/a\/x:1/);
+    }, 120_000);
+
+    it('own words go to the lead, and accept nothing', async () => {
+      const { engine, id, q, d } = await askAbout('data');
+      await engine.answer(id, q.id, 'Leave for later');
+      const now = await drive(engine, reaches('lead'));
+      expect(now.defects[0].accepted).toBeUndefined();
+      await expect(engine.decide('p', decision({ noWork: 'later' }))).rejects.toThrow(new RegExp(`still open: ${d.id}`));
+      // It does not go round for ever when the lead only says no again.
+      await engine.decide('p', decision({ proceed: false, instructions: 'the user decides' }));
+      await drive(engine, reaches('exhausted'));
+    }, 120_000);
+  });
+
   it('the lead cannot accept a security finding; only the user can', async () => {
     const { engine, waits } = await leftover('security');
     await expect(engine.decide('p', decision({ accept: [{ defectId: waits.defects[0].id, reason: 'x' }] }))).rejects.toThrow(/Only the user/);
@@ -1432,6 +1485,11 @@ describe('the shared branch', () => {
     expect(readFileSync(join(asks.dir, 'mine.txt'), 'utf8')).toBe('mine');
     rmSync(join(asks.dir, 'mine.txt'));
 
+    git(asks.dir, 'update-index', '--assume-unchanged', 'verify.js'); // git status does not show this one
+    await engine.tick().then(engine.settled);
+    expect((await run()).questions[0].text).toContain('- verify.js (git is told to ignore changes in it)');
+    git(asks.dir, 'update-index', '--no-assume-unchanged', 'verify.js');
+
     const ready = await drive(engine, reaches('ready')); // by itself
     expect(ready.questions).toEqual([]);
     // Trying the result out does not make it less ready, but going on from there needs a clean folder.
@@ -1445,6 +1503,19 @@ describe('the shared branch', () => {
     expect(readFileSync(file, 'utf8')).toBe('bad');
     git(again.dir, 'commit', '-qam', 'by hand'); // kept: then it is a commit the run did not make
     expect((await drive(engine, (r) => /was changed by someone/.test(r.questions[0]?.text))).questions).toHaveLength(1);
+  }, 120_000);
+
+  it('what the checks left in the folder is fine, until someone changes it', async () => {
+    commit(repo, 'leaves.js', "require('fs').mkdirSync('out', { recursive: true }); require('fs').writeFileSync('out/log.txt', 'x')");
+    git(join(root, 'shared'), 'merge', '-q', '--ff-only', 'main');
+    await approve({ checks: [{ id: 'a', name: 'A', proves: 'a', command: 'node leaves.js' }, { id: 'look', name: 'Looks right', proves: 'layout' }] });
+    const { engine } = build();
+    const { id, dir } = await engine.startRun('p');
+    expect((await drive(engine, reaches('ready'))).results).toHaveLength(2); // the reviewer's answer counts too
+    writeFileSync(join(dir, 'out/log.txt'), 'changed');
+    lead = null;
+    await engine.askChange(id, 'x');
+    expect((await drive(engine, reaches('user'))).questions[0].text).toContain('- out/log.txt\n');
   }, 120_000);
 
   it('does not count what a reviewer said while the folder was not the commit', async () => {

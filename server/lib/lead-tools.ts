@@ -44,7 +44,7 @@ const Decision = z.object({
   answers: z.array(z.object({ question: line(1000), answer: line(2000), why: line(1000) })).max(20).default([]),
   accept: z.array(z.object({ defectId: line(200), reason: line(1000) })).max(50).default([]),
   forUser: z
-    .array(z.object({ question: line(1000), options: z.array(line(300)).max(6).default([]), recommendation: line(1000) }))
+    .array(z.object({ question: line(1000), options: z.array(line(300)).max(6).default([]), recommendation: line(1000), finding: line(200).optional() }))
     .max(10)
     .default([]),
   instructions: z.string().transform(clean).pipe(z.string().max(MESSAGE_MAX)).default(''),

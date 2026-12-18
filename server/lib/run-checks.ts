@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { PlanCheck, RunSpec } from './run-spec';
@@ -227,7 +227,7 @@ const LOCKFILES = new Set([
 ]);
 
 /** The files in `dir` that differ from its commit. `.seshmux` is seshmux's own. */
-export async function uncommitted(dir: string, untracked: 'normal' | 'no' = 'normal'): Promise<string[]> {
+export async function uncommitted(dir: string, untracked: 'normal' | 'no' | 'all' = 'normal'): Promise<string[]> {
   const status = await git(dir, [
     '--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', `--untracked-files=${untracked}`,
     '--ignore-submodules=none', '--', '.', ':(exclude).seshmux',
@@ -235,11 +235,25 @@ export async function uncommitted(dir: string, untracked: 'normal' | 'no' = 'nor
   return status.split('\0').filter(Boolean).map((l) => l.slice(3));
 }
 
+/** Files that git is told to ignore changes in. Lower case is assume-unchanged and S is skip-worktree: git status leaves both out. */
+export const hiddenFiles = async (dir: string): Promise<string[]> =>
+  (await git(dir, ['ls-files', '-v', '-z'])).split('\0').filter((l) => /^[a-zS] /.test(l)).map((l) => l.slice(2));
+
+/** What each of these files holds now. Not for folders, which are another repository. */
+export async function contentsOf(dir: string, files: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = Object.create(null);
+  for (const file of files) {
+    const at = path.join(dir, file);
+    const info = await lstat(at).catch(() => null);
+    if (info?.isSymbolicLink()) out[file] = `link ${await readlink(at)}`;
+    else if (info?.isFile()) out[file] = sha(await readFile(at));
+  }
+  return out;
+}
+
 /** Throws when what is on disk is not the commit, because a result would not be about it. */
 async function mustMatchCommit(dir: string, untracked: 'normal' | 'no'): Promise<void> {
-  const [flags, files] = await Promise.all([git(dir, ['ls-files', '-v', '-z']), uncommitted(dir, untracked)]);
-  // Lower case is assume-unchanged and S is skip-worktree: git status leaves both out.
-  const hidden = flags.split('\0').filter((l) => /^[a-zS] /.test(l)).map((l) => l.slice(2));
+  const [hidden, files] = await Promise.all([hiddenFiles(dir), uncommitted(dir, untracked)]);
   if (hidden.length) throw new Error(`git is told to ignore changes in: ${hidden.slice(0, 5).join(', ')}`);
   if (files.length) throw new Error(`The results would not count, because these are not committed: ${files.slice(0, 5).join(', ')}`);
 }

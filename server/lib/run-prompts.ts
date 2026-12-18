@@ -223,6 +223,7 @@ ${DEFECT_JSON}`;
 
 export function recheckPrompt(run: Run, contract: string, findings: Defect[], from: string, commit: string): string {
   const list = findings.map((d) => `- ${d.check}, ${d.location}, owner ${d.owner}: expected ${d.expected}; actual ${d.actual}${d.wanted ? ` (it follows from this final answer of the user, so only the change itself solves it: ${quoted(cut(d.wanted, 1000))})` : ''}`);
+  const left = run.defects.filter((d) => d.accepted && !d.failedCheck).map((d) => `- ${d.location}: ${quoted(cut(d.actual, 300))}`);
   return `Problems were found in this git worktree and then repaired. Look only at the repairs: \`git diff ${from} ${commit}\`. ${READ_ONLY}
 
 ${planText(run, contract)}
@@ -231,7 +232,7 @@ The agents:
 ${ownersText(run)}
 
 The problems:
-${cut(list.join('\n'), 9000) || '(none were open; only look for new ones)'}
+${cut(list.join('\n'), 9000) || '(none were open; only look for new ones)'}${left.length ? `\n\nThese were accepted as they are. Do not report them:\n${cut(left.join('\n'), 3000)}` : ''}
 
 For each one, read the code and decide whether it is really solved. Report the ones that are not, with the same check and location, and any new problem the repairs caused. If an agent explained in the code why a problem was wrong and you agree, leave it out. ${KINDS}
 
@@ -294,6 +295,7 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = []): 
   const head = run.asking.length
     ? `Agents in the run are blocked: ${run.asking.map((k) => nameOf(run, k)).join(', ')}. Answer their questions.`
     : `The ${run.stage} stage of the run is finished. Decide whether it goes on.`;
+  const left = run.defects.filter((d) => d.accepted?.by === 'user' && !d.failedCheck);
   const owners = run.spec.agents.filter((a) => run.agents[a.key]?.phase === 'merged');
   // The last time it is asked. Without reviewers there is no review stage.
   const last = !run.asking.length && run.stage === (run.spec.reviewers.length ? 'review' : 'integrate');
@@ -319,7 +321,10 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = []): 
       'Only the user can let the blocked agent change such a file itself. To ask for that, use forUser and name the file with its path, and seshmux adds the options.',
     reports.length && cut(reports.join('\n'), 8000),
     findings.length &&
-      `Findings that are still open:\n${cut(findings.map((d) => `- ${d.id} (${d.kind}, ${nameOf(run, d.owner)}) ${d.location}: ${d.actual}`).join('\n'), 5000)}\nTo go on, accept each one with a reason. You cannot accept one of kind data or security: then use proceed false, and the user decides.`,
+      `Findings that are still open:\n${cut(findings.map((d) => `- ${d.id} (${d.kind}, ${nameOf(run, d.owner)}) ${d.location}: ${d.actual}`).join('\n'), 5000)}\nTo go on, accept each one with a reason. You cannot accept one of kind data or security, or one that follows from an answer of the user. Ask the user about it in forUser, with its id in finding, and give only ways to fix it as options. seshmux adds the option to leave it and does what the user chooses, also when the rounds are used up.`,
+    !run.asking.length &&
+      left.length > 0 &&
+      `The user decided to leave these as they are. Do not ask about them again:\n${cut(left.map((d) => `- ${d.location}: ${d.actual}`).join('\n'), 3000)}`,
     last &&
       known.length > 0 &&
       `Known findings from the reviews of single agents. They do not stop the run, and the user can see them on the board. Put in lessons what is worth doing later, and ask in forUser if one should be fixed now. After the answer you are asked what must change:\n${cut(known.join('\n'), 5000)}`,

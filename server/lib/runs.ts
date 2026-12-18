@@ -59,6 +59,7 @@ export interface RunQuestion {
   agent?: string; // the answer goes to this agent
   check?: { id: string; commit: string }; // the answer is this check's result
   moved?: string; // someone else moved the shared branch to here, or changed files in its folder (run-head.ts)
+  finding?: string; // the open finding it is about: one option accepts it, the others have it repaired
   lost?: true; // about earlier answers that nobody acted on
   choices?: FileChoice[]; // those of `options` that are about files of other agents (run-files.ts)
 }
@@ -77,7 +78,7 @@ export interface StageDecision {
   proceed: boolean;
   answers: { question: string; answer: string; why: string }[];
   accept: { defectId: string; reason: string }[];
-  forUser: { question: string; options: string[]; recommendation: string }[];
+  forUser: { question: string; options: string[]; recommendation: string; finding?: string }[]; // `finding`: the id of the open one it is about
   instructions: string;
   fix?: { agent: string; location: string; problem: string; expected: string; answer?: number }[]; // becomes open findings of these agents. `answer`: the number in `answered`
   noWork?: string; // why what the user answered needs no change
@@ -110,7 +111,7 @@ export interface Run {
   startCommit: string;
   head: string; // where the shared branch must be: anything else is not the engine's doing
   heads: string[]; // every head of which all content was reviewed
-  leftovers?: string[]; // what the checks themselves left in the folder, uncommitted
+  leftovers?: Record<string, string>; // files the checks themselves left in the folder, uncommitted -> their content
   kept?: string; // the newest head the user kept; after it come only merges by the engine
   stage: Stage;
   status: RunStatus;

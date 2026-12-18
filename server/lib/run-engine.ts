@@ -17,7 +17,7 @@ import { getPlan, mergeTask, type Plan } from './plans';
 import type { ProviderId } from './providers/types';
 import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
-import { ApprovalChanged, commandsHash, runChecks, uncommitted } from './run-checks';
+import { ApprovalChanged, commandsHash, contentsOf, runChecks, uncommitted } from './run-checks';
 import { askAboutFiles, blockedAnswer, chooseFiles, offerFiles } from './run-files';
 import { checkGit, checkHead, isClean } from './run-head';
 import { addLessons, knownFindings, leadPrompt, nameOf, writeDecisions } from './run-prompts';
@@ -337,7 +337,8 @@ export function createRunEngine(deps: RunEngineDeps) {
       });
       if (setupError !== undefined) return (now) => block(now, `The setup command failed: ${setupError.slice(-1000)}`);
       const ids = new Set(results.map((r) => r.checkId));
-      const leftovers = await uncommitted(run.dir);
+      const left = await uncommitted(run.dir, 'all');
+      const leftovers = left.length > LEFT_MAX ? {} : await contentsOf(run.dir, left); // too many to look at again and again: then the user is asked
       return (now) => void Object.assign(now, { leftovers, results: [...now.results.filter((r) => !ids.has(r.checkId)), ...results] });
     } catch (e) {
       if (!(e instanceof ApprovalChanged)) throw e;
@@ -345,6 +346,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     }
   }
 
+  const LEFT_MAX = 200;
   const CHECKS_WAIT = 'The checks wait for the agent that is working in the folder of the shared branch.';
   const LEAD_GONE = 'The lead agent is closed. Reopen it, so that it can decide how the run goes on.';
   const LEAD_SILENT = 'The lead agent was asked twice and has not decided. Open its terminal.';

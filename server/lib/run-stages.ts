@@ -321,6 +321,29 @@ function ownerFor(run: Run, named: string | undefined): string | undefined {
   return key;
 }
 
+const LEAVE = 'Leave it as it is';
+// The lead must not write such an option itself: it would count as a way to fix it.
+const LEAVES = /^(no\b|leave|later|ignore|skip|not now|do nothing|postpone|defer|(accept|keep) (it|this|that|the finding)\b)|\b(for|until) later\b/i;
+
+/** What the lead asks the user. About an open finding, the choice itself decides, and not what the lead makes of it. */
+function questionsOf(run: Run, asked: StageDecision['forUser'], open: Defect[]): RunQuestion[] {
+  return asked.map(({ question, options, recommendation, finding }) => {
+    const plain = { id: randomUUID(), text: question, options, recommendation };
+    const about = run.asking.length || !canFix(run) ? [] : open.filter((d) => (finding ? d.id === finding : question.includes(d.id)));
+    if (finding && !about.length) throw new Error(`There is no open finding ${finding}`);
+    if (!about.length) return plain;
+    if (about.length > 1) throw new Error(`Ask about one finding in each question. This one names ${about.map((d) => d.id).join(', ')}.`);
+    const no = options.find((o) => LEAVES.test(o.trim()));
+    if (no) throw new Error(`seshmux adds "${LEAVE}" to a question about a finding. Give only ways to fix it as options, so not "${no}".`);
+    return {
+      ...plain,
+      finding: about[0].id,
+      options: [...(options.length ? options : ['Fix it now']), LEAVE],
+      text: `${question}\n\n"${LEAVE}" accepts this finding. Every other option starts the repair at once. Your own words go to the lead first.`,
+    };
+  });
+}
+
 /** Throws a message for the lead when it decides something that is not its to decide. */
 export function applyDecision(run: Run, d: StageDecision): void {
   const accept = d.accept.map(({ defectId, reason }) => {
@@ -336,8 +359,10 @@ export function applyDecision(run: Run, d: StageDecision): void {
   const back = !d.proceed || !!d.sendTo;
   const fixes = fixesOf(run, d.fix ?? []);
   if (fixes.length && back) throw new Error('With fix, use proceed true and no sendTo.');
-  if (!back && !run.asking.length && open.length && !fixes.length) {
-    throw new Error(`These findings are still open: ${open.map((x) => x.id).join(', ')}. Accept each one with a reason, or use proceed false.`);
+  const questions = questionsOf(run, d.forUser, open);
+  const uncovered = open.filter((x) => !questions.some((q) => q.finding === x.id));
+  if (!back && !run.asking.length && uncovered.length && !fixes.length) {
+    throw new Error(`These findings are still open: ${uncovered.map((x) => x.id).join(', ')}. Accept each one with a reason, ask the user about it in forUser, or use proceed false.`);
   }
   if (back && !d.instructions.trim()) throw new Error('Say in instructions what must change');
   const sendTo = back ? ownerFor(run, d.sendTo) : undefined;
@@ -357,9 +382,7 @@ export function applyDecision(run: Run, d: StageDecision): void {
     run.decisions.push({ from: run.stage, question: `Accepted: ${defect.location}, ${defect.actual}`, answer: 'Left as it is.', why: reason, by: 'lead', at });
   }
   for (const a of d.answers) run.decisions.push({ from: run.stage, ...a, by: 'lead', at });
-  run.questions.push(
-    ...d.forUser.map((q) => ({ id: randomUUID(), text: q.question, options: q.options, recommendation: q.recommendation })),
-  );
+  run.questions.push(...questions);
   if (unused.length && d.noWork) {
     run.decisions.push({ from: run.stage, question: `What has to change after the user's answer: ${unused.map((a) => a.answer).join('; ')}`, answer: 'Nothing.', why: d.noWork, by: 'lead', at });
   }
@@ -371,7 +394,7 @@ export function applyDecision(run: Run, d: StageDecision): void {
     run.defects.push(...fixes);
     run.decisions.push(...fixes.map((f) => ({ from: run.stage, question: `What to change in ${f.location}: ${f.actual}`, answer: f.expected, why: '', by: 'lead' as const, at })));
   }
-  run.answered = unused.length && !sendTo && !d.noWork ? unused : undefined;
+  run.answered = unused.length && d.forUser.length && !sendTo && !d.noWork ? unused : undefined;
   run.instructions = d.instructions;
   run.sendTo = sendTo;
   run.decided = back ? 'back' : fixes.length ? undefined : 'proceed'; // with a fix the stage goes on, and the lead is asked again after it
@@ -395,10 +418,10 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: st
     }
     Object.assign(state, { phase: 'working', message: answer(run, key), retried: true });
   }
+  // What it decided was before it knew the answer.
+  if (!asking.length && run.answered?.length && (decided === 'proceed' || canFix(run))) return askLead(run);
   if (decided === 'proceed') {
-    if (asking.length) return;
-    if (run.answered?.length) askLead(run); // what it decided was before it knew the answer
-    else nextStage(run);
+    if (!asking.length) nextStage(run);
     return;
   }
   if (stage === 'harness' && !asking.length) {
@@ -433,8 +456,6 @@ export function wish(run: Run, question: string, answer: string): void {
   askLead(run);
 }
 
-const LEAVE = 'Leave it as it is';
-
 /** A run from before answers were followed up can be ready without what the user asked for. Asks once. */
 export function askLost(run: Run, tasks: Task[]): void {
   // Or an agent was added for it, after the run was ready.
@@ -467,6 +488,17 @@ export async function useAnswer(run: Run, question: RunQuestion, answer: string,
   }
   if (question.lost) {
     if (choice !== LEAVE) wish(run, question.text, answer);
+    return;
+  }
+  const finding = question.finding && findings(run).find((d) => d.id === question.finding);
+  if (finding && question.options.includes(choice)) {
+    if (choice === LEAVE) finding.accepted = { by: 'user', reason: answer.split('\n').slice(1).join(' ').trim() || LEAVE };
+    else {
+      finding.wanted = answer;
+      run.reviewRounds = 0; // the answer is the extra round
+      if (run.stage === 'integrate') run.fixFrom = run.head;
+    }
+    run.decided = undefined; // the stage goes on with what is open now, and the lead is asked again after it
     return;
   }
   if (!question.agent && !question.check && !question.moved && !run.asking.length) {
