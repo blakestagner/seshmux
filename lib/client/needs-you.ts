@@ -59,7 +59,7 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[]): Need[] {
       );
     }
   } else if (status === 'lead') {
-    const lead = leads.find((l) => l.projectId === projectId && !l.closed);
+    const lead = leads.find((l) => l.projectId === projectId);
     if (!lead) out.push(need('lead', 'The run is waiting for its lead agent, which is closed'));
     else if (run.leadSilent) {
       out.push(need('lead', 'The lead agent was asked twice and has not decided how the run goes on', { ptyId: lead.ptyId }));
@@ -89,8 +89,8 @@ export function closedLeadActions(projectId: string, needs: Need[], runs: Run[])
   return {
     // Needs you offers it already when a run waits for this lead.
     reopen: !needs.some((n) => n.kind === 'lead' && n.projectId === projectId && !n.ptyId),
-    // A run needs it for its next decision.
-    forget: !runs.some((r) => r.projectId === projectId && r.status !== 'ready' && r.status !== 'stopped'),
+    // A run may need it until its branch is finished. The server refuses it then too.
+    forget: !runs.some((r) => r.projectId === projectId && r.status !== 'stopped'),
   };
 }
 

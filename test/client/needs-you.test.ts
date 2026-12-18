@@ -100,7 +100,8 @@ describe('needsYou for runs', () => {
     expect(actions([])).toEqual({ reopen: true, forget: true });
     expect(actions([run({ status: 'lead' })])).toEqual({ reopen: false, forget: false });
     expect(actions([run({})])).toEqual({ reopen: true, forget: false });
-    expect(actions([run({ status: 'ready' })])).toEqual({ reopen: true, forget: true });
+    expect(actions([run({ status: 'ready' })])).toEqual({ reopen: true, forget: false });
+    expect(actions([run({ status: 'stopped' })])).toEqual({ reopen: true, forget: true });
     expect(actions([run({ status: 'lead', projectId: 'q' })])).toEqual({ reopen: true, forget: true });
   });
 
