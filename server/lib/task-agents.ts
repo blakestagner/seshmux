@@ -30,9 +30,9 @@ export async function agentPtys(listLivePtys: ListLivePtys): Promise<Map<string,
 }
 
 /** Paste a message into an agent and press Enter. */
-export async function tell(write: WritePty, ptyId: string, text: string): Promise<void> {
+export async function tell(write: WritePty, ptyId: string, text: string, enterMs = 300): Promise<void> {
   await write(ptyId, memoryPaste(text));
   // Enter goes separately: sent with the paste, a TUI can take it as part of the text.
-  await new Promise((r) => setTimeout(r, 300));
+  await new Promise((r) => setTimeout(r, enterMs));
   await write(ptyId, '\r');
 }

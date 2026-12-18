@@ -62,6 +62,7 @@ export interface AgentStepDeps {
   onMerged?: () => void;
   quietMs: number;
   graceMs: number;
+  enterMs?: number;
 }
 
 const isMerged = (run: Run, commit: string) => isAncestor(run.dir, commit, run.head);
@@ -134,7 +135,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
   async function sendMessage(key: string, task: Task, ptyId: string, text: string): Promise<Apply> {
     // Asked again at the last moment: typed at a question, the text would answer it.
     if (deps.statusOf(ptyId) !== 'idle') return () => {};
-    await tell(deps.write, ptyId, text);
+    await tell(deps.write, ptyId, text, deps.enterMs);
     spoken.set(task.id, Date.now());
     idleSince.delete(task.id);
     return (now) => {

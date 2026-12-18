@@ -44,6 +44,7 @@ export interface RunEngineDeps {
   ask?: (dir: string, prompt: string, model: RunModel) => Promise<{ provider: ProviderId; text: string }>;
   quietMs?: number; // how long an agent must be idle before it counts as stopped
   graceMs?: number; // how long a closed terminal may take to come back, as after a restart
+  enterMs?: number; // between a message and its Enter, for a real terminal
   checkTimeoutMs?: number;
 }
 
@@ -393,7 +394,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     });
     run.leadTold.times += 1;
     await saveRun(run); // before typing, so that a restart can't ask it again and again
-    await tell(deps.write, lead.ptyId, text);
+    await tell(deps.write, lead.ptyId, text, deps.enterMs);
     leadIdleSince.delete(lead.token);
   }
 
