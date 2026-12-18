@@ -63,7 +63,12 @@ export function setCommands(run: Run, commands: NonNullable<AgentReport['command
     const given = commands.find((x) => x.checkId === c.id);
     return given ? { ...c, command: given.command, expect: given.expect } : c;
   });
-  if (JSON.stringify(next) !== JSON.stringify(run.commands)) run.commandsApproved = undefined;
+  const replaced = next.filter((c, i) => c.command !== run.commands[i].command || c.expect !== run.commands[i].expect).map((c) => c.id);
+  if (replaced.length) run.commandsApproved = undefined;
+  // What another command did says nothing about this one, not even on the same commit.
+  run.results = run.results.filter((r) => !replaced.includes(r.checkId));
+  run.accepted = run.accepted.filter((a) => !replaced.includes(a.checkId));
+  run.defects = run.defects.filter((d) => !d.failedCheck || !replaced.includes(d.check));
   run.commands = next;
 }
 

@@ -9,6 +9,7 @@ import { _resetPlansForTest, approvePlan, getPlan, proposePlan } from '../../ser
 import { createReviewer, defaultBase } from '../../server/lib/review';
 import { createRunEngine } from '../../server/lib/run-engine';
 import type { PlanAgent, RunSpec } from '../../server/lib/run-spec';
+import { setCommands } from '../../server/lib/run-stages';
 import { _resetRunsForTest, activeRun, listRuns, saveRun, type Run, type StageDecision } from '../../server/lib/runs';
 import { createStarter } from '../../server/lib/task-start';
 import { _resetTasksForTest, addTask, listTasks, removeTask, updateTask, type Task } from '../../server/lib/tasks';
@@ -579,6 +580,50 @@ describe('integrate', () => {
     await engine.answer(id, asks.questions[0].id, 'Yes\nLooked at it on my phone');
     expect((await drive(engine, reaches('ready'))).results).toMatchObject([{ checkId: 'look', ok: true, by: 'user' }]);
   }, 60_000);
+
+  describe('a harness that replaces its commands without a new commit', () => {
+    const harness = (commands: (turn: number) => Record<string, string>) => {
+      acts.h = ({ dir, turn }) => {
+        if (turn === 1) commit(dir, 'checks/a.js', "require('fs').accessSync('src/a/x')");
+        return { status: 'done', commands: Object.entries(commands(turn)).map(([checkId, command]) => ({ checkId, command, expect: 'fail' })) };
+      };
+      const ids = Object.keys(commands(1));
+      return approve({ repairRounds: 1, checks: ids.map((id) => ({ id, name: id, proves: id })), agents: [agent('h', { role: 'harness', owns: ['checks'] }), agent('a')] });
+    };
+    const blame = (check: string) => (p: string) =>
+      p.startsWith('Checks failed') ? { defects: [{ check, location: 'checks/a.js:1', expected: 'good', actual: 'bad', owner: 'h', kind: 'other' }] } : undefined;
+    const untilEnd = async (engine: ReturnType<typeof build>['engine']) => {
+      for (let i = 0; i < 10; i++) {
+        const now = await drive(engine, (r) => ['approve-commands', 'exhausted', 'ready'].includes(r.status));
+        if (now.status !== 'approve-commands') return now;
+        await approveNow(engine);
+      }
+      throw new Error('it asks again and again');
+    };
+
+    it('does not count the old pass', async () => {
+      await harness((turn) =>
+        turn === 1 ? { a: 'node checks/a.js', b: 'node -e "process.exit(1)"' } : { a: 'node -e "process.exit(1)"', b: has('src/a/x', 'good') },
+      );
+      reply = blame('b');
+      const { engine } = build();
+      await engine.startRun('p');
+      const end = await untilEnd(engine);
+      expect(end.status).toBe('exhausted');
+      expect(Object.fromEntries(end.results.map((r) => [r.checkId, r.ok]))).toEqual({ a: false, b: true });
+    }, 60_000);
+
+    it('does not count the old failure, nor that it was accepted', async () => {
+      await harness((turn) => ({ a: turn === 1 ? 'node -e "process.exit(1)"' : has('src/a/x', 'good') }));
+      reply = blame('a');
+      const { engine } = build();
+      await engine.startRun('p');
+      expect((await untilEnd(engine)).status).toBe('ready');
+      const now = await run();
+      setCommands(Object.assign(now, { accepted: [{ checkId: 'a', commit: now.head, reason: 'x' }] }), [{ checkId: 'a', command: now.commands[0].command!, expect: 'pass' }]);
+      expect(now).toMatchObject({ results: [], accepted: [], commandsApproved: undefined });
+    }, 60_000);
+  });
 
   it('a check that leaves a file behind blocks the run with its name', async () => {
     commit(repo, 'messy.js', "require('fs').writeFileSync('left.txt', 'x'); process.exit(1)");
