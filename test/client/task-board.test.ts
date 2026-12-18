@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { boardItems, botColors } from '../../lib/client/task-board';
 import type { Task } from '../../lib/client/api';
-import { rollup, type AgentCardData } from '../../lib/client/status-rollup';
+import { mergeLive, rollup, type AgentCardData } from '../../lib/client/status-rollup';
 
 const agent = (ptyId: string, ni: 'working' | 'waiting' | 'idle', unviewed = false): AgentCardData =>
   rollup([{ id: 'term-' + ptyId, kind: 'term', label: 'x', projectId: 'p', ptyId, ni, unviewed }]).cards[0];
@@ -42,6 +42,13 @@ it('an agent whose work was merged leaves the board until it does something', ()
   const merged = task('t', { state: 'done', merged: true, ptyId: 'a' });
   expect(columns([agent('a', 'idle', true)], [merged])).toEqual({ t: 'done' });
   expect(columns([agent('a', 'waiting')], [merged])).toEqual({ t: 'done', 'term-a': 'waiting' });
+});
+
+it('an agent without a tab gets a card that keeps its id when a tab opens, and joins its task', () => {
+  const [closed] = mergeLive([], [{ ptyId: 'a', cwd: '/x', tmuxName: null, projectId: 'p' }], { a: 'working' });
+  expect(columns([closed], [])).toEqual({ 'term-a': 'working' });
+  expect(columns([agent('a', 'working')], [])).toEqual({ 'term-a': 'working' });
+  expect(columns([closed], [task('t', { ptyId: 'a' })])).toEqual({ t: 'working' });
 });
 
 describe('botColors', () => {

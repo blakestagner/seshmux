@@ -5,7 +5,10 @@ import {
   removeDismissed,
   keepLiveDismissals,
   pruneDismissed,
+  openLive,
 } from '../../lib/client/dismissed';
+import { initialState, reducer } from '../../lib/client/store';
+import type { Project } from '../../lib/client/types';
 
 const KEY = 'seshmux-dismissed-ptys-v2';
 const LEGACY_KEY = 'seshmux-dismissed-ptys';
@@ -138,5 +141,21 @@ describe('pruning is only safe against a real daemon answer', () => {
     // ...which is why page.tsx skips the prune entirely unless the live list
     // came back authoritative.
     expect(keepLiveDismissals(['pty-3'], ['pty-3'])).toEqual(['pty-3']);
+  });
+});
+
+describe('openLive', () => {
+  it('opens a closed agent as the active tab and clears its dismissal', () => {
+    addDismissed('smx-1');
+    addDismissed('pty-9');
+    let state = initialState();
+    openLive(
+      { ptyId: 'pty-1', tmuxName: 'smx-1', cwd: '/repos/app', projectId: 'p1', sessionId: 's1', provider: 'codex' },
+      [{ id: 'p1', name: 'app', path: '/repos/app' } as Project],
+      (action) => void (state = reducer(state, action)),
+    );
+    expect(state.tabs).toMatchObject([{ id: 'term-pty-1', ptyId: 'pty-1', tmuxName: 'smx-1', projectId: 'p1', label: 'app', sessionId: 's1', provider: 'codex' }]);
+    expect(state.activeTab).toBe('term-pty-1');
+    expect(readDismissed()).toEqual(['pty-9']);
   });
 });

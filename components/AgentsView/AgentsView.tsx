@@ -1,15 +1,18 @@
 'use client';
 // Agents view (docs/todo/2026-07-10-agents-view.md): one kanban status board per
-// project over its saved tasks and LIVE sessions (open term tabs). A task and the agent
+// project over its saved tasks and every running agent, with or without a tab here. A task and the agent
 // working on it share one card, which slides when its column changes (task-board.ts).
-// Cards click through to their tab (tabs view), which focuses the tab and so
+// Cards click through to their tab (tabs view), opening one if needed, which focuses it and so
 // clears an agent's finished-unseen state (Spec 3).
 // Titles/durations join from session meta, fetched here for just the projects
-// that have live tabs (session lists live in Rail-local state, not the store).
+// that have running agents (session lists live in Rail-local state, not the store).
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAppState } from '../../lib/client/store';
-import { boardsByProject, rollup, type AgentCardData } from '../../lib/client/status-rollup';
+import { boardsByProject, mergeLive, rollup, type AgentCardData } from '../../lib/client/status-rollup';
+import { openLive } from '../../lib/client/dismissed';
+import { needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
+import type { NIStatus } from '../../lib/client/ws';
 import { boardItems, botColors, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
 import {
   deleteTask,
@@ -26,6 +29,7 @@ import {
   updateTask,
   type ActivityItem,
   type Lead,
+  type LiveSession,
   type Plan,
   type Task,
   type WorkspaceFinishMode,
@@ -33,6 +37,7 @@ import {
 import { useFlip } from '../../lib/client/use-flip';
 import type { SessionMeta } from '../../lib/client/types';
 import { customNameFor, useSessionNames } from '../../lib/client/session-names';
+import NeedsYou from '../NeedsYou/NeedsYou';
 import ReviewResult from '../ReviewResult/ReviewResult';
 import PlanModal from '../PlanModal/PlanModal';
 import TaskModal from '../TaskModal/TaskModal';
@@ -70,6 +75,8 @@ const LEAD_STATUS = { working: 'working', waiting: 'waiting for you', done: 'fin
 
 const QUIET_MS = 3 * 60_000;
 
+const PROJECT_KEY = 'seshmux-agents-project';
+
 // Agents whose terminal was opened here once, so closing that tab keeps it closed.
 const opened = new Set<string>();
 
@@ -95,9 +102,12 @@ function dur(card: AgentCardData, now: number): string | null {
 type AgentsViewProps = {
   touchPings: Record<string, number>; // page.tsx's per-session counter, bumped each time a transcript file grows
   taskPing: number; // bumped each time a saved task changes
+  live: LiveSession[]; // every running terminal
+  statuses: Record<string, NIStatus>; // by ptyId, from the events feed
+  onRefreshLive: () => void;
 };
 
-export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
+export default function AgentsView({ touchPings, taskPing, live, statuses, onRefreshLive }: AgentsViewProps) {
   const { state, dispatch } = useAppState();
   const [metaById, setMetaById] = useState<Map<string, SessionMeta>>(new Map());
   // Lazy clock: relative ages re-render every 30s while mounted, no per-second timers.
@@ -107,11 +117,19 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
     return () => clearInterval(t);
   }, []);
 
-  // Titles/durations: fetch session lists for just the projects with live tabs.
-  const projectIds = useMemo(
-    () => [...new Set(state.tabs.filter((t) => t.kind === 'term' && t.ptyId && t.projectId).map((t) => t.projectId!))],
-    [state.tabs],
-  );
+  useEffect(onRefreshLive, [onRefreshLive]);
+
+  // Custom session names (issue #63) override a card's auto title.
+  const sessionNames = useSessionNames();
+  const cards = mergeLive(rollup(state.tabs, metaById).cards, live, statuses, metaById).map((card) => ({
+    ...card,
+    title: customNameFor(sessionNames, card.provider, card.sessionId) ?? card.title,
+  }));
+
+  // Titles/durations: fetch session lists for just the projects with running agents, again
+  // when one gets a session, since a new chat has no title before that.
+  const projectIds = [...new Set(cards.flatMap((c) => c.projectId ?? []))];
+  const sessionKey = cards.map((c) => `${c.projectId}/${c.sessionId}`).sort().join(',');
   useEffect(() => {
     let cancelled = false;
     Promise.all(projectIds.map((id) => getSessions(id, { limit: 50 }).catch(() => [])))
@@ -125,9 +143,7 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectIds.join(',')]);
-
-  const { cards } = rollup(state.tabs, metaById);
+  }, [sessionKey]);
 
   // Also refetched when a terminal opens, closes or changes status: the server pairs each task
   // to its agent, and checks whether a review still matches the work.
@@ -253,13 +269,6 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
   const boardRef = useRef<HTMLDivElement>(null);
   useFlip(boardRef);
 
-  // Custom session names (issue #63) override the card's auto title.
-  const sessionNames = useSessionNames();
-  const cardTitle = (card: AgentCardData) => {
-    const tab = state.tabs.find((t) => t.id === card.tabId);
-    return customNameFor(sessionNames, tab?.provider, tab?.sessionId) ?? card.title;
-  };
-
   const projects = visibleProjects(state.projects);
   const taskModal = modal ? <TaskModal projects={projects} tasks={tasks ?? []} {...modal} onClose={() => setModal(null)} /> : null;
   const notice = error ? (
@@ -287,7 +296,42 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
     </span>
   ) : null;
 
-  if (cards.length === 0 && !tasks?.length) {
+  const items = boardItems(cards, tasks ?? [], leads);
+  const colors = botColors(items.map((i) => i.id), BOT_COLORS);
+  const needs = needsYou(items, plans);
+  const allBoards = boardsByProject(items, state.projects);
+
+  const [savedProject, setSavedProject] = useState(() => localStorage.getItem(PROJECT_KEY) ?? '');
+  const filterOptions = [...projects, ...allBoards.filter((b) => b.id && !projects.some((p) => p.id === b.id))];
+  // '' = all. Not cleared from storage when missing: the project list may still be loading.
+  const only = filterOptions.find((p) => p.id === savedProject);
+  const filter = only?.id ?? '';
+  const pickProject = (id: string) => {
+    setSavedProject(id);
+    localStorage.setItem(PROJECT_KEY, id);
+  };
+  const boards = only
+    ? [allBoards.find((b) => b.id === only.id) ?? { id: only.id, name: only.name, cards: [] }]
+    : allBoards;
+  const { here, elsewhere } = splitNeeds(needs, filter);
+  const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? (id || 'Other');
+
+  function openCard(ptyId: string) {
+    const tab = state.tabs.find((t) => t.kind === 'term' && t.ptyId === ptyId);
+    const session = live.find((l) => l.ptyId === ptyId);
+    if (tab) dispatch({ type: 'activateTab', id: tab.id });
+    else if (session) openLive(session, state.projects, dispatch);
+    else return;
+    dispatch({ type: 'setView', view: 'tabs' });
+  }
+  function resolveNeed({ id, kind, projectId, ptyId, taskId }: Need) {
+    if (kind === 'plan') setPlanFor({ id: projectId, name: projectName(projectId) });
+    else if (ptyId) openCard(ptyId);
+    else if (kind === 'waiting' && taskId) void act({ id: taskId }, () => sendTaskGoal(taskId));
+    else boardRef.current?.querySelector<HTMLElement>(`[data-flip-id="${CSS.escape(id)}"]`)?.focus();
+  }
+
+  if (cards.length === 0 && !tasks?.length && !needs.length) {
     return (
       <div className={styles.empty}>
         <div className={styles.mark}>◫</div>
@@ -406,9 +450,6 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
     );
   };
 
-  const items = boardItems(cards, tasks ?? [], leads);
-  const colors = botColors(items.map((i) => i.id), BOT_COLORS);
-
   const renderPlan = (project: { id: string; name: string }) => {
     const plan = plans.find((p) => p.projectId === project.id);
     const left = (tasks ?? []).filter((t) => plan?.dir && t.base === plan.branch && t.state === 'started').length;
@@ -444,7 +485,7 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
   };
 
   const renderItem = ({ id, task, agent, column }: BoardItem) => (
-    <div key={id} data-flip-id={id} className={styles.card}>
+    <div key={id} data-flip-id={id} tabIndex={-1} className={styles.card}>
       {agent ? renderAgent(id, agent, column, task) : null}
       {task && !agent ? (
         <div className={styles.cardMain}>
@@ -504,17 +545,14 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
     const items = (card.sessionId && activity[card.sessionId]) || [];
     const thought = items.filter((i) => i.kind !== 'tool').pop();
     const last = items[items.length - 1];
-    const open = expanded.has(card.tabId);
+    const open = expanded.has(card.ptyId);
     const quietMs = card.bucket === 'working' && last ? now - last.ts : 0;
     return (
       <>
         <button
           type="button"
           className={styles.cardMain}
-          onClick={() => {
-            dispatch({ type: 'activateTab', id: card.tabId });
-            dispatch({ type: 'setView', view: 'tabs' });
-          }}
+          onClick={() => openCard(card.ptyId)}
         >
           <span className={styles.cardTop}>
             {card.provider ? (
@@ -527,7 +565,7 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
               <StatusDot status={DOT[column]} size={7} />
             )}
             {column === 'lead' ? <span className={styles.leadTag}>Lead</span> : null}
-            <span className={task ? styles.goal : styles.cardTitle}>{task?.goal ?? cardTitle(card)}</span>
+            <span className={task ? styles.goal : styles.cardTitle}>{task?.goal ?? card.title}</span>
           </span>
           <span className={styles.cardMeta}>
             {card.branch ? (
@@ -555,7 +593,7 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
             onClick={() =>
               setExpanded((cur) => {
                 const next = new Set(cur);
-                if (!next.delete(card.tabId)) next.add(card.tabId);
+                if (!next.delete(card.ptyId)) next.add(card.ptyId);
                 return next;
               })
             }
@@ -606,8 +644,24 @@ export default function AgentsView({ touchPings, taskPing }: AgentsViewProps) {
           New task
         </Button>
         {leadPicker}
+        <label className={styles.filter}>
+          <span>Project</span>
+          <Select
+            options={[{ value: '', label: 'All projects' }, ...filterOptions.map((p) => ({ value: p.id, label: p.name }))]}
+            value={filter}
+            onChange={pickProject}
+          />
+        </label>
       </div>
-      {boardsByProject(items, state.projects).map((board) => (
+      <NeedsYou
+        needs={here}
+        elsewhere={elsewhere}
+        projectName={projectName}
+        busy={busy}
+        onAct={resolveNeed}
+        onShowAll={() => pickProject('')}
+      />
+      {boards.map((board) => (
         <section key={board.id} className={styles.project} aria-label={board.name}>
           <div className={styles.projectHead}>
             <h2 className={styles.projectName}>{board.name}</h2>

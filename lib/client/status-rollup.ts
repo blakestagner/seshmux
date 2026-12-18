@@ -7,13 +7,15 @@
 // you NOW" outranks "finished while you were away".
 'use client';
 
+import type { LiveSession } from './api';
 import type { Tab } from './store';
 import type { ProviderId, SessionMeta } from './types';
+import type { NIStatus } from './ws';
 
 export type AgentBucket = 'working' | 'waiting' | 'done' | 'idle';
 
 export interface AgentCardData {
-  tabId: string;
+  tabId?: string; // absent = no tab is open here for that agent
   ptyId: string;
   projectId?: string;
   sessionId?: string;
@@ -43,12 +45,9 @@ function bucketOf(tab: Tab): AgentBucket {
 }
 
 export function rollup(tabs: Tab[], sessionsById?: Map<string, SessionMeta>): Rollup {
-  const counts: Record<AgentBucket, number> = { working: 0, waiting: 0, done: 0, idle: 0 };
   const cards: AgentCardData[] = [];
   for (const tab of tabs) {
     if (tab.kind !== 'term' || !tab.ptyId) continue;
-    const bucket = bucketOf(tab);
-    counts[bucket] += 1;
     const meta = tab.sessionId ? sessionsById?.get(tab.sessionId) : undefined;
     cards.push({
       tabId: tab.id,
@@ -62,10 +61,48 @@ export function rollup(tabs: Tab[], sessionsById?: Map<string, SessionMeta>): Ro
       lastActivityTs: tab.lastStatusTs ?? meta?.mtime ?? null,
       startedAt: meta?.startedAt ?? null,
       durationMs: meta?.durationMs ?? null,
-      bucket,
+      bucket: bucketOf(tab),
     });
   }
-  return { counts, cards };
+  return { counts: countBuckets(cards), cards };
+}
+
+export function countBuckets(cards: AgentCardData[]): Record<AgentBucket, number> {
+  const counts: Record<AgentBucket, number> = { working: 0, waiting: 0, done: 0, idle: 0 };
+  for (const card of cards) counts[card.bucket] += 1;
+  return counts;
+}
+
+/** Adds a card for every running agent that has no tab here: its tab was closed, or it was
+ *  opened in another window. `statuses` is the events feed, which covers every live agent. */
+export function mergeLive(
+  cards: AgentCardData[],
+  live: LiveSession[],
+  statuses: Record<string, NIStatus>,
+  sessionsById?: Map<string, SessionMeta>,
+): AgentCardData[] {
+  const shown = new Set(cards.map((c) => c.ptyId));
+  const added = live
+    .filter((l) => l.kind !== 'scratch' && !shown.has(l.ptyId))
+    .map((l): AgentCardData => {
+      const meta = l.sessionId ? sessionsById?.get(l.sessionId) : undefined;
+      const branch = l.branch ?? meta?.branch ?? null;
+      return {
+        ptyId: l.ptyId,
+        projectId: l.projectId ?? l.cwd, // the same fallback its tab would get
+        sessionId: l.sessionId,
+        title: meta?.title || l.cwd.split(/[\\/]/).filter(Boolean).pop() || 'session',
+        provider: l.provider,
+        branch,
+        isWorkspace: !!branch?.startsWith('agent/'),
+        lastActivityTs: meta?.mtime ?? null,
+        startedAt: meta?.startedAt ?? null,
+        durationMs: meta?.durationMs ?? null,
+        // Not reported yet: 'working', as the server and a fresh tab assume.
+        bucket: statuses[l.ptyId] ?? 'working',
+      };
+    });
+  return [...cards, ...added];
 }
 
 export interface ProjectBoard<T> {

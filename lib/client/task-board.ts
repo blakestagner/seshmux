@@ -19,7 +19,7 @@ export interface BoardItem {
 function columnOf(task: Task | undefined, agent: AgentCardData | undefined): BoardColumn {
   if (!agent) {
     if (task?.state !== 'started') return 'todo';
-    return task.ptyId ? 'working' : 'review'; // ptyId but no card: running, its tab not open here yet
+    return task.ptyId ? 'working' : 'review'; // ptyId but no card: running, the live list is not here yet
   }
   if (task && !task.promptSent) return 'waiting'; // it needs you to send the goal
   if (agent.bucket === 'working' || agent.bucket === 'waiting') return agent.bucket;
@@ -37,17 +37,17 @@ export function boardItems(agents: AgentCardData[], tasks: Task[], leads: Lead[]
     if (task.state === 'done') {
       // Its agent, if any, is free again. One that seshmux finished by merging has nothing left
       // to show while it is quiet, so it doesn't come back as a card of its own.
-      if (agent && task.merged && (agent.bucket === 'idle' || agent.bucket === 'done')) taken.add(agent.tabId);
+      if (agent && task.merged && (agent.bucket === 'idle' || agent.bucket === 'done')) taken.add(agent.ptyId);
       return { id, projectId, task, column: 'done' };
     }
-    if (agent) taken.add(agent.tabId);
+    if (agent) taken.add(agent.ptyId);
     return { id, projectId, task, agent, column: columnOf(task, agent) };
   });
   for (const agent of agents) {
-    if (taken.has(agent.tabId)) continue;
+    if (taken.has(agent.ptyId)) continue;
     const lead = leads.find((l) => l.ptyId === agent.ptyId);
     items.push({
-      id: agent.tabId,
+      id: agent.tabId ?? 'term-' + agent.ptyId, // the id its tab would get, so opening it moves nothing
       projectId: lead?.projectId ?? agent.projectId,
       agent,
       column: lead ? 'lead' : columnOf(undefined, agent),

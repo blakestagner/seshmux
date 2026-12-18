@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, dismissalKey, type Tab } from '../lib/client/store';
 import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, startScratchTerminal, killScratchTerminal, endTermSession, type SearchHit, type LiveSession } from '../lib/client/api';
-import { pruneDismissed, readDismissed, removeDismissed } from '../lib/client/dismissed';
+import { openLive, pruneDismissed, readDismissed } from '../lib/client/dismissed';
 import { readTabLayout, persistTabLayout, orderByLayout, minimizedFromLayout, type TabLayoutEntry } from '../lib/client/tab-layout';
 import { openEventsSocket } from '../lib/client/ws';
 import {
@@ -14,7 +14,7 @@ import {
   sessionNamesSnapshot,
   useSessionNames,
 } from '../lib/client/session-names';
-import type { EventMessage } from '../lib/client/ws';
+import type { EventMessage, NIStatus } from '../lib/client/ws';
 import TopNav from '../components/TopNav/TopNav';
 import CustomizationsModal from '../components/CustomizationsModal/CustomizationsModal';
 import Rail from '../components/Rail/Rail';
@@ -62,6 +62,13 @@ import {
   type RightPaneRecord,
 } from '../lib/client/right-pane';
 import styles from './page.module.scss';
+
+// Raw agent status → the dot on its tab.
+const WS_STATUS: Record<NIStatus, 'live' | 'waiting' | 'done'> = {
+  working: 'live',
+  waiting: 'waiting',
+  idle: 'live',
+};
 
 // Right-pane tab labels (Stage 2). Insertion-ordered `open` drives strip order.
 const PANEL_LABELS: Record<string, string> = {
@@ -279,6 +286,39 @@ function AppShell() {
   // working apart from idle) so a working→idle/waiting transition can be
   // detected here and turned into markUnviewed + the notify-on-done trigger.
   const prevNIRef = useRef<Record<string, 'working' | 'waiting' | 'idle'>>({});
+
+  // Every running terminal, with or without a tab here, and every agent's status: what the
+  // Agents view and the top counter show beyond this window's own tabs.
+  const [live, setLive] = useState<LiveSession[]>([]);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const [statuses, setStatuses] = useState<Record<string, NIStatus>>({});
+  const liveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveSeqRef = useRef(0);
+  // Batched: one reconnect replays a status per agent.
+  const refreshLive = useCallback(() => {
+    if (liveTimerRef.current) return;
+    liveTimerRef.current = setTimeout(() => {
+      liveTimerRef.current = null;
+      const seq = ++liveSeqRef.current;
+      getLive()
+        .then((r) => {
+          // An older reply must not win, and "could not ask" is not "nothing is running".
+          if (seq === liveSeqRef.current && liveIsAuthoritative(r)) setLive(r.live);
+        })
+        .catch(() => {}); // keep the last list; the next event retries
+    }, 300);
+  }, []);
+  const openPtys = state.tabs.flatMap((t) => (t.kind === 'term' && t.ptyId ? [t.ptyId] : [])).join(',');
+  useEffect(refreshLive, [refreshLive, openPtys]);
+  // A tab that opens on a running agent missed its status events. Until the next one it would
+  // show as working, whatever the agent is doing.
+  useEffect(() => {
+    for (const t of state.tabs) {
+      const ni = t.kind === 'term' && t.ptyId && !t.ni ? statuses[t.ptyId] : undefined;
+      if (ni) dispatch({ type: 'setTermStatus', ptyId: t.ptyId!, status: WS_STATUS[ni], ni });
+    }
+  }, [state.tabs, statuses, dispatch]);
 
   // Remember the view across reloads (UI preference → localStorage, same
   // posture as dismissed-ptys). Restored via dispatch AFTER mount (not in
@@ -525,9 +565,6 @@ function AppShell() {
             sessionId: s.sessionId,
             branch: s.branch ?? null,
           });
-          // The socket replays every status on connect, often before this tab existed to take it.
-          const ni = prevNIRef.current[s.ptyId];
-          if (ni) dispatch({ type: 'setTermStatus', ptyId: s.ptyId, status: WS_STATUS[ni], ni });
           // Teams v1 (Task 6) reload case: a rehydrated live tab carries no
           // isTeamLead marker (getLive()'s LiveSession has no team field) — one-shot
           // check per rehydrated session so a reloaded team-lead tab re-arms its
@@ -596,11 +633,6 @@ function AppShell() {
     // Live events: needs-input status → tab dots, ctx → statusbar meter. On every
     // (re)connect the server replays status for ALL live PTYs, so dots self-heal
     // after a server restart with no page reload.
-    const WS_STATUS: Record<'working' | 'waiting' | 'idle', 'live' | 'waiting' | 'done'> = {
-      working: 'live',
-      waiting: 'waiting',
-      idle: 'live',
-    };
     const client = openEventsSocket(
       (e) => {
       setRestarting(e.event === 'server-restarting');
@@ -608,7 +640,11 @@ function AppShell() {
         case 'status': {
           dispatch({ type: 'setTermStatus', ptyId: e.ptyId, status: WS_STATUS[e.status], ni: e.status, ts: Date.now() });
 
+          setStatuses((cur) => (cur[e.ptyId] === e.status ? cur : { ...cur, [e.ptyId]: e.status }));
+
           const tab = tabsRef.current.find((t) => t.kind === 'term' && t.ptyId === e.ptyId);
+          // Opened in another window, or perhaps gone: an exit is reported as 'idle' too.
+          if (!tab && (e.status === 'idle' || !liveRef.current.some((l) => l.ptyId === e.ptyId))) refreshLive();
           // `repo` is the raw tab label (Jump reopens a tab with it — a custom name
           // must never be baked into a label, or clearing it could not revert);
           // `shown` is the OS-notification text: the custom session name when set.
@@ -679,6 +715,8 @@ function AppShell() {
           if (tab && tab.sessionId !== e.sessionId) {
             dispatch({ type: 'setTabSession', tabId: tab.id, sessionId: e.sessionId });
           }
+          const known = liveRef.current.find((l) => l.ptyId === e.ptyId);
+          if (!known?.projectId || known.sessionId !== e.sessionId) refreshLive();
           break;
         }
         // session-new/touch: also consumed by the rail.
@@ -734,6 +772,7 @@ function AppShell() {
       // event-based reset above never fires and the banner stuck forever.
       () => {
         setRestarting(false);
+        refreshLive();
         // Resync names on every (re)connect: a rename made while this socket was
         // down (server restart) would otherwise never reach this page.
         void resyncSessionNames();
@@ -754,7 +793,7 @@ function AppShell() {
       client.close();
       document.removeEventListener('visibilitychange', handleVisible);
     };
-  }, [dispatch]);
+  }, [dispatch, refreshLive]);
 
   // closeTab is dispatched from Tabs.tsx and TerminalPane.handleFinish (not
   // routed through page.tsx), so prune the right-pane record via effect: any tab
@@ -799,19 +838,7 @@ function AppShell() {
         const { live } = await getLive();
         const s = live.find((l) => l.ptyId === next.ptyId);
         if (s) {
-          // Un-dismiss so the reopened tab isn't immediately skipped on reload.
-          removeDismissed(dismissalKey(s));
-          const proj = state.projects.find((p) => p.id === s.projectId || p.path === s.cwd);
-          dispatch({
-            type: 'openTerm',
-            ptyId: s.ptyId,
-            tmuxName: s.tmuxName,
-            projectId: proj?.id ?? s.projectId ?? s.cwd,
-            label: next.repo !== 'A session' ? next.repo : proj?.name ?? s.cwd.split('/').filter(Boolean).pop() ?? 'session',
-            provider: s.provider ?? proj?.provider,
-            sessionId: s.sessionId,
-            branch: s.branch ?? null,
-          });
+          openLive(s, state.projects, dispatch, next.repo !== 'A session' ? next.repo : undefined);
         }
       } catch {
         /* best-effort — worst case the toast just pops */
@@ -1057,6 +1084,8 @@ function AppShell() {
     <div className={styles.shell}>
       {restarting ? <div className={styles.restartBanner}>Updating — reconnecting…</div> : null}
       <TopNav
+        live={live}
+        statuses={statuses}
         onPickHit={handlePickHit}
         onOpenCustomizations={() => setCustOpen({})}
         onOpenMenu={isMobile && mobileScreen !== 'sessions' ? () => setDrawerOpen(true) : undefined}
@@ -1130,7 +1159,7 @@ function AppShell() {
             </div>
           ) : view === 'agents' ? (
             <div className={styles.pane}>
-              <AgentsView touchPings={touchPings} taskPing={taskPing} />
+              <AgentsView touchPings={touchPings} taskPing={taskPing} live={live} statuses={statuses} onRefreshLive={refreshLive} />
             </div>
           ) : pair ? (
             // Linked-pair split: source LEFT, linked RIGHT, 50/50. Both panes

@@ -1,4 +1,9 @@
 'use client';
+import type { Dispatch } from 'react';
+import type { LiveSession } from './api';
+import { dismissalKey, type Action } from './store';
+import type { Project } from './types';
+
 // The tab-dismissal list ('seshmux-dismissed-ptys') — one home for the key, so
 // the three call sites (endTermSession, boot rehydrate, jumpToWaiting) can't
 // drift apart on its semantics.
@@ -87,4 +92,20 @@ export function pruneDismissed(liveKeys: string[]): string[] {
   const kept = keepLiveDismissals(cur, liveKeys);
   if (kept.length !== cur.length) write(kept);
   return kept;
+}
+
+/** Opens a running agent that has no tab here, and clears its dismissal so a reload keeps it. */
+export function openLive(s: LiveSession, projects: Project[], dispatch: Dispatch<Action>, label?: string): void {
+  removeDismissed(dismissalKey(s));
+  const proj = projects.find((p) => p.id === s.projectId) ?? projects.find((p) => p.path === s.cwd);
+  dispatch({
+    type: 'openTerm',
+    ptyId: s.ptyId,
+    tmuxName: s.tmuxName,
+    projectId: proj?.id ?? s.projectId ?? s.cwd,
+    label: label ?? proj?.name ?? s.cwd.split(/[\\/]/).filter(Boolean).pop() ?? 'session',
+    provider: s.provider ?? proj?.provider,
+    sessionId: s.sessionId,
+    branch: s.branch ?? null,
+  });
 }

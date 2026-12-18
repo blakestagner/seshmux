@@ -69,7 +69,8 @@
   min-width: 0;
   transition: border-color 0.15s;
 
-  &:hover {
+  &:hover,
+  &:focus { // Needs you puts the focus here
     border-color: var(--accent);
   }
 }
@@ -245,6 +246,20 @@ button.cardMain,
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+.filter {
+  @include t-sub;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+
+  select {
+    min-width: 0; // a long project name must not widen a narrow screen
+  }
 }
 
 .leadPicker {
