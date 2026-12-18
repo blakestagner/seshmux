@@ -113,6 +113,7 @@ export interface Run {
   asking: string[]; // the blocked agents the lead is asked about; empty = the whole stage
   decided?: 'proceed' | 'back';
   leadTold?: { token: string; times: number };
+  leadSilent?: true; // it was asked twice and went quiet without deciding
   instructions: string; // from the lead, for the current stage
   startedAt: number;
 }

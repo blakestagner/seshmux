@@ -445,6 +445,23 @@ describe('agents', () => {
     expect((await listTasks()).length).toBe(1);
   }, 60_000);
 
+  it('opens no second agent when the closed one came back by itself', async () => {
+    acts.a = () => {};
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await engine.settled();
+    const before = live;
+    live = [];
+    await drive(engine, reaches('blocked'));
+    live = before; // restored after a restart, before the user pressed Try again
+    await engine.resume(id);
+    await drive(engine, (r) => !r.agents.a.stuck && !r.agents.a.relaunch);
+    live = [];
+    await drive(engine, reaches('blocked')); // closed again: the user decides again
+    expect(started).toEqual(['a']);
+  }, 60_000);
+
   it('a review with only unverified checks merges inside a run', async () => {
     reply = (p) => (p.startsWith('Review another') ? { checks: [{ n: 1, result: 'unverified', evidence: '' }], defects: [] } : undefined);
     await approve();
@@ -800,6 +817,27 @@ describe('what stops a run', () => {
     await engine.resume(id);
     expect((await drive(engine, (r) => r.status === 'lead' && !!r.note)).note).toMatch(/lead agent is closed/);
     lead = () => ({});
+    await drive(engine, reaches('ready'));
+  }, 60_000);
+
+  it('remembers that the lead went quiet without deciding, until it decides or another one is asked', async () => {
+    await approve();
+    lead = () => null;
+    let token = 'one';
+    const { engine } = build({ leadPty: async () => (lead ? { ptyId: 'lead', token } : null) });
+    await engine.startRun('p');
+    const asked = () => told.filter((t) => t.to === 'lead').length;
+    await drive(engine, () => asked() === 2);
+    expect((await run()).leadSilent).toBeUndefined(); // it may still be busy with the second one
+    await drive(engine, (r) => !!r.leadSilent);
+    expect(asked()).toBe(2);
+    token = 'two';
+    await drive(engine, () => asked() === 3);
+    expect(await run()).not.toHaveProperty('leadSilent');
+    await drive(engine, (r) => !!r.leadSilent);
+    lead = () => ({});
+    await engine.decide('p', { proceed: true, answers: [], accept: [], forUser: [], instructions: '' });
+    expect(await run()).not.toHaveProperty('leadSilent');
     await drive(engine, reaches('ready'));
   }, 60_000);
 

@@ -30,7 +30,7 @@ export const findings = (run: Run): Defect[] => run.defects.filter((d) => !d.fai
 const keyOf = (run: Run, role: 'harness' | 'foundation') => run.spec.agents.find((a) => a.role === role)?.key;
 
 export function askLead(run: Run, asking: string[] = []): void {
-  Object.assign(run, { status: 'lead', asking, leadTold: undefined, note: undefined });
+  Object.assign(run, { status: 'lead', asking, leadTold: undefined, leadSilent: undefined, note: undefined });
 }
 
 function exhausted(run: Run, note: string): void {
@@ -280,6 +280,7 @@ export function applyDecision(run: Run, d: StageDecision): void {
   run.decided = d.proceed ? 'proceed' : 'back';
   run.status = run.questions.length ? 'user' : 'running';
   run.note = undefined;
+  run.leadSilent = undefined;
 }
 
 /** Does what the lead decided, once the user answered what it passed on. `blocked` = the agents it was asked about. */

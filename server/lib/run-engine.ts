@@ -345,10 +345,15 @@ export function createRunEngine(deps: RunEngineDeps) {
     const lead = await deps.leadPty(run.projectId);
     if (!lead) {
       run.note = LEAD_GONE;
+      run.leadSilent = undefined;
       return;
     }
     if (run.note === LEAD_GONE) run.note = undefined;
-    if (run.leadTold?.token !== lead.token) run.leadTold = { token: lead.token, times: 0 }; // another lead knows nothing yet
+    if (run.leadTold?.token !== lead.token) {
+      run.leadTold = { token: lead.token, times: 0 }; // another lead knows nothing yet
+      run.leadSilent = undefined;
+      if (run.note === LEAD_SILENT) run.note = undefined;
+    }
     if (deps.statusOf(lead.ptyId) !== 'idle') {
       leadIdleSince.delete(lead.token);
       return;
@@ -357,6 +362,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     if (times && Date.now() - leadIdle(lead.token) < 8 * quietMs) return;
     if (times >= 2) {
       run.note = LEAD_SILENT;
+      run.leadSilent = true;
       return;
     }
     const text = leadPrompt(run, stages.findings(run));

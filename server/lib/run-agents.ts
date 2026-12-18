@@ -226,6 +226,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
           return null;
         }
         closedSince.delete(task.id);
+        state.relaunch = undefined; // it came back by itself, as after a restart
         const status = deps.statusOf(ptyId);
         if (status !== 'idle') idleSince.delete(task.id);
         // Without its goal yet, the user must press Send goal: it may be asking them something.
