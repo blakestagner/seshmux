@@ -684,7 +684,7 @@ describe('workspaces.list — worktrees created outside seshmux', () => {
   });
 });
 
-describe('workspaces.remove merge when the branch changes the hooks', () => {
+describe('workspaces.remove merge runs no git hooks', () => {
   const HOOK = (marker: string) => `#!/bin/sh\necho ran > "${marker}"\n`;
   const marker = () => join(configDir, 'hook-ran').split(path.sep).join('/');
 
@@ -729,15 +729,16 @@ describe('workspaces.remove merge when the branch changes the hooks', () => {
     expect(result.hooksNote).toBeTruthy();
   });
 
-  it('runs the hooks as before when the branch leaves them alone', async () => {
+  it('runs no hook that was there before either, and says so', async () => {
     git(repo, ['config', 'core.hooksPath', '.githooks']);
     commit(repo, '.githooks/pre-merge-commit', HOOK(marker()));
-    // Changed on main after the branch started: not something the merge brings.
-    const { dir } = await ws.create(repo);
-    commit(repo, '.githooks/post-commit', 'exit 0\n');
-    commit(dir, 'feature.txt', 'x\n');
-    const result = await ws.remove(dir, { mode: 'merge' });
-    expect(existsSync(marker())).toBe(true);
+    const result = await finish('feature.txt', 'x\n');
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toMatch(/Git hooks were not run/);
+  });
+
+  it('says nothing in a project without hooks', async () => {
+    const result = await finish('feature.txt', 'x\n');
     expect(result.hooksNote).toBeUndefined();
   });
 });

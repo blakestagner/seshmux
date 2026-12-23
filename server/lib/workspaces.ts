@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, readdir, readlink, rename, realpath, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -137,7 +137,7 @@ export async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 // Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks, and neither
-// does a merge the user asks for when the branch changes them. Windows has no
+// does the merge of a workspace the user finishes. Windows has no
 // /dev/null, so there it is a folder that is never made. fsmonitor can name a program to run, too.
 const NO_HOOKS =
   process.platform === 'win32' ? path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`) : '/dev/null';
@@ -145,44 +145,20 @@ const gitWithoutHooks = (cwd: string, args: string[]) =>
   git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...args]);
 
 /**
- * Whether merging `branch` into `project` changes a file that git then runs as a hook, with the
- * user's rights. Agents write branches. Throws when git can't answer, so nothing is merged.
+ * Whether the project has git hooks at all, only to say that they were not run. A wrong answer costs
+ * a note, never a hook that runs: the merge below runs none, whatever this finds.
  */
-async function changesHooks(project: string, branch: string): Promise<boolean> {
-  const top = await canon((await git(project, ['rev-parse', '--show-toplevel'])).trim());
-  const hooks = path.resolve(top, (await git(top, ['rev-parse', '--git-path', 'hooks'])).trim());
-  // husky's folder is generated and ignored. Its files only run the tracked ones one level up.
-  const husky = path.basename(hooks) === '_' && path.basename(path.dirname(hooks)) === '.husky';
-  const folder = husky ? path.dirname(hooks) : hooks;
-  // The folder, or a hook in it, can be a link to a tracked file.
-  const run = [folder, await canon(folder)];
-  for (const dir of new Set([folder, hooks])) {
-    const entries = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
-      if (e.code === 'ENOENT') return [];
-      throw e;
-    });
-    for (const entry of entries) {
-      if (!entry.isSymbolicLink()) continue;
-      const link = path.join(dir, entry.name);
-      run.push(await realpath(link).catch(async () => path.resolve(dir, await readlink(link)))); // may not exist yet
-    }
+async function hasHooks(project: string): Promise<boolean> {
+  try {
+    const hooks = path.resolve(project, (await git(project, ['rev-parse', '--git-path', 'hooks'])).trim());
+    return (await readdir(hooks)).some((name) => !name.endsWith('.sample') && name !== '.gitignore');
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
   }
-  // Lower case: on macOS and Windows, .GitHooks and .githooks are the same folder.
-  const inTree = run
-    .map((p) => path.relative(top, p))
-    .filter((rel) => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-    .map((rel) => gitPath(rel).toLowerCase());
-  const within = (file: string, dir: string) => !dir || file === dir || file.startsWith(`${dir}/`);
-  const changed = await git(top, ['diff', '--name-only', '--no-renames', '-z', `HEAD...${branch}`]);
-  return changed
-    .toLowerCase()
-    .split('\0')
-    .filter(Boolean)
-    .some((file) => inTree.some((hook) => within(file, hook) || within(hook, file)));
 }
 
 export const HOOKS_NOTE =
-  'Git hooks were not run for this merge, because the branch changes them. Review them, then run them yourself.';
+  "Git hooks were not run for this merge: the branch can change them. Run them yourself if you rely on them."
 
 /**
  * PRESERVE, don't guess. `git worktree remove` deletes gitignored files (even without
@@ -619,8 +595,10 @@ export async function remove(
     const parentWasMidMerge = await git(record.project, ['rev-parse', '--verify', 'MERGE_HEAD'])
       .then(() => true)
       .catch(() => false);
-    if (await changesHooks(record.project, record.branch)) hooksNote = HOOKS_NOTE;
-    const run = hooksNote ? gitWithoutHooks : git;
+    // Never with hooks: agents write the branch, and which of its files git would run as a hook
+    // (links, husky, lefthook) is a list that can only be got wrong.
+    if (await hasHooks(record.project)) hooksNote = HOOKS_NOTE;
+    const run = gitWithoutHooks;
     try {
       await run(record.project, ['merge', '--no-ff', record.branch]);
     } catch (e) {
@@ -632,6 +610,7 @@ export async function remove(
       }
       throw e;
     }
+    if (!hooksNote && (await hasHooks(record.project))) hooksNote = HOOKS_NOTE; // the branch brought them
     // Merge succeeded and (per the guards above) the worktree holds no tracked edits and the
     // branch's commits are now in the parent. Move its ignored files AND untracked files to
     // safety, then force-remove: a plain remove refuses on untracked leftovers, which would
