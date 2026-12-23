@@ -12,6 +12,7 @@ import { dial } from './daemon-client';
 import { addEntry } from './lib/live-ledger';
 import { LEAD_SERVER, listLeads, writeLeadConfig } from './lib/leads';
 import { checkRunFolder } from './lib/run-folder';
+import { writeScopeFor } from './lib/file-scope';
 import { whichBin } from './lib/which';
 import { getProviders } from './lib/providers/types';
 import { encodeProjectId } from './lib/store/scan';
@@ -169,6 +170,14 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
   }
   if (model) args = provider.commands.withModel(args, model);
   if (noSubagents) args = provider.commands.withoutSubagents(args);
+  if (inRun && !leadToken && provider.commands.withFileScope) {
+    try {
+      const scope = await writeScopeFor(inRun);
+      if (scope) args = provider.commands.withFileScope(args, scope);
+    } catch (e) {
+      console.error('[seshmux] the file scope is not enforced for this agent:', e); // the review still checks
+    }
+  }
   if (resolved) args[0] = resolved;
 
   // Auto tmux tier when tmux is present (tier-2 persistence).

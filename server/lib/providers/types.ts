@@ -55,6 +55,8 @@ export interface ProviderCommands {
   withoutSubagents(argv: string[]): string[];
   /** Without the tools that change files. A lead hands out work, so it needs a provider that has this. */
   withoutEditing?(argv: string[]): string[];
+  /** Refuses, while the agent works, edits outside the files listed in `scopeFile` (lib/file-scope.ts). */
+  withFileScope?(argv: string[], scopeFile: string): string[];
   // Headless (non-interactive) argv for the agent bridge. Binary names + sandbox flags live
   // here (hard rule 3) — the bridge caller only does execFile/output-capture, no CLI knowledge.
   // Both put the untrusted text AFTER a `--` end-of-options separator so it can't smuggle a flag.

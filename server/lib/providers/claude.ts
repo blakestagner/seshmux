@@ -35,6 +35,7 @@ import {
   refreshHookScript,
   uninstallHooks,
 } from './status-hooks';
+import { writeScopeHook } from './scope-hook';
 import {
   scanHooksJson,
   scanInstructionFiles,
@@ -243,6 +244,7 @@ export class ClaudeProvider implements AgentProvider {
     withModel: ([bin, ...rest], model) => [bin, `--model=${model}`, ...rest],
     withoutSubagents: (argv) => withoutTools(argv, 'Agent,Task,Workflow'),
     withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit,MultiEdit'),
+    withFileScope: ([bin, ...rest], scopeFile) => [bin, `--settings=${writeScopeHook(scopeFile)}`, ...rest],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.

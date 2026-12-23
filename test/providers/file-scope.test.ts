@@ -1,0 +1,99 @@
+// The hook that keeps a run agent's edits inside its files: the real script, spawned with stdin, and
+// the same cases given to the review's rule.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ClaudeProvider } from '../../server/lib/providers/claude';
+import { outsideFiles } from '../../server/lib/review';
+
+const claudeProvider = new ClaudeProvider();
+let root: string;
+let dir: string;
+let scope: string;
+let settings: string;
+let hook: { command: string; args: string[] };
+
+const owns = ['src/a', 'README.md'];
+const frozen = ['shared', 'src/a/api.ts'];
+const granted = ['src/b/one.ts'];
+
+beforeAll(() => {
+  root = mkdtempSync(path.join(tmpdir(), 'scope hook '));
+  dir = path.join(root, 'tree');
+  mkdirSync(path.join(dir, 'src', 'a'), { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  writeFileSync(path.join(dir, '.gitignore'), 'dist/\n');
+  symlinkSync(dir, path.join(root, 'link'), 'junction');
+  scope = path.join(root, 'task.json');
+  writeFileSync(scope, JSON.stringify({ dir, owns, frozen, granted }));
+  const argv = claudeProvider.commands.withFileScope!(['claude', '--', 'goal'], scope);
+  expect(argv).toEqual(['claude', expect.stringMatching(/^--settings=/), '--', 'goal']);
+  settings = argv[1].slice('--settings='.length);
+  const [group] = JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse;
+  expect(group.matcher).toBe('Edit|Write|MultiEdit|NotebookEdit');
+  hook = group.hooks[0];
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const run = (input: object | string, args = hook.args) =>
+  spawnSync(hook.command, args, { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
+/** The reason it was refused with, or null when it goes through. */
+const refused = (file: string, key = 'file_path', args?: string[]): string | null => {
+  const out = run({ cwd: dir, tool_name: 'Write', tool_input: { [key]: file } }, args);
+  expect(out.status).toBe(0);
+  if (!out.stdout) return null;
+  const said = JSON.parse(out.stdout).hookSpecificOutput;
+  expect(said).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+  return said.permissionDecisionReason;
+};
+
+describe('the file scope hook', () => {
+  const cases = [
+    'src/a/x.ts', 'src/a', 'src/a/deep/new.ts', 'README.md', 'src/b/one.ts', // its own or granted
+    'src/ab/x.ts', 'src/b/two.ts', 'package.json', 'shared/types.ts', 'src/a/api.ts', 'readme.md',
+  ];
+
+  it('decides as the review does', async () => {
+    const outside = await outsideFiles({ owns, dir } as never, { from: 'f', commit: 'c', frozen, granted }, async () => cases);
+    expect(outside).toContain('shared/types.ts');
+    expect(cases.filter((f) => refused(path.join(dir, f)))).toEqual(outside);
+  });
+
+  it('names the file and says to report blocked', () => {
+    const why = refused(path.join(dir, 'src', 'b', 'two.ts'))!;
+    expect(why).toContain('src/b/two.ts');
+    expect(why).toContain('another agent of this run');
+    expect(why).toContain('"status":"blocked"');
+  });
+
+  it('reads notebook paths, relative paths and links', () => {
+    expect(refused(path.join(dir, 'n.ipynb'), 'notebook_path')).toContain('n.ipynb');
+    expect(refused('package.json')).toContain('package.json');
+    expect(refused(path.join(root, 'link', 'package.json'))).toContain('package.json');
+  });
+
+  it('leaves alone what the review does not see', () => {
+    for (const f of [path.join(dir, '.seshmux', 'report.json'), path.join(dir, 'dist', 'out.js'), path.join(root, 'notes.md')]) {
+      expect(refused(f)).toBeNull();
+    }
+  });
+
+  it('fails open', () => {
+    const file = path.join(dir, 'package.json');
+    const bad = path.join(root, 'bad.json');
+    writeFileSync(bad, '{');
+    for (const other of [path.join(root, 'none.json'), bad]) expect(refused(file, 'file_path', [hook.args[0], other])).toBeNull();
+    for (const input of ['not json', {}, { tool_input: {} }]) {
+      expect(run(input)).toMatchObject({ status: 0, stdout: '' });
+    }
+  });
+
+  it('counts a grant at once', () => {
+    const file = path.join(dir, 'package.json');
+    expect(refused(file)).not.toBeNull();
+    writeFileSync(scope, JSON.stringify({ dir, owns, frozen, granted: ['package.json'] }));
+    expect(refused(file)).toBeNull();
+  });
+});

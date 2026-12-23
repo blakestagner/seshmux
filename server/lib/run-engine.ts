@@ -23,6 +23,7 @@ import { checkGit, checkHead, isClean, mergedSince } from './run-head';
 import { addLessons, knownFindings, leadPrompt, suggested, nameOf, writeDecisions } from './run-prompts';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
+import { writeScopes } from './file-scope';
 import { activeRun, isSendBack, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
 import { agentPtys, clean, tell, type ListLivePtys, type WritePty } from './task-agents';
 import * as store from './tasks';
@@ -90,6 +91,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     if (run.commandsApproved) for (const d of run.decisions) if (isSendBack(d)) d.settled = true;
     if (JSON.stringify(run) === before) return;
     await saveRun(run);
+    await writeScopes(run, await store.listTasks()).catch((e) => console.error('[seshmux] could not update the file scopes:', e));
     deps.onChanged();
   }
 

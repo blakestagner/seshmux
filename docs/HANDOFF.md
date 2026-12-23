@@ -40,6 +40,7 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 | `runs.ts` | The `Run` type and `runs.json`, one run per project |
 | `run-spec.ts` | The structured part of a plan: reading and validating it |
 | `run-checks.ts` | Running approved commands, and the hash their approval is tied to |
+| `file-scope.ts` | The files each agent may change, saved for the hook that refuses other edits while it works |
 | `run-report.ts` | Reading `.seshmux/report.json`, which each run agent writes |
 | `run-folder.ts` | Which folders a run uses: any session opened there follows the plan, and their worktrees can't be finished |
 | `run-files.ts` | What the user can choose when an agent needs a file of another agent |
@@ -108,7 +109,7 @@ Runs:
 - Codex exits on a feature name it doesn't know. A version without `multi_agent_v2` would not start a run agent.
 - Approval does not cover project code that a check runs, such as the tests behind `npm test`.
 - `.env` and other ignored files are not copied into worktrees, so checks that need them fail.
-- File ownership is checked at review with git. It is not enforced while an agent works.
+- While an agent works, file ownership is only enforced for Claude's editing tools (a PreToolUse hook passed with `--settings`, `providers/scope-hook.ts`, fed by `file-scope.ts`). Shell commands and Codex agents are only checked at review. The hook fails open, also when the user's settings have `disableAllHooks`.
 - Plan with agents also closes the chat's side shells, and takes at least 2.5 seconds, because the resumed chat must stay open that long to count.
 - Reopening a closed lead does not check that it stays open. Leads saved before their folder was recorded are resumed from the project folder.
 - Run worktrees are kept until the user removes them.

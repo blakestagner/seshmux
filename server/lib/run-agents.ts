@@ -4,6 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
+import { frozenFor } from './file-scope';
 import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, outsideIn, readHead, reviewWork } from './review';
 import { followMerge, isAncestor, isClean } from './run-head';
 import { decisionsText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
@@ -76,8 +77,7 @@ export async function scopeOf(run: Run, key: string, task: Task, commit: string)
   const othersOnly = run.heads.includes(run.head) || (!!run.kept && (await isAncestor(run.dir, run.kept, start)));
   const ref = othersOnly && !(await isMerged(run, commit)) ? run.head : start;
   const from = await forkPoint(task.dir!, ref, commit);
-  const frozen = run.spec.agents.filter((a) => a.role !== 'builder' && a.key !== key).flatMap((a) => a.owns);
-  return { from, commit, frozen, granted: run.agents[key].granted };
+  return { from, commit, frozen: frozenFor(run, key), granted: run.agents[key].granted };
 }
 
 export function createAgentSteps(deps: AgentStepDeps) {

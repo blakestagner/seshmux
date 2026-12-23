@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { readSeshmuxFile, replaceSeshmuxFile } from './git-stats';
+import { getProviders } from './providers/types';
 import { asData, closingJson, grantedText } from './review';
 import type { CheckResult } from './run-checks';
 import type { PlanCheck, ReviewerKind } from './run-spec';
@@ -64,7 +65,7 @@ function harnessText(checks: PlanCheck[]): string {
 }
 
 /** What an agent of a run is told besides its task and the plan. */
-export async function runBrief(task: Pick<Task, 'id' | 'projectId' | 'runId' | 'role'>): Promise<string> {
+export async function runBrief(task: Pick<Task, 'id' | 'projectId' | 'runId' | 'role' | 'provider'>): Promise<string> {
   const run = await activeRun(task.projectId);
   if (!run || run.id !== task.runId) return '';
   const key = Object.keys(run.taskIds ?? {}).find((k) => run.taskIds[k] === task.id);
@@ -72,6 +73,8 @@ export async function runBrief(task: Pick<Task, 'id' | 'projectId' | 'runId' | '
     task.role === 'harness' && harnessText(run.commands),
     task.role === 'foundation' &&
       'You build what the other agents depend on. Include a short document that describes its interfaces. After this is merged, your files are frozen for everyone else.',
+    (await getProviders()).find((p) => p.id === task.provider)?.commands.withFileScope &&
+      'While you work, your editing tools refuse changes to files that are not yours.',
     decisionsText(run),
     run.instructions && `From the lead, for this stage:\n${run.instructions}`,
     (run.instructions || run.decisions.length > 0) && ownFiles(run, key),

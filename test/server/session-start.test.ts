@@ -361,7 +361,10 @@ describe('startSession ledger add', () => {
       withoutSubagents: ([bin, ...rest]: string[]) => [bin, 'alone', ...rest],
     };
     const claude = makeProvider(true);
-    Object.assign(claude.commands, commands);
+    const scoped: string[] = [];
+    Object.assign(claude.commands, commands, {
+      withFileScope: (argv: string[], file: string) => (scoped.push(file), argv),
+    });
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([claude, { ...claude, id: 'codex' }]);
     const { startSession } = await import('../../server/session-start');
@@ -378,7 +381,8 @@ describe('startSession ledger add', () => {
       fs.symlinkSync(dir, link, 'junction');
       const { id } = await addTask({ projectId: 'p', goal: 'g', checks: [], provider: 'claude', model: 'haiku', runId: 'r', role: 'builder' });
       await updateTask(id, { dir });
-      const run = (status: string) => saveRun({ id: 'r', projectId: 'p', status } as never);
+      const planned = { spec: { agents: [] }, taskIds: { a: id }, agents: {} };
+      const run = (status: string) => saveRun({ id: 'r', projectId: 'p', status, ...planned } as never);
       const args = async (over: object) => {
         await startSession({ projectPath: dir, provider: 'claude', ...over });
         return spawnCalls.at(-1)!.args.slice(1);
@@ -394,7 +398,11 @@ describe('startSession ledger add', () => {
         expect(await args({ projectPath })).toEqual(['alone', 'model=haiku']);
       }
       expect(await args({ model: 'opus' })).toEqual(['alone', 'model=opus']);
+      // Every launch in the run's folder is held to its files, and none outside it.
+      expect(new Set(scoped.map((f) => path.basename(f)))).toEqual(new Set([`${id}.json`]));
+      const held = scoped.length;
       for (const projectPath of [root, path.join(root, 'tree-2')]) expect(await args({ projectPath })).toEqual([]);
+      expect(scoped).toHaveLength(held);
 
       const before = spawnCalls.length;
       await expect(args({ provider: 'codex' })).rejects.toThrow(/approved plan uses claude/);
