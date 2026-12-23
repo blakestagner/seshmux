@@ -143,6 +143,8 @@ export async function parseTask(
   return out;
 }
 
+const HEAD_KEPT_MS = 5000;
+
 export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps = {}) {
   const resolveRepo = deps.resolveRepo ?? defaultResolveRepo;
   const isProvider = deps.isProvider ?? defaultIsProvider;
@@ -155,9 +157,25 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
   const check = deps.checkModel ?? checkModel;
   const parse = (body: Body, saved?: ProviderId) => parseTask(body, isProvider, check, saved);
   const agentPtys = () => findAgentPtys(listLivePtys);
-  /** True when the reviewed commit is no longer what a merge would take. */
+  // Every open board asks for the list again and again, and each answer costs two git calls. By review
+  // too, so that a new one is never judged by a commit read before it.
+  const heads = new Map<string, { at: number; head: ReturnType<typeof readHead> }>();
+  const headOf = (dir: string, reviewed: string) => {
+    const key = `${dir}\0${reviewed}`;
+    for (const [k, h] of heads) if (Date.now() - h.at >= HEAD_KEPT_MS) heads.delete(k);
+    const known = heads.get(key);
+    if (known) return known.head;
+    const entry = { at: Infinity, head: (deps.readHead ?? readHead)(dir) }; // shared while git runs
+    heads.set(key, entry);
+    entry.head.then(
+      () => (entry.at = Date.now()),
+      () => heads.delete(key),
+    );
+    return entry.head;
+  };
+  /** True when the reviewed commit is no longer what a merge would take. Up to 5 seconds old. */
   const isStale = async (t: Task) => {
-    const now = await (deps.readHead ?? readHead)(t.dir!).catch(() => null);
+    const now = await headOf(t.dir!, t.review!.commit).catch(() => null);
     return !now || now.dirty || now.commit !== t.review!.commit;
   };
   /** The projects whose lead agent is running now. */

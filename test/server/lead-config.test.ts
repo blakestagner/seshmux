@@ -29,6 +29,7 @@ it('gives a lead the tools of this checkout when no seshmux launched the server'
     }).finally(() => child.kill());
     for (const name of ['propose_plan', 'decide_stage', 'start_agent']) expect(tools).toContain(`"name":"${name}"`);
     const listed = tools.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 2).result.tools;
+    expect(tools).not.toMatch(/"enum":\["claude"/); // which agents there are is for the server to say
     const fields = listed.find((t: { name: string }) => t.name === 'decide_stage').inputSchema.properties;
     const of = (key: string) => Object.keys(fields[key].items.properties).sort().join(' ');
     // Does the server count on a new field? Then raise LEAD_TOOLS, or leads that are open now are asked for what they don't have.

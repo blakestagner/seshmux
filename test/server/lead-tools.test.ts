@@ -162,8 +162,8 @@ describe('lead tools', () => {
   });
   it('messages only its own agents, and only while they are idle', async () => {
     const id = await started(true);
-    await call('message_agent', { id, message: 'go on\u0003' });
-    expect(written).toEqual(['\u001b[200~go on\u001b[201~', '\r']);
+    await call('message_agent', { id, message: '!go on\u0003' });
+    expect(written).toEqual(['\u001b[200~Message from the lead agent:\n\n!go on\u001b[201~', '\r']);
     for (const s of ['waiting', 'working'] as const) {
       status = s;
       await expect(call('message_agent', { id, message: 'yes' })).rejects.toThrow(/only take a message while idle/);

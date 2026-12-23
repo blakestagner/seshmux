@@ -70,7 +70,7 @@ export function createStarter(deps: StarterDeps) {
     // Saved, so its prompts stay the same after the run ends.
     const standalone = task.standalone || (!task.runId && !!run) || undefined;
     const base = kept ? task.base : plan?.dir && !standalone ? plan.branch : undefined;
-    const { dir, branch } = kept ?? (await ws.create(repo, { base }));
+    const { dir, branch } = kept ?? (await ws.create(repo, { base, noHooks: !!task.runId }));
     // Saved before the spawn, so a failed launch can be retried in the same worktree.
     await store.updateTask(id, { dir, branch, base, standalone });
     if (task.runId) await ensureSeshmuxIgnored(dir); // its report must not end up in a commit

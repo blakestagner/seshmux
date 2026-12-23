@@ -29,8 +29,22 @@ export async function agentPtys(listLivePtys: ListLivePtys): Promise<Map<string,
   return byDir;
 }
 
-/** Paste a message into an agent and press Enter. */
+/**
+ * Paste a message into an agent and press Enter. A first character such as "!" or "/" would make the
+ * agent's program run it as a command, so a text that does not start with a letter or digit gets a line before it.
+ */
 export async function tell(write: WritePty, ptyId: string, text: string, enterMs = 300): Promise<void> {
+  const body = clean(text);
+  if (!body) return;
+  await enter(write, ptyId, /^[\p{L}\p{N}]/u.test(body) ? body : `Message from seshmux:\n${body}`, enterMs);
+}
+
+/** Types a command of the agent's own program, such as the provider's compactCommand. Never for text from anyone else. */
+export async function typeCommand(write: WritePty, ptyId: string, command: string, enterMs = 300): Promise<void> {
+  await enter(write, ptyId, clean(command), enterMs);
+}
+
+async function enter(write: WritePty, ptyId: string, text: string, enterMs: number): Promise<void> {
   await write(ptyId, memoryPaste(text));
   // Enter goes separately: sent with the paste, a TUI can take it as part of the text.
   await new Promise((r) => setTimeout(r, enterMs));

@@ -26,13 +26,18 @@ export interface MemoryPasteOpts {
 /**
  * Wrap a pack for `sendRef`.
  *
- * Any stray bracketed-paste markers already inside the text are stripped first: a record
- * carrying an END marker would otherwise close the paste early and turn the remainder into
- * live keystrokes. Record text is control-stripped at write time (memory/store.ts), so this
- * is defence in depth rather than the primary guard.
+ * Paste markers inside the text go first, then every other control character but newline and
+ * tab: a record carrying an END marker would otherwise close the paste early and turn the
+ * remainder into live keystrokes. Removing the markers alone is not enough, because what is
+ * left around one can form another. Without ESC there can be none.
  */
 export function memoryPaste(text: string, opts: MemoryPasteOpts = {}): string {
-  const body = text.split(PASTE_START).join('').split(PASTE_END).join('').replace(/\s+$/, '');
+  const body = text
+    .split(PASTE_START).join('')
+    .split(PASTE_END).join('')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+    .replace(/\s+$/, '');
   if (!body) return '';
   return PASTE_START + body + PASTE_END + (opts.submit ? CR : '');
 }

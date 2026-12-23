@@ -27,8 +27,8 @@ export const INSTRUCTIONS = `You are the lead agent for this project in seshmux.
 - Send back specific problems: the file, what you expected and what you saw. If the same problem comes back twice, change the approach or ask the user. An idle agent is not a finished one: read its result against its checks.`;
 
 const model = z
-  .object({ provider: z.enum(['claude', 'codex']), model: z.string() })
-  .describe('For example {"provider":"claude","model":"sonnet"}. An unknown model is refused with the list to choose from.');
+  .object({ provider: z.string(), model: z.string() })
+  .describe('provider = the id of an agent on this machine, as in agent in list_agents. An unknown model is refused with the list to choose from.');
 
 const spec = z.object({
   why: z.string().describe('One or two sentences: why this many agents.'),
@@ -151,12 +151,12 @@ export function createLeadMcpServer(
         files: z
           .array(z.string())
           .optional()
-          .describe('The files and folders it may change, relative to the project. Leave out for read-only work.'),
+          .describe('The files and folders it may change, relative to the project. Leave out for read-only work: during a run, an agent without files may change nothing.'),
         after: z
           .array(z.string())
           .optional()
           .describe('Ids of agents whose work must be done before this one starts.'),
-        agent: z.enum(['claude', 'codex']).optional().describe('During a run, the plan decides the agent and model.'),
+        agent: z.string().optional().describe('The id of another agent on this machine. Left out, it is one of your own kind. During a run, the plan decides the agent and model.'),
       },
     },
     (args) => run('start_agent', args),

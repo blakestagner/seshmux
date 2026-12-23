@@ -336,12 +336,24 @@ export async function checkSeshmuxFolder(repo: string): Promise<void> {
   if (info && !info.isDirectory()) throw new Error(`${dir} is a link or a file, not a folder. Remove it, then try again.`);
 }
 
-/** The text of a file directly in .seshmux. Empty when it is missing or reached through a link. */
+const SESHMUX_FILE_MAX = 1024 * 1024;
+
+/** The text of a file directly in .seshmux, up to 1 MB. Empty when it is missing or reached through a link. */
 export async function readSeshmuxFile(repo: string, name: string): Promise<string> {
   const file = path.join(repo, '.seshmux', name);
   try {
     await checkSeshmuxFolder(repo);
-    return (await lstat(file)).isFile() ? await readFile(file, 'utf8') : '';
+    const info = await lstat(file);
+    if (!info.isFile()) return '';
+    const fh = await open(file, 'r');
+    try {
+      const buf = Buffer.alloc(Math.min(info.size, SESHMUX_FILE_MAX));
+      let size = 0;
+      for (let n = 1; n && size < buf.length; size += n) ({ bytesRead: n } = await fh.read(buf, size, buf.length - size));
+      return buf.toString('utf8', 0, size);
+    } finally {
+      await fh.close();
+    }
   } catch {
     return '';
   }

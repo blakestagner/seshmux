@@ -21,7 +21,7 @@ describe('agents', () => {
     const { engine } = build();
     await engine.startRun('p');
     await drive(engine, reaches('ready'));
-    expect(rig.told.some((t) => t.text.includes('lib/shared - changed, but this task may not change it'))).toBe(true);
+    expect(rig.told.some((t) => t.text.includes('"lib/shared" - changed, but this task may not change it'))).toBe(true);
     expect(git(rig.repo, 'show', 'feature/x:lib/shared')).toBe('good');
   }, 120_000);
 

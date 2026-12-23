@@ -376,7 +376,7 @@ describe('work on a shared branch', () => {
       commit(dir, 'a.txt', 'from one\nfrom two\n');
     };
     await review(two.id);
-    expect(written[0]).toContain('- a.txt');
+    expect(written[0]).toContain('- "a.txt"');
     expect(await get(two.id)).toMatchObject({ state: 'done', merged: true, review: { attempt: 2 } });
     const shared = (await getPlan('p'))!.dir!;
     expect(readFileSync(join(shared, 'a.txt'), 'utf8')).toBe('from one\nfrom two\n');

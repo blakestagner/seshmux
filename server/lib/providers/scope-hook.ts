@@ -38,7 +38,7 @@ try {
     !outside &&
     !file.startsWith('.seshmux/') && // its report goes there
     !granted.includes(file) &&
-    ((owns.length && !isOwned(file, owns)) || isOwned(file, frozen)) &&
+    (!isOwned(file, owns) || isOwned(file, frozen)) && // owning nothing, it may change nothing
     // The review only sees what git does, so an ignored file is not held back. 1 = not ignored.
     spawnSync('git', ['check-ignore', '-q', '--', file], { cwd: root, windowsHide: true }).status === 1
   ) {

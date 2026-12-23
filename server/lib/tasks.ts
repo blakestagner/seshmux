@@ -33,7 +33,7 @@ export interface Task {
   branch?: string;
   // false = the agent is open but has not been given the goal yet.
   promptSent?: boolean;
-  // The files and folders its agent may change, relative to the repo. Empty = no limit.
+  // The files and folders its agent may change, relative to the repo. Empty = no limit, but in a run = nothing.
   owns?: string[];
   after?: string[]; // ids of the tasks that must be done before this one starts
   queued?: boolean; // the user pressed Start; it starts by itself once those are done
@@ -164,16 +164,19 @@ export function taskPrompt(
     : 'what you verified and what you did not.';
   const owns = task.owns?.length
     ? `\n\nYou may read anything, but change only these, because other agents own the rest:\n${task.owns.map((p) => `- ${p}`).join('\n')}`
-    : '';
+    : task.runId
+      ? '\n\nYou may read anything, but no file is yours to change, so change nothing. Put what you found in the summary of your report.'
+      : '';
+  // Never the goal first: an agent's program runs a prompt that starts with "!" or "/" as a command.
   if (task.runId) {
     return (
-      `${task.goal}${checks}${owns}${plan}${more && `\n\n${more}`}\n\n` +
+      `Your task:\n\n${task.goal}${checks}${owns}${plan}${more && `\n\n${more}`}\n\n` +
       `You are in your own git worktree on branch ${task.branch}${from}. Commit your work to this branch. Do not merge it or push it.\n\n` +
       REPORT_HOW
     );
   }
   return (
-    `${task.goal}${checks}${owns}${plan}\n\n` +
+    `Your task:\n\n${task.goal}${checks}${owns}${plan}\n\n` +
     `You are in your own git worktree on branch ${task.branch}${from}. Commit your work to this branch. ` +
     `Do not merge it or push it. If the intent is unclear, or the work needs something outside what you were given, stop and ask instead of guessing. When you finish, say ${report}`
   );

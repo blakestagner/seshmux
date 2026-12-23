@@ -8,7 +8,7 @@ import { scopeOf } from './run-agents';
 import { answerPrompt, nameOf, ownerDidItPrompt, sendBackPrompt } from './run-prompts';
 import { reopen } from './run-stages';
 import type { FileChoice, Run, RunQuestion } from './runs';
-import { asData, fixPrompt, MAX_ATTEMPTS, onlyOutside, outsideFiles, outsideIn, readHead } from './review';
+import { asData, fileName, fixPrompt, MAX_ATTEMPTS, onlyOutside, outsideFiles, outsideIn, readHead } from './review';
 import { isOwned, type Task } from './tasks';
 import { git } from './workspaces';
 
@@ -113,7 +113,7 @@ export async function askAboutFiles(run: Run, tasks: Task[]): Promise<boolean> {
     });
     run.questions.push({
       id: randomUUID(), agent: key, options: [], recommendation: '',
-      text: `${nameOf(run, key)} changed files of other agents, and its review rejects that every time: ${outside.join(', ')}. What should happen with them?\n\nIt says: ${state.report.summary.slice(0, 1000)}`,
+      text: `${nameOf(run, key)} changed files of other agents, and its review rejects that every time: ${outside.map((f) => (UNSAFE.test(f) ? fileName(f) : f)).join(', ')}. What should happen with them?\n\nIt says: ${state.report.summary.slice(0, 1000)}`,
     });
     asked = true;
   }

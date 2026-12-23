@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { cp, mkdir, readFile, readdir, rename, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createJsonStore } from './json-store';
 import { configDir } from '../daemon-client';
@@ -137,6 +138,11 @@ export async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileP('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 });
   return stdout;
 }
+
+// Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks. The folder
+// is never made: git finds no hooks there, on every platform, and /dev/null is no path on Windows.
+const NO_HOOKS = path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`);
+const gitWithoutHooks = (cwd: string, args: string[]) => git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, ...args]);
 
 /**
  * PRESERVE, don't guess. `git worktree remove` deletes gitignored files (even without
@@ -319,10 +325,10 @@ export async function defaultBranch(repoPath: string): Promise<string> {
 let createQueue: Promise<unknown> = Promise.resolve();
 
 // `base` = start from this branch instead of the default one. `branch` = use this name instead
-// of a generated one; it must not exist yet.
+// of a generated one; it must not exist yet. `noHooks` = for a run, not asked for by the user.
 export function create(
   repoPath: string,
-  opts: { base?: string; branch?: string } = {},
+  opts: { base?: string; branch?: string; noHooks?: boolean } = {},
 ): Promise<{ dir: string; branch: string }> {
   const run = createQueue.then(
     () => createOne(repoPath, opts),
@@ -334,7 +340,7 @@ export function create(
 
 async function createOne(
   repoPath: string,
-  opts: { base?: string; branch?: string },
+  opts: { base?: string; branch?: string; noHooks?: boolean },
 ): Promise<{ dir: string; branch: string }> {
   if (!(await isGitRepo(repoPath))) {
     throw new Error(`not a git repo: ${repoPath}`);
@@ -365,7 +371,7 @@ async function createOne(
 
   await mkdir(path.dirname(dir), { recursive: true });
   const defBranch = await base;
-  await git(repoPath, ['worktree', 'add', dir, '-b', branch, defBranch]);
+  await (opts.noHooks ? gitWithoutHooks : git)(repoPath, ['worktree', 'add', dir, '-b', branch, defBranch]);
 
   // Store the REALPATH (symlinks resolved), not the raw join()'d dir: git
   // itself reports worktree paths canonicalized (macOS /tmp -> /private/tmp,
@@ -642,11 +648,11 @@ async function mergeOne(dir: string, branch: string, commit: string, message: st
     throw new Error(`The shared branch has uncommitted changes. Commit or undo them in ${dir} first.`);
   }
   try {
-    await git(dir, ['merge', '--no-ff', '-m', message, commit]);
+    await gitWithoutHooks(dir, ['merge', '--no-ff', '-m', message, commit]);
     return [];
   } catch (e) {
     const files = await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '');
-    await git(dir, ['merge', '--abort']).catch(() => {}); // fails when the merge never began
+    await gitWithoutHooks(dir, ['merge', '--abort']).catch(() => {}); // fails when the merge never began
     const conflicts = files.split('\0').filter(Boolean);
     if (!conflicts.length) throw e;
     return conflicts;

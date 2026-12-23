@@ -175,7 +175,7 @@ describe('/api/tasks', () => {
     expect((await call('GET', '')).body.tasks[0].promptSent).toBe(false);
     expect((await call('POST', `/${id}/send`)).code).toBe(200);
     expect(written).toHaveLength(2);
-    expect(written[0]).toMatch(/^\u001b\[200~Fix it[\s\S]*\u001b\[201~$/);
+    expect(written[0]).toMatch(/^\u001b\[200~Your task:\n\nFix it[\s\S]*\u001b\[201~$/);
     expect(written[1]).toBe('\r');
     expect((await call('GET', '')).body.tasks[0].promptSent).toBe(true);
   });
@@ -323,6 +323,36 @@ describe('/api/tasks', () => {
     expect(await shown()).toEqual([['npm run build'], ['npm run lint']]);
     status = 'stopped';
     expect(await shown()).toEqual([['npm run build'], undefined]);
+  });
+
+  it('asks git once in 5 seconds where a reviewed worktree is, and again for a new review', async () => {
+    let commit = 'c1';
+    const readHead = vi.fn(async () => {
+      if (commit === 'broken') throw new Error('git');
+      return { commit, dirty: false };
+    });
+    const call = app(true, { readHead });
+    const { id } = (await call('POST', '', NEW)).body;
+    const reviewed = (c: string) => updateTask(id, { state: 'started', dir: '/wt/1', review: { commit: c, verdict: 'pass', checks: [], defects: [] } as never });
+    const stale = async () => (await call('GET', '')).body.tasks[0].reviewStale;
+    await reviewed('c1');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      expect(await Promise.all([stale(), stale(), stale()])).toEqual([false, false, false]);
+      expect(await stale()).toBe(false);
+      expect(readHead).toHaveBeenCalledTimes(1);
+      commit = 'c2';
+      await reviewed('c2');
+      expect(await stale()).toBe(false);
+      commit = 'broken';
+      vi.setSystemTime(Date.now() + 5001);
+      expect(await stale()).toBe(true);
+      commit = 'c2'; // a failure is not kept
+      expect(await stale()).toBe(false);
+      expect(readHead).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('says for an agent that is out of reviews whether its findings can be accepted, and why not', async () => {

@@ -64,7 +64,7 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 **An agent in a run** goes `todo -> working -> review -> merging -> merged`, or `blocked`. Its report decides, never the fact that it went quiet, and a report for another commit does not count. One missing report gets one reminder. A blocked agent gets one answer from the lead, then the user is asked. After 3 reviews with problems it is stuck and needs the user, who can let it try again, or accept its open findings with a reason (`acceptReview`). That needs every check met and no file of another agent changed, and merges exactly the reviewed commit.
 
-**A review** fails on a blocking finding, a check that is not met, or a file outside the agent's paths. Minor findings are kept in `task.review.minor` and shown to the lead the last time it decides. Each review gets the earlier rounds and the agent's answers, as data. An open finding only goes away when a reviewer says it is solved. An agent may change only its own files. The lead can't allow more: it sends that work to a finished agent that owns the files (`sendTo` in `decide_stage`, or else the foundation).
+**A review** fails on a blocking finding, a check that is not met, or a file outside the agent's paths. Minor findings are kept in `task.review.minor` and shown to the lead the last time it decides. Each review gets the earlier rounds and the agent's answers, as data. An open finding only goes away when a reviewer says it is solved. An agent may change only its own files, and one that owns none may change nothing. The lead can't allow more: it sends that work to a finished agent that owns the files (`sendTo` in `decide_stage`, or else the foundation).
 
 **Files of other agents** (`run-files.ts`). A question about a blocked agent gets two more options when git or the plan shows that it is about a file of another, finished agent: let it change exactly those files (`AgentState.granted`, which the ownership check and the prompts honour), or send the work to the owner (`AgentState.waitsFor`: it waits, and then gets the result). Only choosing an option allows anything; a free answer does not, and the question says so. Both are checked again when the user answers. An agent that is out of reviews because of such files gets this question too, instead of only being stuck.
 
@@ -96,6 +96,9 @@ Its status says who it waits for: `running`, `approve-commands`, `lead`, `user`,
 
 Runs:
 
+- **The approvals do not protect against an agent that attacks the app.** Any agent that can run a shell command can fetch the app's page from 127.0.0.1, read the API token in it, and call the API as the user. That includes approving check commands, plans and review findings. The approvals protect against mistakes, and against agents that stay within their tools. A real fix needs a secret that agents can't fetch, for example a one-time login link opened by `bin/seshmux.js` and an HttpOnly cookie. That is a follow-up.
+- The engine's own merges and new worktrees in a run ignore the project's git hooks, because agents can write those. So a project that prepares worktrees in `post-checkout` needs a setup command in the plan. Merge drivers, filters and other commands in the git config still run.
+- A read that fails, such as with too many open files, still counts as an empty store in `read()` (`json-store.ts`). Only updates refuse it.
 - One live run so far, with Claude Haiku 5.5 on macOS. Codex agents, Windows and Linux are untested in a run.
 - Only tested with fake agents: **Send this to** the owner of a file, the lead's `sendTo`, **Accept as it is**, **Leave it as it is** on a finding, the question about uncommitted files, and the message about a lead that is older than the server.
 - A lead has no editing tools, but it can still change files with shell commands. Its instructions forbid that. In the folder of the shared branch the run notices it, elsewhere nothing does.
@@ -125,7 +128,7 @@ Runs:
 - Run worktrees are kept until the user removes them.
 - Plans with agents need git 2.38 or newer, for `git merge-tree --write-tree`. An older git is refused when the run starts.
 - Only one server per config folder acts on runs, reviews and queued tasks. Another one, such as a dev server beside the installed app, refuses plans and run actions with a message, and takes over when the first one stops.
-- If the user keeps outside commits and the plan has no reviewers, nobody reviews them. The question says so. A git hook that changes what a merge contains also causes this question.
+- If the user keeps outside commits and the plan has no reviewers, nobody reviews them. The question says so.
 - The file scope hook only looks inside the agent's own worktree. An edit with an absolute path into the user's main checkout is not refused, and the review does not see it.
 - With `autoFix`, the policy also takes the lead's recommended repair for a `data` finding. The agent is told to make what the reviewer expected true, and the recheck judges by that. Security findings, and whatever comes back after a finding of the security reviewer, always go to the user.
 - A Claude session that seshmux starts with a chosen model gets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` through `--settings`, so the CLI's advisor tool can't bring in a stronger model than the plan allows. A session on the CLI default keeps the user's advisor. Sessions opened before this change keep it until they are reopened.

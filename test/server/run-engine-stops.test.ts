@@ -319,13 +319,16 @@ describe('the shared branch', () => {
     expect((await taskOf('a')).merged).toBeUndefined();
   }, 60_000);
 
-  it.skipIf(process.platform === 'win32')('asks when a hook put something else into the run’s own merge', async () => {
+  it.skipIf(process.platform === 'win32')('runs no git hook that an agent could have written', async () => {
+    for (const hook of ['pre-merge-commit', 'post-merge', 'post-checkout']) {
+      writeFileSync(join(rig.repo, '.git/hooks', hook), `#!/bin/sh\necho ran >> '${rig.root}/hooked'\n`, { mode: 0o755 });
+    }
     writeFileSync(join(rig.repo, '.git/hooks/post-merge'), '#!/bin/sh\necho x > extra && git add extra && git update-ref HEAD $(git commit-tree $(git write-tree) -p HEAD^1 -p HEAD^2 -m merge)\n', { mode: 0o755 });
     const { engine } = build();
-    const { head } = await engine.startRun('p');
-    const now = await drive(engine, (r) => r.questions.length > 0);
-    expect(git(now.dir, 'show', 'HEAD:extra')).toBe('x');
-    expect(now).toMatchObject({ status: 'user', head, heads: [head], questions: [{ moved: expect.any(String) }] });
+    await engine.startRun('p');
+    await drive(engine, reaches('ready'));
+    expect(merges()).toHaveLength(1);
+    expect(existsSync(join(rig.root, 'hooked'))).toBe(false);
   }, 60_000);
 
   it('stops the run, or goes on by itself once the branch is back', async () => {

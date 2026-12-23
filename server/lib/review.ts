@@ -143,6 +143,10 @@ function roundsAfter(review: TaskReview | undefined, answer = ''): ReviewRound[]
 // Other agents wrote these. On one line, in quotes and without tags, they can't pass for part of the prompt.
 export const asData = (text: string, max: number): string => JSON.stringify(text.replace(/\s+/g, ' ').trim().slice(0, max)).replace(/</g, '\\u003c');
 
+/** A file name exactly as it is, on one line and in quotes. Agents choose names, and one may hold a newline. */
+export const fileName = (file: string): string =>
+  JSON.stringify(file).replace(/[<\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 function earlierText({ rounds: saved, open, accepted }: { rounds: ReviewRound[]; open: Open[]; accepted: NonNullable<TaskReview['accepted']> }): string {
   const parts: string[] = [];
   // Which files it may change is for git to say, and the user may have allowed some since.
@@ -279,9 +283,11 @@ export async function outsideFiles(
   { from, commit, frozen = [], granted = [] }: { from: string; commit: string; frozen?: string[]; granted?: string[] },
   changed: NonNullable<ReviewDeps['changed']> = defaultChanged,
 ): Promise<string[]> {
-  if (!task.owns?.length && !frozen.length) return [];
+  const owns = task.owns ?? [];
+  const limited = owns.length > 0 || !!task.runId; // in a run, owning nothing means changing nothing
+  if (!limited && !frozen.length) return [];
   return (await changed(task.dir!, from, commit)).filter(
-    (f) => !granted.includes(f) && ((task.owns?.length && !store.isOwned(f, task.owns)) || store.isOwned(f, frozen)),
+    (f) => !granted.includes(f) && ((limited && !store.isOwned(f, owns)) || store.isOwned(f, frozen)),
   );
 }
 
@@ -315,7 +321,7 @@ export function fixPrompt(review: TaskReview, branch?: string): string {
   const failed = review.checks.filter((c) => c.result === 'not met').map((c) => `- Not met: ${c.text}. ${c.evidence}`);
   return (
     `A reviewer read commit ${review.commit.slice(0, 8)} and found problems:\n\n` +
-    [...failed, ...review.defects.map((d) => `- ${d}`)].join('\n') +
+    [...failed, ...review.defects.map((d) => `- ${d.endsWith(OUTSIDE) ? fileName(d.slice(0, -OUTSIDE.length)) + OUTSIDE : d}`)].join('\n') +
     `\n\nCheck each one against the code. Fix the real ones and commit. If one is wrong, say why instead of changing the code. If one asks for the opposite of an earlier one, do not just switch back: find what satisfies both, or say why that is not possible.` +
     (review.outside?.length
       ? `\n\nThe files you may not change belong to another agent, and the lead can't give them to you. ${
@@ -329,7 +335,7 @@ export function fixPrompt(review: TaskReview, branch?: string): string {
 
 export const conflictPrompt = (base: string, files: string[]): string =>
   `Your work conflicts with ${base}, which now has other agents' finished work, in:\n` +
-  files.map((f) => `- ${f}`).join('\n') +
+  files.map((f) => `- ${fileName(f)}`).join('\n') +
   `\n\nMerge ${base} into your branch, resolve the conflicts so both changes keep working, and commit. ` +
   `If the two changes contradict each other, stop and ask instead of choosing.`;
 
@@ -439,9 +445,9 @@ export function createReviewer(deps: ReviewDeps) {
     async merge(task: Task): Promise<void> {
       if (running.has(task.id)) throw new Error('This task is being reviewed');
       if (!task.dir || !task.base || task.state !== 'started') throw new Error('This task has nothing to merge');
-      await refuse(task);
-      running.set(task.id, 'reviewing');
+      running.set(task.id, 'reviewing'); // before anything is awaited, or a second request gets in too
       try {
+        await refuse(task);
         if (task.review?.verdict !== 'pass' || (await ready(task)) !== task.review.commit) {
           throw new Error('Only work that passed its latest review can be merged');
         }
@@ -461,9 +467,9 @@ export function createReviewer(deps: ReviewDeps) {
     async start(task: Task): Promise<void> {
       if (running.has(task.id)) throw new Error('This task is already being reviewed');
       if (!task.dir || task.state !== 'started') throw new Error('There is no work to review yet');
-      await refuse(task, true);
-      running.set(task.id, 'reviewing');
+      running.set(task.id, 'reviewing'); // before anything is awaited, or a second request gets in too
       try {
+        await refuse(task, true);
         const ptyId = await ptyOf(task.dir);
         if (ptyId && deps.statusOf(ptyId) !== 'idle') throw new Error('Its agent is still busy');
         const commit = await ready(task);

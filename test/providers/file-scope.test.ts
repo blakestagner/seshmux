@@ -63,6 +63,15 @@ describe('the file scope hook', () => {
     expect(cases.filter((f) => refused(path.join(dir, f)))).toEqual(outside);
   });
 
+  it('lets an agent of a run that owns nothing change nothing, as the review does', async () => {
+    const none = path.join(root, 'none-owned.json');
+    writeFileSync(none, JSON.stringify({ dir, owns: [], frozen: [], granted }));
+    const outside = await outsideFiles({ dir, runId: 'r' } as never, { from: 'f', commit: 'c', granted }, async () => cases);
+    expect(outside).toHaveLength(cases.length - 1);
+    expect(cases.filter((f) => refused(path.join(dir, f), 'file_path', [hook.args[0], none]))).toEqual(outside);
+    expect(refused(path.join(dir, '.seshmux', 'report.json'), 'file_path', [hook.args[0], none])).toBeNull();
+  });
+
   it('names the file and says to report blocked', () => {
     const why = refused(path.join(dir, 'src', 'b', 'two.ts'))!;
     expect(why).toContain('src/b/two.ts');

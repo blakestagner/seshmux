@@ -218,7 +218,7 @@ export async function approvePlan(projectId: string, repo: string, input: Input,
   }
   const approved = approvalOf({ contract, branch, spec });
   let dir = current?.dir;
-  if (branch && !dir) ({ dir } = await workspaces.create(repo, { branch }));
+  if (branch && !dir) ({ dir } = await workspaces.create(repo, { branch, noHooks: true }));
   await replaceSeshmuxFile(repo, CONTRACT, contract);
   await save(projectId, { projectId, repo, dir, branch, approved, spec });
   return !!dir !== !!current?.dir || approved !== current?.approved;

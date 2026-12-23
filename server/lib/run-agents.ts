@@ -175,7 +175,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
     else if (task.review?.commit === commit && task.review.verdict === 'pass') state.phase = 'merged';
     // Being in the branch proves nothing: the user may have kept commits that no review passed.
     else if (!run.heads.includes(commit) && !(await isAncestor(run.dir, commit, startOf(run, state)))) state.phase = 'review';
-    else if (task.merged) state.phase = 'merged'; // it says nothing needs to change
+    else if (task.merged || !task.owns?.length) state.phase = 'merged'; // it says nothing needs to change, or it may change nothing
     else Object.assign(state, { stuck: 'It says it is done, but there are no commits' });
     if (state.phase === 'merged') await store.updateTask(task.id, { state: 'done', merged: true });
     if (report!.commands && report!.status === 'done' && roleOf(run, key) === 'harness') setCommands(run, report!.commands);
@@ -210,6 +210,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
   }
 
   async function mergeAgent(run: Run, key: string, task: Task): Promise<void> {
+    if (hasJob(`${run.id}:checks`)) return; // a merge would change the files under them
     const state = run.agents[key];
     const commit = task.review!.commit;
     if (!(await isClean(run))) return; // the next step asks about it

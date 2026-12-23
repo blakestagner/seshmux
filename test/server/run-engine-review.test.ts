@@ -1,11 +1,12 @@
 // The review stage: findings, the user’s answers and the lead’s decisions after them.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createReviewer } from '../../server/lib/review';
 import type { RunSpec } from '../../server/lib/run-spec';
 import { activeRun, saveRun, type Run, type StageDecision } from '../../server/lib/runs';
 import { addTask, listTasks, updateTask, type Task } from '../../server/lib/tasks';
-import { agent, approve, build, commit, decision, drive, git, model, reaches, rig, run, taskOf, writes } from '../helpers/run-rig';
+import { agent, approve, build, commit, decision, drive, git, merges, model, reaches, rig, run, taskOf, writes } from '../helpers/run-rig';
 
 describe('the review stage', () => {
   const finding = (kind = 'other') => ({ check: 'security', location: 'src/a/x:1', expected: 'safe', actual: 'unsafe', owner: 'a', kind });
@@ -389,5 +390,44 @@ describe('a task outside the run', () => {
     await starter.start(extra.id);
     await drive(engine, (r) => r.status === 'ready' && r.agents[extra.id]?.phase === 'merged');
     expect(git(rig.repo, 'show', 'feature/x:src/extra/x')).toBe('good');
+  }, 60_000);
+
+  it('one that owns no files may only read, and is finished without a commit', async () => {
+    rig.acts.look = () => ({ status: 'done' });
+    await approve();
+    const { engine, starter } = build();
+    const { id } = await engine.startRun('p');
+    const { id: look } = await addTask({ projectId: 'p', goal: 'look', checks: [], provider: 'claude', model: 'b', runId: id, role: 'builder', fromLead: true });
+    await starter.start(look);
+    await drive(engine, (r) => r.status === 'ready' && r.agents[look]?.phase === 'merged');
+    expect(merges()).toHaveLength(1);
+  }, 60_000);
+
+  it('its work is not merged while the checks run in the folder it would change', async () => {
+    rig.acts.extra = writes('src/extra/x');
+    writeFileSync(join(rig.root, 'wait.js'), `const go = () => require('fs').existsSync(${JSON.stringify(join(rig.root, 'go'))}) || setTimeout(go, 20); go();`);
+    await approve({ checks: [{ id: 'a', name: 'A works', proves: 'a', command: `node "${join(rig.root, 'wait.js')}"` }] });
+    const { engine, starter } = build();
+    const { id } = await engine.startRun('p');
+    const { id: extra } = await addTask({ projectId: 'p', goal: 'extra', checks: [], provider: 'claude', model: 'b', runId: id, role: 'builder', fromLead: true, owns: ['src/extra'] });
+    const tickUntil = async (done: (r: Run) => boolean) => {
+      for (let i = 0; i < 200 && !done(await run()); i++) {
+        await engine.tick();
+        await Promise.all(rig.pending);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(done(await run())).toBe(true);
+    };
+    await tickUntil((r) => r.stage === 'integrate' && r.status === 'running');
+    for (let i = 0; i < 3; i++) await engine.tick(); // the checks have started
+    await starter.start(extra);
+    await tickUntil((r) => r.agents[extra]?.phase === 'merging');
+    for (let i = 0; i < 5; i++) await engine.tick();
+    const held = await run();
+    writeFileSync(join(rig.root, 'go'), '');
+    expect(held.agents[extra].phase).toBe('merging');
+    expect(merges()).toHaveLength(1);
+    await drive(engine, (r) => r.status === 'ready' && r.agents[extra].phase === 'merged');
+    expect(merges()).toHaveLength(2);
   }, 60_000);
 });

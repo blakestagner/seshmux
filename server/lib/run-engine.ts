@@ -27,7 +27,7 @@ import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
 import { writeScopes } from './file-scope';
 import { activeRun, isSendBack, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
-import { agentPtys, clean, tell, type ListLivePtys, type WritePty } from './task-agents';
+import { agentPtys, clean, tell, typeCommand, type ListLivePtys, type WritePty } from './task-agents';
 import * as store from './tasks';
 import type { Task } from './tasks';
 import { git } from './workspaces';
@@ -399,7 +399,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     told.compactedFrom = size.tokens;
     run.note = LEAD_COMPACTING;
     await saveRun(run); // before typing, so that a restart can't do it again
-    await tell(deps.write, lead.ptyId, size.command, deps.enterMs);
+    await typeCommand(deps.write, lead.ptyId, size.command, deps.enterMs);
     leadIdleSince.delete(lead.token);
     return true;
   }

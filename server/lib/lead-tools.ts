@@ -241,7 +241,7 @@ export function createLeadTools(deps: LeadToolDeps) {
     if (!row.ptyId || !row.task.promptSent || deps.statusOf(row.ptyId) !== 'idle') {
       throw new Error(`It can only take a message while idle. Right now: ${row.status}.`);
     }
-    await tell(deps.write, row.ptyId, text);
+    await tell(deps.write, row.ptyId, `Message from the lead agent:\n\n${text}`);
     return { ok: true };
   }
 
