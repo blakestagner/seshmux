@@ -580,13 +580,32 @@ export type AgentDetails = {
   // Its place in a run, when it is part of one.
   run?: { role: string; phase: string; attempts: number; stuck?: string; waitsFor?: string };
   // What it last wrote in .seshmux/report.json of its worktree.
-  report?: { status: string; summary?: string; questions?: string[] };
+  report?: {
+    status: string;
+    commit?: string;
+    summary?: string;
+    questions?: string[];
+    notTested?: string[];
+    commands?: { checkId: string; command: string; expect: 'pass' | 'fail' }[];
+  };
+  work?: AgentWork; // what its branch changed; unset for a task that never had one
 };
+export type WorkFile = { path: string; added: number; removed: number; status: 'added' | 'modified' | 'deleted' };
+export type AgentWork = {
+  gone?: boolean; // its branch no longer exists
+  files: WorkFile[]; // committed changes only, at most 200
+  fileCount: number;
+  commitCount: number;
+  commits: { hash: string; subject: string }[]; // newest first, at most 20
+};
+export function getAgentFileDiff(taskId: string, path: string): Promise<{ diff: string; truncated: boolean }> {
+  return req(`/api/tasks/${encodeURIComponent(taskId)}/diff?path=${encodeURIComponent(path)}`);
+}
 export function getAgentDetails(taskId: string): Promise<AgentDetails> {
   return req(`/api/tasks/${encodeURIComponent(taskId)}/details`);
 }
 /** The numbers shown on every card, for all tasks at once. A task without a transcript is left out. */
-export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number }>;
+export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number; files?: number }>;
 export function getAgentNumbers(): Promise<AgentNumbers> {
   return req('/api/tasks/numbers');
 }

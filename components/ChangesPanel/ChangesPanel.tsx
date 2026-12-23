@@ -176,7 +176,7 @@ function CodeText({ text, lang, hl }: { text: string; lang: string | null; hl: H
   return <span className={styles.diffText} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function DiffView({ lines, lang, hl }: { lines: DiffLine[]; lang: string | null; hl: Highlighter | null }) {
+export function DiffView({ lines, lang, hl }: { lines: DiffLine[]; lang: string | null; hl: Highlighter | null }) {
   return (
     <div className={styles.diff}>
       {lines.map((l, i) =>

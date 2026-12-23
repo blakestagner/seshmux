@@ -1,6 +1,7 @@
 // What the Agents board shows about one agent beyond its task: counts from its transcript, its
 // review history, its place in a run and its last report. Read only; nothing here writes.
 
+import { agentWork, changedCount, type AgentWork } from './agent-work';
 import { readEntries } from './live-ledger';
 import { getProviders, type ProviderId, type SessionStats } from './providers/types';
 import { readHead } from './review';
@@ -16,9 +17,17 @@ export type AgentDetails = {
   reviews: AgentReview[];
   sentBack: number;
   run?: { role: string; phase: string; attempts: number; stuck?: string; waitsFor?: string };
-  report?: { status: string; summary?: string; questions?: string[] };
+  report?: {
+    status: string;
+    commit?: string;
+    summary?: string;
+    questions?: string[];
+    notTested?: string[];
+    commands?: { checkId: string; command: string; expect: 'pass' | 'fail' }[];
+  };
+  work?: AgentWork; // what its branch changed; unset for a task that never had one
 };
-export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number }>;
+export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number; files?: number }>;
 
 export interface DetailDeps {
   /** The session of a task's agent: where its transcript is. null = none is known. */
@@ -92,7 +101,8 @@ async function statsFor(task: Task, deps: DetailDeps): Promise<SessionStats | nu
   return where ? deps.statsOf(task.provider, where.projectId, where.sessionId).catch(() => null) : null;
 }
 
-export async function agentDetails(task: Task, run: Run | undefined, deps: DetailDeps): Promise<AgentDetails> {
+/** `repo` = the project folder, for what its branch changed. */
+export async function agentDetails(task: Task, run: Run | undefined, deps: DetailDeps, repo?: string | null): Promise<AgentDetails> {
   const out: AgentDetails = { stats: await statsFor(task, deps).catch(() => null), ...reviewsOf(task) };
   const part = runPart(task, run);
   if (part) out.run = part;
@@ -100,7 +110,20 @@ export async function agentDetails(task: Task, run: Run | undefined, deps: Detai
     // readReport only accepts a report about the commit the worktree is on now.
     const head = await deps.readHead(task.dir).catch(() => null);
     const { report } = head ? await readReport(task.dir, head.commit).catch(() => ({ report: undefined })) : { report: undefined };
-    if (report) out.report = { status: report.status, summary: report.summary || undefined, questions: report.questions.length ? report.questions : undefined };
+    if (report) {
+      out.report = {
+        status: report.status,
+        commit: report.commit,
+        summary: report.summary || undefined,
+        questions: report.questions.length ? report.questions : undefined,
+        notTested: report.notTested.length ? report.notTested : undefined,
+        commands: report.commands?.length ? report.commands : undefined,
+      };
+    }
+  }
+  if (repo && task.branch) {
+    const work = await agentWork(repo, task).catch(() => undefined);
+    if (work) out.work = work;
   }
   return out;
 }
@@ -114,7 +137,10 @@ export async function agentNumbers(tasks: Task[], deps: DetailDeps, limit = 4): 
     for (let t = todo[next++]; t; t = todo[next++]) {
       try {
         const stats = await statsFor(t, deps);
-        if (stats) out[t.id] = { toolCalls: stats.toolCalls, sentBack: reviewsOf(t).sentBack };
+        if (!stats) continue;
+        // Asked in its own folder: a worktree that is gone simply has no count.
+        const files = await changedCount(t.dir!, t).catch(() => undefined);
+        out[t.id] = { toolCalls: stats.toolCalls, sentBack: reviewsOf(t).sentBack, ...(files === undefined ? {} : { files }) };
       } catch {
         /* this task has no numbers */
       }

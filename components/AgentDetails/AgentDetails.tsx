@@ -8,6 +8,7 @@ import { formatCount, formatSpan, toolsLine, wayTimeline } from '../../lib/clien
 import Button from '../ui/Button/Button';
 import IconButton from '../ui/IconButton/IconButton';
 import Modal from '../ui/Modal/Modal';
+import MadeSection from './MadeSection';
 import styles from './AgentDetails.module.scss';
 
 const REFRESH_MS = 10_000;
@@ -24,6 +25,7 @@ export type AgentDetailsProps = {
 export default function AgentDetails({ task, docked, questions, modelName, onClose, onOpenTerminal }: AgentDetailsProps) {
   const [details, setDetails] = useState<Details | null>(null);
   const [failed, setFailed] = useState(false);
+  const [diffOf, setDiffOf] = useState<string | null>(null); // the file whose diff is open
   useEffect(() => {
     let cancelled = false;
     const load = () =>
@@ -60,7 +62,6 @@ export default function AgentDetails({ task, docked, questions, modelName, onClo
   const way = wayTimeline(task, details);
   const recent = stats?.recent ?? [];
   const run = details?.run;
-  const report = details?.report;
 
   const body = (
     <div className={styles.body}>
@@ -92,6 +93,8 @@ export default function AgentDetails({ task, docked, questions, modelName, onClo
       ) : (
         <p className={styles.quiet}>{failed ? 'Details are not available right now.' : 'Loading...'}</p>
       )}
+
+      {details ? <MadeSection taskId={task.id} details={details} diffOf={diffOf} onDiff={setDiffOf} /> : null}
 
       {stats && stats.byTool.length ? (
         <section>
@@ -127,18 +130,6 @@ export default function AgentDetails({ task, docked, questions, modelName, onClo
           </dl>
           {run.stuck ? <p className={styles.stuck}>stuck: {run.stuck}</p> : null}
           {run.waitsFor ? <p className={styles.quiet}>waits for {run.waitsFor}</p> : null}
-        </section>
-      ) : null}
-
-      {report ? (
-        <section>
-          <h4 className={styles.head}>Its last report</h4>
-          <p><span className={styles.mono}>{report.status}</span>{report.summary ? `: ${report.summary}` : ''}</p>
-          {report.questions?.length ? (
-            <ul className={styles.list}>
-              {report.questions.map((q, i) => <li key={i}>{q}</li>)}
-            </ul>
-          ) : null}
         </section>
       ) : null}
 
@@ -184,8 +175,9 @@ export default function AgentDetails({ task, docked, questions, modelName, onClo
   );
 
   if (!docked) {
+    // Escape reaches both dialogs: while a diff is open on top, it closes only that.
     return (
-      <Modal open onClose={onClose} title="Agent details">
+      <Modal open onClose={diffOf ? () => {} : onClose} title="Agent details">
         {body}
       </Modal>
     );

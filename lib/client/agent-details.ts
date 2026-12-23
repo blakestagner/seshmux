@@ -36,6 +36,17 @@ export function reviewTimeline(reviews: AgentReview[]): { label: string; problem
     }));
 }
 
+/** A summary that is one long run-on, as a short list: split at "; ", line breaks or sentences. */
+export function summaryParts(summary: string): string[] {
+  if (summary.length <= 240 && !summary.includes('\n')) return [summary];
+  return summary.split(/\n+|;\s+|(?<=[.!?])\s+(?=[A-Z])/).map((p) => p.trim()).filter(Boolean);
+}
+
+/** "3 files", "1 file" */
+export function filesLabel(n: number): string {
+  return `${n} file${n === 1 ? '' : 's'}`;
+}
+
 /** "42 tool calls", "1 tool call" */
 export function toolCallsLabel(n: number): string {
   return `${n} tool call${n === 1 ? '' : 's'}`;

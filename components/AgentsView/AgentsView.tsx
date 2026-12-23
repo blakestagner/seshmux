@@ -73,7 +73,7 @@ import { LAYOUT_KEY, toLayout } from '../../lib/client/board-stages';
 import { replacesLead } from '../../lib/client/promote';
 import AgentDetails from '../AgentDetails/AgentDetails';
 import LessonsModal from '../AgentDetails/LessonsModal';
-import { boardTotals, formatCount, formatSpan, openQuestions, toolCallsLabel } from '../../lib/client/agent-details';
+import { boardTotals, filesLabel, formatCount, formatSpan, openQuestions, toolCallsLabel } from '../../lib/client/agent-details';
 import ConfirmModal from '../ui/ConfirmModal/ConfirmModal';
 import NewLeadModal from '../NewLeadModal/NewLeadModal';
 import PlanModal from '../PlanModal/PlanModal';
@@ -759,6 +759,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           <span className={styles.cardMeta}>
             {model ? <span>{model}</span> : null}
             {n ? <span title={toolCallsLabel(n.toolCalls)}>{n.toolCalls} tools</span> : null}
+            {n?.files ? <span>{filesLabel(n.files)}</span> : null}
             {agent && dur(agent, now) ? <span>{dur(agent, now)}</span> : null}
             {n && n.sentBack > 0 ? <span className={styles.sentBack}>sent back {n.sentBack}×</span> : null}
             {quietMs >= QUIET_MS ? (

@@ -91,14 +91,14 @@ function parseNumstatZ(out: string): NumstatEntry[] {
 // merge-base wins: a stale local main (or a stale origin/main with unpushed
 // local commits) otherwise counts every commit between the stale tip and the
 // real fork point as "branch changes" — the +12k phantom-diff bug.
-export async function resolveMergeBase(dir: string, baseRef: string | null): Promise<string> {
+export async function resolveMergeBase(dir: string, baseRef: string | null, tip = 'HEAD'): Promise<string> {
   if (!baseRef) return 'HEAD';
   const candidates = baseRef.startsWith('origin/')
     ? [baseRef, baseRef.slice('origin/'.length)]
     : [baseRef, `origin/${baseRef}`];
   let best = '';
   for (const ref of candidates) {
-    const mb = await git(dir, ['merge-base', ref, 'HEAD']).then((s) => s.trim(), () => '');
+    const mb = await git(dir, ['merge-base', ref, tip]).then((s) => s.trim(), () => '');
     if (!mb || mb === best) continue;
     // keep whichever merge-base is the descendant (closest to the real fork)
     const newer = !best || (await git(dir, ['merge-base', '--is-ancestor', best, mb]).then(() => true, () => false));

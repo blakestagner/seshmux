@@ -45,6 +45,7 @@ import { listRuns } from '../lib/runs';
 import { notChecked } from '../lib/script-coverage';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 import { defaultResolveSessionForCwd } from './term';
+import { agentFileDiff } from '../lib/agent-work';
 import { agentDetails, agentNumbers, defaultDetailDeps, type DetailDeps } from '../lib/agent-details';
 import { readSeshmuxFile } from '../lib/git-stats';
 
@@ -241,7 +242,17 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const task = await find(req.params.id);
     if (!task) return reply.code(404).send({ error: 'No such task' });
     const run = task.runId ? (await (deps.listRuns ?? listRuns)().catch(() => [])).find((r) => r.id === task.runId) : undefined;
-    return agentDetails(task, run, detailDeps());
+    return agentDetails(task, run, detailDeps(), await resolveRepo(task.projectId).catch(() => null));
+  });
+
+  // The diff of one file the task's branch changed. The path only picks from that list.
+  f.get<{ Params: { id: string }; Querystring: { path?: unknown } }>('/api/tasks/:id/diff', async (req, reply) => {
+    const task = await find(req.params.id);
+    if (!task) return reply.code(404).send({ error: 'No such task' });
+    const repo = await resolveRepo(task.projectId);
+    const file = req.query.path;
+    const out = repo && typeof file === 'string' ? await agentFileDiff(repo, task, file) : null;
+    return out ?? reply.code(400).send({ error: 'That is not one of the files this agent changed' });
   });
 
   const LESSONS_MAX = 200_000;

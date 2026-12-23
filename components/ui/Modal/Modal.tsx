@@ -16,6 +16,7 @@ export type ModalProps = {
   open: boolean;
   onClose: () => void;
   title: string;
+  wide?: boolean; // for code, such as a diff
   children: React.ReactNode;
 };
 
@@ -42,7 +43,7 @@ export default function Modal({ open, ...props }: ModalProps) {
   return open ? createPortal(<Dialog {...props} />, document.body) : null;
 }
 
-function Dialog({ onClose, title, children }: Omit<ModalProps, 'open'>) {
+function Dialog({ onClose, title, wide, children }: Omit<ModalProps, 'open'>) {
   const panelRef = useRef<HTMLDivElement>(null);
   // Read while rendering: by the time an effect runs, an autofocus field has taken the focus.
   const [opener] = useState(() => document.activeElement);
@@ -80,7 +81,7 @@ function Dialog({ onClose, title, children }: Omit<ModalProps, 'open'>) {
 
   return (
     <div className={styles.overlay} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={panelRef} className={styles.modal} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+      <div ref={panelRef} className={wide ? `${styles.modal} ${styles.wide}` : styles.modal} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
         <div className={styles.header}>
           <h3 className={styles.title}>{title}</h3>
           <IconButton label="Close" onClick={onClose}>

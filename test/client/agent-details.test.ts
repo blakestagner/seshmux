@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   boardTotals,
+  filesLabel,
+  summaryParts,
   formatCount,
   formatSpan,
   openQuestions,
@@ -39,6 +41,13 @@ describe('agent details helpers', () => {
       { label: 'Review 1: sent back', problems: ['no tests'] },
       { label: 'Review 2: passed', problems: [] },
     ]);
+  });
+  it('keeps a short summary whole and splits a long run-on', () => {
+    expect(summaryParts('Added a check; it passes.')).toEqual(['Added a check; it passes.']);
+    const long = `Added scripts/check.mjs; ${'x'.repeat(240)}. Then wired it up.`;
+    expect(summaryParts(long)).toEqual(['Added scripts/check.mjs', `${'x'.repeat(240)}.`, 'Then wired it up.']);
+    expect(filesLabel(1)).toBe('1 file');
+    expect(filesLabel(3)).toBe('3 files');
   });
   it('pluralizes tool calls', () => {
     expect(toolCallsLabel(1)).toBe('1 tool call');
