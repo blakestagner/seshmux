@@ -419,6 +419,10 @@ export default function TerminalPane({
       // QUEUE (never term.reset()) so bytes already queued can't paint after
       // the wipe. History failure (older daemon, tmux gone) degrades to just
       // the repaint — live screen only, still clean.
+      // The wipe also clears what the agent's TUI switched on once at its start, and nothing sends that again: a
+      // page opened later never saw it at all. Without bracketed paste, xterm sends a pasted block line by line,
+      // and each line is sent to the agent as a message. Agents only: an old shell would print the markers.
+      const afterWipe = provider ? '\x1b[?2004h' : '';
       const backfill = async () => {
         if (disposed || !term || !socket) return;
         // DEGRADE path (daemon predating the history RPC → 200 supported:false,
@@ -428,7 +432,7 @@ export default function TerminalPane({
         // permanently blank pane.
         const degrade = () => {
           if (disposed || !term) return;
-          term.write('\x1bc');
+          term.write('\x1bc' + afterWipe);
           retryRepaintUntilReady(
             () => (disposed || !term ? 0 : term.cols),
             forceRepaint,
@@ -443,7 +447,7 @@ export default function TerminalPane({
           const { supported, data } = await getTermHistory(ptyId);
           if (disposed || !term || !socket) return;
           if (!supported) return degrade(); // expected on an old daemon — silent, no error
-          term.write('\x1bc' + (data ? data + '\r\n' : ''));
+          term.write('\x1bc' + (data ? data + '\r\n' : '') + afterWipe);
           // SUCCESS path — unchanged: history painted data regardless of
           // repaint outcome, so forceRepaint's cols<10 no-op was never
           // observable here.
