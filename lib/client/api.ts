@@ -15,35 +15,23 @@ import type { Run } from './runs';
 import { dismissalKey } from './store';
 import { addDismissed, removeDismissed } from './dismissed';
 
-// Per-process auth token embedded in the served HTML (Task 6.5). Sent on every /api/*
-// call; the server 401s without it. WS clients read the same global for their query param.
 declare global {
   interface Window {
-    __SESHMUX_TOKEN?: string;
     __SESHMUX_VERSION?: string; // of the server that served this page; empty on a dev server
   }
 }
 
+// The page key that /login stored (server/lib/web-login.ts). Sent on every /api/* call and WS
+// upgrade, next to the cookie. Read again each time: another tab may have signed in since.
 function authToken(): string {
-  return typeof window !== 'undefined' ? window.__SESHMUX_TOKEN ?? '' : '';
+  return typeof localStorage === 'undefined' ? '' : localStorage.getItem('seshmux-key') ?? '';
 }
 
-// A 401 means the token baked into THIS page's HTML is no longer the server's:
-// the server process restarted and minted a new one (every server/ save does
-// that under `tsx watch`). The page can only get the new token by re-fetching
-// its HTML, so reload once — otherwise the tab looks alive while every request
-// and every websocket silently fails.
-//
-// Once per page load, tracked in sessionStorage: if the reload lands and STILL
-// 401s, the error surfaces normally instead of looping. Any successful request
-// clears the latch, so a later rotation can self-heal again.
-const RELOAD_LATCH = 'seshmux-reloaded-for-token';
-
-function recoverFromStaleToken(): void {
-  if (typeof window === 'undefined') return;
-  if (sessionStorage.getItem(RELOAD_LATCH)) return; // already tried — don't loop
-  sessionStorage.setItem(RELOAD_LATCH, '1');
-  window.location.reload();
+// Not signed in (any more). The sign-in page says what to do, and comes back by itself.
+// Not while a dialog is open: that would lose what was typed in it.
+function goSignIn(): void {
+  if (typeof document === 'undefined' || document.querySelector('[role="dialog"]')) return;
+  window.location.assign('/login');
 }
 
 const servedPage = () => fetch('/', { cache: 'no-store' }).then((r) => r.text()).catch(() => '');
@@ -55,18 +43,6 @@ export async function isOutdated(): Promise<boolean> {
   return !!found && found[1] !== window.__SESHMUX_VERSION;
 }
 
-/** Takes the new token from a freshly served page, as a reload would. For while a dialog is open:
- *  a reload would lose what was typed in it. False = there is no newer one. */
-async function renewToken(): Promise<boolean> {
-  if (typeof document === 'undefined' || !document.querySelector('[role="dialog"]')) return false;
-  const found = /window\.__SESHMUX_TOKEN=("[^"]+")/.exec(await servedPage());
-  if (!found) return false;
-  const token = JSON.parse(found[1]) as string;
-  if (token === authToken()) return false;
-  window.__SESHMUX_TOKEN = token;
-  return true;
-}
-
 export const CONNECTION_LOST = 'The connection to seshmux was lost, so this may not have worked';
 
 /** No answer from the server at all. What was sent may have arrived. */
@@ -76,7 +52,7 @@ export class ConnectionLost extends Error {
   }
 }
 
-async function req<T>(path: string, init?: RequestInit, renewed = false): Promise<T> {
+async function req<T>(path: string, init?: RequestInit, again = false): Promise<T> {
   const token = authToken();
   const res = await fetch(path, {
     ...init,
@@ -92,9 +68,9 @@ async function req<T>(path: string, init?: RequestInit, renewed = false): Promis
   });
   if (!res.ok) {
     if (res.status === 401) {
-      // Refused before it did anything, so it can be sent again. Another request may have renewed it.
-      if (!renewed && (token !== authToken() || (await renewToken()))) return req(path, init, true);
-      recoverFromStaleToken();
+      // Refused before it did anything, so it can be sent again with a key that is newer.
+      if (!again && token !== authToken()) return req(path, init, true);
+      goSignIn();
     }
     // Surface the server's {error} message when present — callers show it to the user.
     const body = await res.json().catch(() => null);
@@ -102,15 +78,13 @@ async function req<T>(path: string, init?: RequestInit, renewed = false): Promis
     // `status` lets a caller tell a permanent 4xx from a retryable failure.
     throw Object.assign(new Error(msg), { status: res.status });
   }
-  // Only when actually set — this runs on every poll, and sessionStorage
-  // writes are synchronous.
-  if (typeof window !== 'undefined' && sessionStorage.getItem(RELOAD_LATCH)) {
-    sessionStorage.removeItem(RELOAD_LATCH);
-  }
   return res.json() as Promise<T>;
 }
 
 export { authToken };
+
+/** Goes to the sign-in page if this browser is signed out. For a websocket, which can't tell why it was refused. */
+export const checkSignedIn = (): Promise<unknown> => req('/api/config').catch(() => {});
 
 export function getProjects(): Promise<Project[]> {
   return req('/api/projects');

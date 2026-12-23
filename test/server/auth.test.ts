@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { checkHost, checkOrigin, checkToken, requireAuth, AuthError } from '../../server/lib/auth';
+import { checkHost, checkOrigin, requireAuth, AuthError } from '../../server/lib/auth';
 
 const PORT = 4700;
 const TOKEN = 'deadbeef'.repeat(8); // 64 hex chars
+const COOKIE = 'c=1';
+const signedIn = (cookie?: string, key?: string) => cookie === COOKIE && key === TOKEN;
 
 function reqLike(opts: {
   method?: string;
@@ -14,7 +16,7 @@ function reqLike(opts: {
   // deliberately overrides it.
   return {
     method: opts.method ?? 'GET',
-    headers: { host: `127.0.0.1:${PORT}`, ...(opts.headers ?? {}) },
+    headers: { host: `127.0.0.1:${PORT}`, cookie: COOKIE, ...(opts.headers ?? {}) },
     query: opts.query ?? {},
     url: opts.url ?? '/api/projects',
   };
@@ -73,19 +75,8 @@ describe('checkOrigin', () => {
   });
 });
 
-describe('checkToken', () => {
-  it('accepts the exact token', () => {
-    expect(checkToken(TOKEN, TOKEN)).toBe(true);
-  });
-  it('rejects a wrong or missing token', () => {
-    expect(checkToken('nope', TOKEN)).toBe(false);
-    expect(checkToken(undefined, TOKEN)).toBe(false);
-    expect(checkToken('', TOKEN)).toBe(false);
-  });
-});
-
 describe('requireAuth (non-GET / mutating)', () => {
-  const ctx = { token: TOKEN, port: PORT };
+  const ctx = { signedIn, port: PORT };
 
   it('POST without Origin -> 403', () => {
     const err = grab(() =>
@@ -135,9 +126,13 @@ describe('requireAuth (non-GET / mutating)', () => {
 });
 
 describe('requireAuth (GET /api/* still needs token)', () => {
-  const ctx = { token: TOKEN, port: PORT };
+  const ctx = { signedIn, port: PORT };
   it('GET without token -> 401', () => {
     const err = grab(() => requireAuth(reqLike({ method: 'GET', headers: {} }), ctx));
+    expect(err.statusCode).toBe(401);
+  });
+  it('GET with the key but without the cookie -> 401', () => {
+    const err = grab(() => requireAuth(reqLike({ headers: { cookie: '', 'x-seshmux-token': TOKEN } }), ctx));
     expect(err.statusCode).toBe(401);
   });
   it('GET with token -> passes (no origin required for GET)', () => {
@@ -157,7 +152,7 @@ describe('requireAuth (GET /api/* still needs token)', () => {
 });
 
 describe('requireAuth (WS upgrade)', () => {
-  const ctx = { token: TOKEN, port: PORT, isWebSocket: true };
+  const ctx = { signedIn, port: PORT, isWebSocket: true };
   it('WS upgrade without token (query) -> rejected', () => {
     const err = grab(() =>
       requireAuth(reqLike({ headers: { origin: `http://127.0.0.1:${PORT}` }, query: {} }), ctx),
@@ -184,7 +179,7 @@ describe('requireAuth (WS upgrade)', () => {
 });
 
 describe('requireAuth (opt-in LAN bind)', () => {
-  const ctx = { token: TOKEN, port: PORT, host: '10.0.26.5' };
+  const ctx = { signedIn, port: PORT, host: '10.0.26.5' };
   const lan = { host: `10.0.26.5:${PORT}`, origin: `http://10.0.26.5:${PORT}` };
 
   it('POST from the LAN IP with token -> passes', () => {

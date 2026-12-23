@@ -59,7 +59,8 @@ seshmux                       # start (reuses a running instance if there is one
 seshmux --port 4800           # bind a different port ($PORT works too)
 seshmux --host 10.0.26.5      # bind a specific IP so other devices can reach it ($SESHMUX_HOST too)
 seshmux --host 10.0.26.5:4800 # set host and port together
-seshmux --no-open             # don't open a browser
+seshmux --no-open             # don't open a browser, print a sign-in link instead
+seshmux login                 # sign another browser in to a running seshmux (--no-open: only print the link)
 
 seshmux update             # check npm for a newer release and install it
 seshmux update --check     # just tell me, don't install
@@ -276,8 +277,9 @@ Adding a whole new agent = a provider module (`server/lib/providers/<agent>.ts`:
 
 When a status dot looks wrong, ask the classifier to show its work:
 
-```bash
-curl -H "x-seshmux-token: <token>" "http://127.0.0.1:4700/api/term/<ptyId>/status-explain"
+```js
+// in the developer console of the seshmux page
+await (await fetch('/api/term/<ptyId>/status-explain', { headers: { 'x-seshmux-token': localStorage['seshmux-key'] } })).json()
 ```
 
 Returns the current status plus evidence: which manifest pattern matched, which precedence branch decided (activity / prompt-frame / silence), milliseconds since last output, whether a hook override beat the heuristics (and the hook file's age), and the last ~20 ANSI-stripped lines that were classified.
@@ -324,7 +326,7 @@ seshmux serves a web app that can spawn shells, so localhost binding alone is no
 
 1. **Host allowlist** — the `Host` header must name the interface seshmux is bound to (loopback by default, plus the `--host` IP if you set one). This blocks DNS-rebinding: a rebound page still sends the attacker's `Host`, which fails here. Applied to reads too.
 2. **Origin check** — every state-changing request and every WS upgrade must originate from the bound `http://<host>:<port>` (loopback, or your `--host` IP); cross-site requests are rejected.
-3. **Per-process token** — a random 32-byte token is generated at launch, embedded in the served page, and required on every `/api/*` call and WS upgrade. Never written to disk.
+3. **Signed-in browser** — `seshmux` opens your browser with a link that works once, for 60 seconds. The browser then holds an HttpOnly cookie and a page key, and every `/api/*` call and WS upgrade needs both. Only hashes of them are saved, so you stay signed in across restarts and updates. The page itself contains no secret, so an agent can't get in with a simple request. An agent that runs as your user could still ask for a login link the way `seshmux` does. Open pages show a notice for every new sign-in.
 
 ### Reaching seshmux from another device
 
@@ -333,7 +335,7 @@ By default seshmux binds `127.0.0.1`, so it's only reachable on the machine runn
 - **SSH tunnel (recommended, no exposure):** on the other device, `ssh -L 4700:127.0.0.1:4700 you@host`, then browse `http://127.0.0.1:4700`. Nothing is exposed on any network.
 - **Bind a private-network IP:** `seshmux --host 10.0.26.5` (a specific LAN/VPN/Tailscale IP). Wildcard binds (`0.0.0.0`, `::`) and hostnames are refused on purpose — you must name one concrete IP, and it's added to the Host/Origin allowlists so a browser on that network can connect.
 
-  ⚠️ Once bound to a network, the per-process token is the **only** thing between anyone who can reach that address and a shell. Only do this on a network you trust (e.g. a Tailscale tailnet), never a public/shared one.
+  ⚠️ Once bound to a network, the sign-in is the **only** thing between anyone who can reach that address and a shell. Print a link for the other device with `seshmux login --no-open --host 10.0.26.5`. Only do this on a network you trust (e.g. a Tailscale tailnet), never a public/shared one.
 
 Other postures:
 
@@ -344,7 +346,7 @@ Other postures:
 
 ## HTTP API
 
-All endpoints require the per-process token. The interesting ones:
+All endpoints require a signed-in browser. The interesting ones:
 
 | Endpoint | Purpose |
 | --- | --- |

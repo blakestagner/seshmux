@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConnectionLost, isOutdated, runAction } from '../../lib/client/api';
 
 const fetchMock = vi.fn();
-const reload = vi.fn();
+const assign = vi.fn();
 let dialog: object | null;
 const saved = new Map<string, string>();
 
@@ -10,10 +10,11 @@ beforeEach(() => {
   dialog = null;
   saved.clear();
   fetchMock.mockReset();
-  reload.mockReset();
+  assign.mockReset();
+  saved.set('seshmux-key', 'old');
   vi.stubGlobal('document', { querySelector: () => dialog });
-  vi.stubGlobal('window', { __SESHMUX_TOKEN: 'old', location: { reload } });
-  vi.stubGlobal('sessionStorage', {
+  vi.stubGlobal('window', { location: { assign } });
+  vi.stubGlobal('localStorage', {
     getItem: (k: string) => saved.get(k) ?? null,
     setItem: (k: string, v: string) => saved.set(k, v),
     removeItem: (k: string) => saved.delete(k),
@@ -31,35 +32,27 @@ it('tells a lost connection from an answer of the server', async () => {
   expect(refused).toMatchObject({ message: 'Not now', status: 409 });
 });
 
-/** A server that restarted: it knows only `current`, and its page carries it. */
-const restarted = (current: string) =>
-  fetchMock.mockImplementation(async (path: string, init?: { headers?: Record<string, string> }) => {
-    if (path === '/') return new Response(`<script>window.__SESHMUX_TOKEN="${current}";</script>`);
-    return init?.headers?.['x-seshmux-token'] === current ? new Response('{"ok":true}') : new Response('{}', { status: 401 });
-  });
-const sent = () => fetchMock.mock.calls.filter(([path]) => path !== '/').length;
+const refuse = () => new Response('{"error":"not signed in"}', { status: 401 });
 
-it('does not reload over an open dialog when the server restarted', async () => {
+it('goes to the sign-in page when signed out, but not over an open dialog', async () => {
+  fetchMock.mockImplementation(async () => refuse());
+  await expect(runAction('r', 'answer')).rejects.toMatchObject({ status: 401 });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(assign).toHaveBeenCalledExactlyOnceWith('/login');
   dialog = {};
-  restarted('new');
-  await expect(runAction('r', 'answer', { text: 'x' })).resolves.toEqual({ ok: true });
-  expect(sent()).toBe(2);
-  expect(reload).not.toHaveBeenCalled();
+  await expect(runAction('r', 'answer', { text: 'x' })).rejects.toMatchObject({ status: 401, message: 'not signed in' });
+  expect(assign).toHaveBeenCalledOnce();
 });
 
-it('reloads without a dialog, and when there is no newer token', async () => {
-  restarted('new');
-  await expect(runAction('r', 'answer')).rejects.toMatchObject({ status: 401 });
-  expect(reload).toHaveBeenCalledOnce();
-  saved.clear();
-  dialog = {};
-  fetchMock.mockClear();
-  fetchMock.mockImplementation(async (path: string) =>
-    path === '/' ? new Response('<script>window.__SESHMUX_TOKEN="old";</script>') : new Response('{}', { status: 401 }),
-  );
-  await expect(runAction('r', 'answer')).rejects.toMatchObject({ status: 401 });
-  expect(sent()).toBe(1);
-  expect(reload).toHaveBeenCalledTimes(2);
+it('sends again with the key of a sign-in in another tab', async () => {
+  fetchMock.mockImplementationOnce(async () => {
+    saved.set('seshmux-key', 'new');
+    return refuse();
+  });
+  fetchMock.mockResolvedValueOnce(new Response('{"ok":true}'));
+  await expect(runAction('r', 'answer')).resolves.toEqual({ ok: true });
+  expect(fetchMock.mock.calls.map(([, init]) => init.headers['x-seshmux-token'])).toEqual(['old', 'new']);
+  expect(assign).not.toHaveBeenCalled();
 });
 
 it('notices that the server runs another version than this page', async () => {

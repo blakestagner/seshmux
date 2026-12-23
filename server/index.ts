@@ -1,9 +1,11 @@
-import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import Fastify from 'fastify';
 import next from 'next';
-import { AuthError, requireAuth } from './lib/auth';
-import { validateBindHost, displayHost } from '../bin/lib/host.js';
-import { dial, withTimeout } from './daemon-client';
+import { createWebLogin } from './lib/web-login';
+import { guardWeb } from './lib/web-guard';
+import { loginSocketPath, startLoginListener } from './lib/login-socket';
+import { isLoopback, validateBindHost, displayHost } from '../bin/lib/host.js';
+import { configDir, dial, withTimeout } from './daemon-client';
 import { readEntries, removeByPtyId } from './lib/live-ledger';
 import { createHarvester, type Harvester } from './lib/memory/harvest';
 import { getProviders } from './lib/providers/types';
@@ -51,12 +53,6 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
       console.error('[seshmux] unhandled rejection:', reason);
     });
   }
-  // Per-process auth token: prefer the one bin/seshmux.js generated (shared via env so the
-  // Next-rendered HTML can embed it); otherwise mint one here so `tsx server/index.ts` dev
-  // runs are still guarded. Never written to disk.
-  const token = process.env.SESHMUX_TOKEN || randomBytes(32).toString('hex');
-  process.env.SESHMUX_TOKEN = token; // ensure the Next layout reads the same value
-
   const app = next({ dev });
   await app.prepare();
   const handle = app.getRequestHandler();
@@ -65,29 +61,23 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   f.setErrorHandler(onRouteError);
   await f.register(import('@fastify/websocket'));
 
-  // Security boundary (Task 6.5): guard every /api/* request and /ws/* upgrade with an
-  // Origin check (mutating + WS) and the per-process token. Next asset/page routes
-  // (/, /_next/*, favicon) are served by the Next handler and are not guarded here.
-  f.addHook('onRequest', async (req, reply) => {
-    const url = req.url.split('?')[0];
-    const guarded = url.startsWith('/api/') || url.startsWith('/ws/');
-    if (!guarded) return;
-    if (url === '/api/health') return; // liveness probe: no secrets, used for port detection
-    const isWebSocket = url.startsWith('/ws/');
-    try {
-      requireAuth(
-        {
-          method: req.method,
-          headers: req.headers as Record<string, string | string[] | undefined>,
-          query: req.query as Record<string, unknown>,
-          url: req.url,
-        },
-        { token, port, host: bindHost, isWebSocket },
-      );
-    } catch (e) {
-      const err = e as AuthError;
-      reply.code(err.statusCode ?? 403).send({ error: err.message });
-    }
+  // Security boundary (Task 6.5). Must come before every route. The hub does not exist yet.
+  const login = await createWebLogin({ port, file: join(configDir(), `web-sessions-${port}.json`) });
+  let announce: (at: number) => void = () => {};
+  const flags = [
+    ...(port === (dev ? 4800 : 4700) ? [] : ['--port', port]),
+    ...(isLoopback(bindHost) ? [] : ['--host', bindHost]),
+  ].join(' ');
+  const loginCommand = (dev ? 'npm run login' : 'seshmux login') + (flags && (dev ? ' -- ' : ' ') + flags);
+  guardWeb(f, {
+    port,
+    host: bindHost,
+    login,
+    command: loginCommand,
+    onSignIn: (at) => {
+      console.log(`[seshmux] a new browser signed in at ${new Date(at).toLocaleTimeString()}`);
+      announce(at);
+    },
   });
 
   f.get('/api/health', async () => ({
@@ -105,6 +95,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     onSessionActivity: (provider, projectId, sessionId) =>
       harvester?.onSessionTouched(provider, projectId, sessionId),
   });
+  announce = (at) => hub.emit({ event: 'signed-in', at });
   // Let the shared session-start machinery attach the monitor on every spawn.
   const { setSpawnListener, startSession } = await import('./session-start');
   setSpawnListener((ptyId) => hub.trackPty(ptyId));
@@ -377,8 +368,6 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   };
   const { createLeadTools } = await import('./lib/lead-tools');
   const { createSoleServer } = await import('./lib/sole-server');
-  const { join } = await import('node:path');
-  const { configDir } = await import('./daemon-client');
   const sole = createSoleServer({
     socketPath: join(configDir(), 'lead.sock'),
     // Or an agent could be started again while its old session is being reopened.
@@ -455,7 +444,22 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     handle(req.raw, reply.raw);
   });
 
+  let loginListener: { close(): Promise<void> } | undefined;
+  f.addHook('onClose', () => loginListener?.close());
   await f.listen({ port, host: bindHost });
+
+  // How bin/seshmux.js gets a login link. Without this socket the link below is the only way in.
+  try {
+    loginListener = await startLoginListener(loginSocketPath(configDir(), port), login.newCode);
+  } catch (e) {
+    console.error('[seshmux] login socket unavailable:', (e as Error).message);
+  }
+  if (!loginListener || (dev && !login.hasSessions())) {
+    const url = `http://${displayHost(bindHost)}:${port}/login?k=${login.newCode()}`;
+    console.log(`\n[seshmux] SIGN IN (works once, for 60 seconds): ${url}\n[seshmux] Later: ${loginCommand}\n`);
+  } else if (dev) {
+    console.log(`[seshmux] signed-in browsers stay signed in. For another one: ${loginCommand}`);
+  }
   return f;
 }
 

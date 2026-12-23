@@ -29,10 +29,9 @@ export const viewport = {
   initialScale: 1,
 };
 
-// Render at REQUEST time, not build time. The per-process auth token below is
-// read from process.env at render — a static prerender (the default) would bake
-// in the build-time value (empty), leaving the prod app with no token → every
-// /api/* + WS call 401s. force-dynamic makes the token script read the live env.
+// Render at REQUEST time, not build time. The version below is read from
+// process.env at render: a static prerender (the default) would bake in the
+// build-time value (empty).
 export const dynamic = 'force-dynamic';
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -48,11 +47,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             __html: `document.documentElement.dataset.theme = localStorage.getItem('seshmux-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');document.documentElement.dataset.accent = localStorage.getItem('seshmux-accent') || 'iris';`,
           }}
         />
-        {/* Per-process auth token (Task 6.5): embedded server-side so the client can send
-            it on every /api/* + WS call. JSON.stringify keeps it a safe string literal. */}
+        {/* No secret may be in this page: anything on this computer can ask for it. */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `window.__SESHMUX_TOKEN=${JSON.stringify(process.env.SESHMUX_TOKEN || '')};window.__SESHMUX_VERSION=${JSON.stringify(process.env.SESHMUX_VERSION || '')};`,
+            __html: `window.__SESHMUX_VERSION=${JSON.stringify(process.env.SESHMUX_VERSION || '')};`,
           }}
         />
       </head>

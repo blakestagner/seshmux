@@ -190,6 +190,7 @@ function AppShell() {
   // auto-reconnect (the server replays events on reconnect, so the next
   // message proves the server is back) — no timer, no fake progress.
   const [restarting, setRestarting] = useState(false);
+  const [signedInAt, setSignedInAt] = useState<number | null>(null); // another browser signed in
   const [outdated, setOutdated] = useState(false); // seshmux was updated, and this page is the old one
   // Startup auto-restore count (latched + replayed server-side). The banner is
   // gated on the opt-in `restoreNotice` setting at render; the event always flows.
@@ -712,6 +713,9 @@ function AppShell() {
           // re-shows — accepted, per plan).
           setRestoredCount(e.count);
           break;
+        case 'signed-in':
+          setSignedInAt(e.at);
+          break;
         case 'approval':
           // MCP bridge cross-agent call awaiting approval — show the toast.
           setApproval(e);
@@ -1166,6 +1170,12 @@ function AppShell() {
             Reload
           </Button>{' '}
           when you have nothing unsent here.
+        </Notice>
+      ) : null}
+      {signedInAt !== null ? (
+        <Notice onDismiss={() => setSignedInAt(null)}>
+          A new browser signed in to seshmux at {new Date(signedInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. If
+          that was not you, an agent may have done it.
         </Notice>
       ) : null}
       <TopNav

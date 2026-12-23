@@ -22,7 +22,7 @@ NDJSON over the unix socket, both directions. Exports: `PROTOCOL=1`, `TMUX_PREFI
 **Gotcha (unhandled)**: macOS caps unix socket paths at ~104 bytes (`sun_path`). The default config dir is short, but a long `SESHMUX_CONFIG_DIR` could overflow it and `listen()` would fail with no special handling. Keep the config dir short.
 
 ## Update-safety invariant (the product promise)
-Updates restart the SERVER ONLY. `bin/seshmux.js` is the supervisor: on child exit code `75` it relaunches the server, reusing the SAME auth token every iteration (rotating would 401 the auto-reconnecting browser WS). Crash-loop guard: >3 restarts within 60s → print rollback instructions + `exit(1)`. seshmuxd, PTYs, scrollback, and tmux sessions run through the update untouched. NEVER write a code path that kills daemon PTYs during update.
+Updates restart the SERVER ONLY. `bin/seshmux.js` is the supervisor: on child exit code `75` it relaunches the server. Browsers stay signed in because the server saves hashes of its sign-ins (`server/lib/web-login.ts`). Crash-loop guard: >3 restarts within 60s → print rollback instructions + `exit(1)`. seshmuxd, PTYs, scrollback, and tmux sessions run through the update untouched. NEVER write a code path that kills daemon PTYs during update.
 
 ## Server ↔ daemon (`server/events-hub.ts`)
 ONE persistent "monitor" connection receives every PTY's data/exit for needs-input classification (attaches with `fromScrollback:false` — live output only). On monitor close it re-dials and re-attaches all alive PTYs after 500ms, adopting sessions that survived a server restart. Terminal I/O uses separate per-PTY `/ws/term` sockets.

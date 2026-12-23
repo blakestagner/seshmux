@@ -8,7 +8,7 @@
 // on every (re)connect the server REPLAYS current status for all live PTYs, so
 // the UI re-syncs without a page reload.
 
-import { authToken } from './api';
+import { authToken, checkSignedIn } from './api';
 
 // ── Event shapes (server → client). Published for lead-ui's consumers. ──────────
 export type ProviderId = 'claude' | 'codex';
@@ -75,7 +75,10 @@ export type EventMessage =
   // replayed on every (re)connect (G1 — reconcile finishes before any browser
   // attaches), so a client that connects late still sees it. The client gates
   // the opt-in banner on settings.restoreNotice; the event itself always flows.
-  | { event: 'restored'; count: number };
+  | { event: 'restored'; count: number }
+  // A browser signed in with a login link (server/lib/web-guard.ts). Shown, because it may
+  // have been an agent. `at` is epoch ms.
+  | { event: 'signed-in'; at: number };
 
 export interface EventsClient {
   close(): void;
@@ -97,9 +100,11 @@ export function openEventsSocket(onEvent: (e: EventMessage) => void, onOpen?: ()
     if (closed) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${location.host}/ws/events?token=${encodeURIComponent(authToken())}`;
+    let opened = false;
     ws = new WebSocket(url);
 
     ws.addEventListener('open', () => {
+      opened = true;
       backoff = 250; // reset on a successful connect
       onOpen?.();
     });
@@ -115,6 +120,7 @@ export function openEventsSocket(onEvent: (e: EventMessage) => void, onOpen?: ()
     const reconnect = () => {
       if (closed) return;
       ws = null;
+      if (!opened) void checkSignedIn();
       setTimeout(connect, backoff);
       backoff = Math.min(backoff * 2, 5000);
     };

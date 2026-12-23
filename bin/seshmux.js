@@ -14,13 +14,13 @@ if (_nodeMajor < 20) { console.error('seshmux requires Node.js >= 20 (found ' + 
 // survives Ctrl-C and server restarts.
 const { spawn, execFile } = require('node:child_process');
 const http = require('node:http');
-const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 const { ensureDaemon, pidAlive, paths, configDir, daemonInfo, canSafelyRestartDaemon } = require('../daemon/ensure');
 const { cmdInvocation } = require('../daemon/win-args');
 const { npmGlobalInstallArgs, nativePtyProblem, nativePtyWarning } = require('./lib/install-scripts');
 const { parseHostPort, validateBindHost, isLoopback, displayHost } = require('./lib/host');
+const { loginUrl } = require('./lib/login');
 
 // The daemon's pid, from the pidfile it writes in the config dir. null when it isn't running.
 function readDaemonPid() {
@@ -352,6 +352,8 @@ function printHelp() {
 
 Usage:
   seshmux [options]           Start seshmux and open it in your browser
+  seshmux login               Sign another browser in to a running seshmux
+                              (--no-open: only print the link)
   seshmux update [--check]    Update to the latest published version (--check: report only)
   seshmux version             Print the installed version
   seshmux --help              Show this help
@@ -360,7 +362,7 @@ Options:
   -p, --port <n>              Port to bind (default 4700, or $PORT)
   -H, --host <host[:port]>    Address to bind (default 127.0.0.1, or $SESHMUX_HOST).
                               Accepts a bare IP or host:port. A non-loopback host
-                              exposes seshmux on your LAN, gated only by the auth token.
+                              exposes seshmux on your LAN, gated only by the sign-in.
       --no-open               Do not open a browser window on startup
       --restart-daemon        Stop and restart the seshmuxd daemon. tmux-backed
                               sessions survive; any non-tmux PTYs end.
@@ -419,6 +421,17 @@ function openBrowser(url) {
   execFile(cmd, cmdArgs, (err) => {
     if (err) console.log(`[seshmux] open your browser to ${url}`);
   });
+}
+
+// Opens a signed-in browser, or prints the link. Older servers have no login: plain url.
+async function openSignedIn(url, port, noOpen, waitMs) {
+  const link = await loginUrl(url, configDir(), port, waitMs);
+  if (link && noOpen) {
+    console.log(`[seshmux] sign in (works once, for 60 seconds): ${link}`);
+    console.log(`[seshmux] for a new link: seshmux login --no-open --port ${port}`);
+  }
+  if (!link) console.log(`[seshmux] no login link from the server at ${url}. If the page asks you to sign in, run: seshmux login`);
+  if (!noOpen) openBrowser(link || url);
 }
 
 // tsx's real CLI entry, for the dev (unbuilt) paths below.
@@ -587,6 +600,14 @@ async function main() {
     return;
   }
 
+  if (argv[0] === 'login') {
+    const { host, port, noOpen } = parseArgs(argv.slice(1));
+    const at = `http://${displayHost(host)}:${port}`;
+    if (!(await probeHealth(host, port))) throw new Error(`no seshmux is running at ${at}`);
+    await openSignedIn(at, port, noOpen, 0);
+    return;
+  }
+
   const args = parseArgs(argv);
 
   // --restart-daemon: the manual escape hatch for upgrading the daemon (the update flow does it
@@ -614,7 +635,7 @@ async function main() {
   if (reuse.existing) {
     const reuseUrl = `http://${displayHost(args.host)}:${reuse.port}`;
     console.log(`[seshmux] already running at ${reuseUrl}`);
-    if (!args.noOpen) openBrowser(reuseUrl);
+    await openSignedIn(reuseUrl, reuse.port, args.noOpen, 0);
     return;
   }
 
@@ -652,12 +673,12 @@ async function main() {
   }
   const url = `http://${displayHost(args.host)}:${port}`;
 
-  // Opt-in LAN bind: say plainly that the per-process token is now the only guard.
-  // seshmux spawns shells, so anyone who can reach this address + token has one.
+  // Opt-in LAN bind: say plainly that the sign-in is now the only guard.
+  // seshmux spawns shells, so anyone who can reach this address and sign in has one.
   if (!isLoopback(args.host)) {
     console.log(
       `[seshmux] binding ${displayHost(args.host)}:${port} — reachable by other devices on that network; ` +
-        `the per-process auth token is the only thing gating shell access. Trust the network.`,
+        `signing in is the only thing gating shell access. Trust the network.`,
     );
   }
 
@@ -666,12 +687,6 @@ async function main() {
   const standalone = path.join(root, '.next', 'standalone', 'seshmux-server.js');
   const isProd = fs.existsSync(standalone);
 
-  // Per-process auth token (Task 6.5): 32 random bytes generated ONCE here and
-  // held in this supervisor. CRITICAL (Task 18): the relaunch loop reuses the
-  // SAME token on every respawn — if it rotated, the auto-reconnecting browser
-  // WS (carrying the old page's token) would 401 and the terminal couldn't
-  // reattach after a server-only update. Never regenerate per iteration.
-  const token = process.env.SESHMUX_TOKEN || randomBytes(32).toString('hex');
   // The server's update check needs OUR version, and $npm_package_version is only set when
   // node is launched by an npm script — never for `npx seshmux` or the global bin, i.e. never
   // for a real user. It fell back to "0.0.0", which would report an update as available
@@ -681,7 +696,6 @@ async function main() {
     ...process.env,
     PORT: String(port),
     SESHMUX_HOST: args.host,
-    SESHMUX_TOKEN: token,
   };
   if (isProd) env.NODE_ENV = 'production';
 
@@ -697,7 +711,7 @@ async function main() {
   }
 
   let child = spawnServer();
-  if (!args.noOpen) setTimeout(() => openBrowser(url), 1500);
+  void openSignedIn(url, port, args.noOpen, 60_000); // waits until the server answers
 
   // Also on plain startup, not just after an update: a previous run may have deferred the upgrade
   // (sessions were running), or the user updated and quit before it could finish. Without this, a
