@@ -184,9 +184,10 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
     }
     try {
       // leftovers = where the workspace's gitignored files were moved before removal (a .env
-      // or dev.sqlite the agent created there). null when it had none.
-      const { leftovers } = await doRemove(dir, { mode, force: !!force });
-      return { ok: true, leftovers };
+      // or dev.sqlite the agent created there). null when it had none. hooksNote = show it to
+      // the user: the merge ran no git hooks.
+      const { leftovers, hooksNote } = await doRemove(dir, { mode, force: !!force });
+      return { ok: true, leftovers, hooksNote };
     } catch (e) {
       // Distinguish by remove()'s own (stable, locally-thrown) messages so the client gets
       // the right status (R2-7): unknown dir → 404, dirty-discard-without-force → 400,

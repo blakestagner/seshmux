@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, readdir, rename, realpath, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, readlink, rename, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -136,12 +136,53 @@ export async function git(cwd: string, args: string[]): Promise<string> {
   return stdout;
 }
 
-// Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks. Windows has no
+// Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks, and neither
+// does a merge the user asks for when the branch changes them. Windows has no
 // /dev/null, so there it is a folder that is never made. fsmonitor can name a program to run, too.
 const NO_HOOKS =
   process.platform === 'win32' ? path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`) : '/dev/null';
 const gitWithoutHooks = (cwd: string, args: string[]) =>
   git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...args]);
+
+/**
+ * Whether merging `branch` into `project` changes a file that git then runs as a hook, with the
+ * user's rights. Agents write branches. Throws when git can't answer, so nothing is merged.
+ */
+async function changesHooks(project: string, branch: string): Promise<boolean> {
+  const top = await canon((await git(project, ['rev-parse', '--show-toplevel'])).trim());
+  const hooks = path.resolve(top, (await git(top, ['rev-parse', '--git-path', 'hooks'])).trim());
+  // husky's folder is generated and ignored. Its files only run the tracked ones one level up.
+  const husky = path.basename(hooks) === '_' && path.basename(path.dirname(hooks)) === '.husky';
+  const folder = husky ? path.dirname(hooks) : hooks;
+  // The folder, or a hook in it, can be a link to a tracked file.
+  const run = [folder, await canon(folder)];
+  for (const dir of new Set([folder, hooks])) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    });
+    for (const entry of entries) {
+      if (!entry.isSymbolicLink()) continue;
+      const link = path.join(dir, entry.name);
+      run.push(await realpath(link).catch(async () => path.resolve(dir, await readlink(link)))); // may not exist yet
+    }
+  }
+  // Lower case: on macOS and Windows, .GitHooks and .githooks are the same folder.
+  const inTree = run
+    .map((p) => path.relative(top, p))
+    .filter((rel) => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+    .map((rel) => gitPath(rel).toLowerCase());
+  const within = (file: string, dir: string) => !dir || file === dir || file.startsWith(`${dir}/`);
+  const changed = await git(top, ['diff', '--name-only', '--no-renames', '-z', `HEAD...${branch}`]);
+  return changed
+    .toLowerCase()
+    .split('\0')
+    .filter(Boolean)
+    .some((file) => inTree.some((hook) => within(file, hook) || within(hook, file)));
+}
+
+export const HOOKS_NOTE =
+  'Git hooks were not run for this merge, because the branch changes them. Review them, then run them yourself.';
 
 /**
  * PRESERVE, don't guess. `git worktree remove` deletes gitignored files (even without
@@ -525,7 +566,8 @@ async function commitsAhead(project: string, branch: string): Promise<number> {
  * (failure surfaces stderr, nothing else happens — worktree/branch/record all
  * survive so the user can resolve manually and retry). keep: remove the
  * worktree, branch survives. discard: force-remove worktree + delete branch.
- * The record is dropped from workspaces.json only on success.
+ * The record is dropped from workspaces.json only on success. `hooksNote` = the merge ran no git
+ * hooks, and the message for the user that says so.
  *
  * Server-side dirty guard on discard: never silent-discard uncommitted work
  * even if a stale/never-polled client sends the request — `force` must be
@@ -536,7 +578,7 @@ async function commitsAhead(project: string, branch: string): Promise<number> {
 export async function remove(
   dir: string,
   opts: { mode: RemoveMode; force?: boolean },
-): Promise<{ leftovers: string | null }> {
+): Promise<{ leftovers: string | null; hooksNote?: string }> {
   const all = await readAll();
   const record = all.find((r) => r.dir === dir);
   if (!record) throw new Error(`unknown workspace dir: ${dir}`);
@@ -544,6 +586,7 @@ export async function remove(
   // Where this workspace's gitignored files were moved, if any — surfaced to the client so a
   // preserved .env / dev.sqlite isn't a silent surprise.
   let leftovers: string | null = null;
+  let hooksNote: string | undefined;
 
   if (opts.mode === 'merge') {
     // Merge is the mode users pick to KEEP work, so it must never destroy any — but it also
@@ -576,14 +619,16 @@ export async function remove(
     const parentWasMidMerge = await git(record.project, ['rev-parse', '--verify', 'MERGE_HEAD'])
       .then(() => true)
       .catch(() => false);
+    if (await changesHooks(record.project, record.branch)) hooksNote = HOOKS_NOTE;
+    const run = hooksNote ? gitWithoutHooks : git;
     try {
-      await git(record.project, ['merge', '--no-ff', record.branch]);
+      await run(record.project, ['merge', '--no-ff', record.branch]);
     } catch (e) {
       // A real conflict leaves the parent mid-merge (MERGE_HEAD set, conflict markers). Abort
       // so the parent is restored to its pre-merge HEAD, then rethrow — the route reports 409
       // and worktree/branch/record all survive for a manual retry (S4-6).
       if (!parentWasMidMerge) {
-        await git(record.project, ['merge', '--abort']).catch(() => {});
+        await run(record.project, ['merge', '--abort']).catch(() => {});
       }
       throw e;
     }
@@ -597,7 +642,7 @@ export async function remove(
     if (state) {
       leftovers = await preserveIgnoredFiles(record.project, dir, [...state.ignoredFiles, ...state.untrackedFiles]);
     }
-    await git(record.project, ['worktree', 'remove', '--force', dir]);
+    await run(record.project, ['worktree', 'remove', '--force', dir]);
   } else if (opts.mode === 'keep') {
     // `worktree remove` deletes ignored files too, even without --force (R6-1). A vanished
     // worktree (state null) has nothing to lose — remove still cleans up the record (R7-3).
@@ -619,7 +664,7 @@ export async function remove(
   }
 
   await update((records) => ({ records: records.filter((r) => r.dir !== dir), result: undefined }));
-  return { leftovers };
+  return { leftovers, ...(hooksNote && { hooksNote }) };
 }
 
 // Two reviews can pass at once, and they share one worktree.

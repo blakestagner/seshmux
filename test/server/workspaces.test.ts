@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import * as ws from '../../server/lib/workspaces';
@@ -681,5 +681,63 @@ describe('workspaces.list — worktrees created outside seshmux', () => {
     expect(listed.find((r) => r.branch === 'hand-made-2')?.external).toBe(true);
 
     git(repo, ['worktree', 'remove', '--force', outside]);
+  });
+});
+
+describe('workspaces.remove merge when the branch changes the hooks', () => {
+  const HOOK = (marker: string) => `#!/bin/sh\necho ran > "${marker}"\n`;
+  const marker = () => join(configDir, 'hook-ran').split(path.sep).join('/');
+
+  function put(root: string, file: string, text: string): void {
+    mkdirSync(path.dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text, { mode: 0o755 });
+  }
+  function commit(root: string, file: string, text: string): void {
+    put(root, file, text);
+    git(root, ['add', '-f', file]);
+    git(root, ['commit', '-q', '--no-verify', '-m', file]);
+  }
+  async function finish(file: string, text: string) {
+    const { dir } = await ws.create(repo);
+    commit(dir, file, text);
+    return ws.remove(dir, { mode: 'merge' });
+  }
+
+  it('does not run a hook the branch brings, and says so', async () => {
+    git(repo, ['config', 'core.hooksPath', '.githooks']);
+    const result = await finish('.githooks/pre-merge-commit', HOOK(marker()));
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toMatch(/Git hooks were not run/);
+    expect(existsSync(join(repo, '.githooks', 'pre-merge-commit'))).toBe(true); // still merged
+  });
+
+  it('knows that husky runs the files above its hooks folder', async () => {
+    git(repo, ['config', 'core.hooksPath', '.husky/_']);
+    put(repo, '.husky/_/.gitignore', '*\n');
+    put(repo, '.husky/_/pre-merge-commit', '#!/bin/sh\nsh .husky/pre-merge-commit\n');
+    commit(repo, '.husky/pre-merge-commit', 'exit 0\n');
+    const result = await finish('.husky/pre-merge-commit', HOOK(marker()));
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toBeTruthy();
+  });
+
+  it.skipIf(process.platform === 'win32')('follows a hook in .git/hooks that links to a tracked file', async () => {
+    commit(repo, 'scripts/hook.sh', '#!/bin/sh\nexit 0\n');
+    symlinkSync('../../scripts/hook.sh', join(repo, '.git', 'hooks', 'pre-merge-commit'));
+    const result = await finish('scripts/hook.sh', HOOK(marker()));
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toBeTruthy();
+  });
+
+  it('runs the hooks as before when the branch leaves them alone', async () => {
+    git(repo, ['config', 'core.hooksPath', '.githooks']);
+    commit(repo, '.githooks/pre-merge-commit', HOOK(marker()));
+    // Changed on main after the branch started: not something the merge brings.
+    const { dir } = await ws.create(repo);
+    commit(repo, '.githooks/post-commit', 'exit 0\n');
+    commit(dir, 'feature.txt', 'x\n');
+    const result = await ws.remove(dir, { mode: 'merge' });
+    expect(existsSync(marker())).toBe(true);
+    expect(result.hooksNote).toBeUndefined();
   });
 });
