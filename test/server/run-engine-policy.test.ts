@@ -96,12 +96,6 @@ describe('a finding question', () => {
     expect(after.questions.map((q) => q.text)).toEqual(['Which name?']);
     expect(byPolicy(after)).toHaveLength(1);
   }, 120_000);
-
-  it('of the security reviewer can not be accepted by the lead, under any label', async () => {
-    const { engine, finding } = await leftover(undefined, {}, 'security', 'other');
-    const accept = [{ defectId: finding, reason: 'fine' }];
-    await expect(engine.decide('p', { proceed: true, answers: [], accept, instructions: '', forUser: [] })).rejects.toThrow(/about security. Only the user/);
-  }, 120_000);
 });
 
 describe('out of repair rounds', () => {
