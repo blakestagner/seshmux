@@ -28,10 +28,12 @@ beforeAll(() => {
   symlinkSync(dir, path.join(root, 'link'), 'junction');
   scope = path.join(root, 'task.json');
   writeFileSync(scope, JSON.stringify({ dir, owns, frozen, granted }));
-  const argv = claudeProvider.commands.withFileScope!(['claude', '--', 'goal'], scope);
-  expect(argv).toEqual(['claude', expect.stringMatching(/^--settings=/), '--', 'goal']);
+  const argv = claudeProvider.commands.withFileScope!(claudeProvider.commands.withModel(['claude', '--', 'goal'], 'm1'), scope);
+  expect(argv).toEqual(['claude', expect.stringMatching(/^--settings=/), '--model=m1', '--', 'goal']); // one --settings, not two
   settings = argv[1].slice('--settings='.length);
-  const [group] = JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse;
+  const { env, hooks } = JSON.parse(readFileSync(settings, 'utf8'));
+  expect(env).toEqual({ CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' });
+  const [group] = hooks.PreToolUse;
   expect(group.matcher).toBe('Edit|Write|MultiEdit|NotebookEdit');
   hook = group.hooks[0];
 });

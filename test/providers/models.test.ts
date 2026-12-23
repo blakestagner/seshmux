@@ -20,7 +20,8 @@ describe('withModel and withoutSubagents', () => {
   const { commands: claude } = new ClaudeProvider();
   const { commands: codex } = new CodexProvider();
   const both = (c: typeof claude, argv: string[]) => c.withoutSubagents(c.withModel(argv, 'm1'));
-  const C = ['--disallowedTools=Agent,Task,Workflow', '--model=m1'];
+  // With a chosen model goes the switch that keeps the advisor tool's stronger model out.
+  const C = ['--disallowedTools=Agent,Task,Workflow', '--model=m1', '--settings={"env":{"CLAUDE_CODE_DISABLE_ADVISOR_TOOL":"1"}}'];
   const X = ['--disable=multi_agent', '--disable=multi_agent_v2', '--model=m1'];
 
   it('claude: options go straight after the binary, the rest stays last', () => {

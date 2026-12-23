@@ -35,7 +35,9 @@ import {
   refreshHookScript,
   uninstallHooks,
 } from './status-hooks';
-import { writeScopeHook } from './scope-hook';
+import { NO_ADVISOR, writeScopeHook } from './scope-hook';
+
+const NO_ADVISOR_FLAG = `--settings=${JSON.stringify({ env: NO_ADVISOR })}`;
 import {
   scanHooksJson,
   scanInstructionFiles,
@@ -241,10 +243,11 @@ export class ClaudeProvider implements AgentProvider {
       `--allowedTools=mcp__${name}`,
       ...rest,
     ],
-    withModel: ([bin, ...rest], model) => [bin, `--model=${model}`, ...rest],
+    withModel: ([bin, ...rest], model) => [bin, `--model=${model}`, NO_ADVISOR_FLAG, ...rest],
     withoutSubagents: (argv) => withoutTools(argv, 'Agent,Task,Workflow'),
     withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit,MultiEdit'),
-    withFileScope: ([bin, ...rest], scopeFile) => [bin, `--settings=${writeScopeHook(scopeFile)}`, ...rest],
+    // One --settings only: the scope's file carries what withModel's did.
+    withFileScope: ([bin, ...rest], scopeFile) => [bin, `--settings=${writeScopeHook(scopeFile)}`, ...rest.filter((a) => a !== NO_ADVISOR_FLAG)],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.

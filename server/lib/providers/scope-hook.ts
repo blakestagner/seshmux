@@ -73,12 +73,15 @@ function put(file: string, text: string): void {
 }
 
 /** Writes the script and the settings that run it next to `scopeFile`. Returns the settings file. */
+// Claude Code's advisor tool lets a session consult a stronger model. A session whose model seshmux chose gets none.
+export const NO_ADVISOR = { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' };
+
 export function writeScopeHook(scopeFile: string): string {
   const script = join(dirname(scopeFile), 'scope-hook.cjs');
   put(script, SCOPE_HOOK_SCRIPT);
   const file = scopeFile.replace(/\.json$/, '.settings.json');
   // With `args` there is no shell, so no quoting differs between platforms.
   const hook = { type: 'command', command: process.execPath, args: [script, scopeFile] };
-  put(file, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [hook] }] } }));
+  put(file, JSON.stringify({ env: NO_ADVISOR, hooks: { PreToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [hook] }] } }));
   return file;
 }
