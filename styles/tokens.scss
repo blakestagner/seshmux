@@ -147,8 +147,8 @@
   --done: #9a9aa1; // design idle dot uses --faint
   --hot: #a34337; // design --bad, darker for 4.5:1 as small text
   // Diff view row tints — slightly stronger than dark: pale tints wash out on white.
-  --diff-add-bg: rgba(47, 158, 99, 0.14);
-  --diff-del-bg: rgba(193, 88, 74, 0.14);
+  --diff-add-bg: rgba(47, 158, 99, 0.1);
+  --diff-del-bg: rgba(193, 88, 74, 0.1);
   // Search highlights — see the dark block. Amber on white needs more alpha to
   // separate from the page than it does on #0f0f12.
   --search-hit-bg: rgba(230, 160, 20, 0.35);

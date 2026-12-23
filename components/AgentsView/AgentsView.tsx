@@ -304,13 +304,22 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     if (!ws) throw new Error('The folder of the shared branch is gone');
     setFinish({ plan, filesChanged: ws.filesChanged ?? 0 });
   }
+  // The button that opened this goes away with the branch, so the focus goes to the project's name.
+  function closeFinished(projectId: string) {
+    setFinish(null);
+    setTimeout(() => {
+      const board = boardRef.current;
+      (board?.querySelector<HTMLElement>(`[data-project="${CSS.escape(projectId)}"]`) ?? board?.querySelector('button'))?.focus();
+    });
+  }
   async function doFinish(mode: WorkspaceFinishMode, force: boolean) {
     if (!finish || finish.busy) return;
     setFinish({ ...finish, busy: true, error: undefined });
     try {
       const { hooksNote } = await finishWorkspace(finish.plan.dir!, mode, force);
-      setPlans((cur) => cur.map((p) => (p === finish.plan ? { ...p, branch: undefined, dir: undefined } : p)));
-      setFinish(hooksNote ? { ...finish, busy: false, error: undefined, result: hooksNote } : null);
+      setPlans((cur) => cur.map((p) => (p.projectId === finish.plan.projectId ? { ...p, branch: undefined, dir: undefined } : p)));
+      if (hooksNote) setFinish({ ...finish, busy: false, error: undefined, result: hooksNote });
+      else closeFinished(finish.plan.projectId);
     } catch (e) {
       setFinish({ ...finish, busy: false, error: e instanceof Error ? e.message : 'could not finish it' });
     }
@@ -412,7 +421,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           : undefined
       }
       onFinish={(mode, force) => void doFinish(mode, force)}
-      onClose={() => setFinish(null)}
+      onClose={() => (finish.result ? closeFinished(finish.plan.projectId) : setFinish(null))}
     />
   ) : null;
   const notice = (
@@ -1090,7 +1099,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         return (
           <section key={board.id} className={styles.project} aria-label={board.name}>
             <div className={styles.projectHead}>
-              <h2 className={styles.projectName}>{board.name}</h2>
+              <h2 className={styles.projectName} data-project={board.id} tabIndex={-1}>{board.name}</h2>
               {branch ? (
                 <span className={styles.shared} title={`Reviewed work is merged into this branch: ${branch}`}>
                   <BranchLabel branch={branch} />
