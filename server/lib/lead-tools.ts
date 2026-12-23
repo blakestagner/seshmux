@@ -8,6 +8,8 @@ import type { NIStatus } from './needs-input';
 import { LEAD_TOOLS, type LeadRequest } from './bridge/lead-socket';
 import { canLead, listLeads, type Lead } from './leads';
 import { canFix } from './run-stages';
+import { readSeshmuxFile } from './git-stats';
+import { newestLessons } from './run-lessons';
 import { getPlan, proposePlan } from './plans';
 import { notChecked } from './script-coverage';
 import { getProviders, type checkModel } from './providers/types';
@@ -166,7 +168,15 @@ export function createLeadTools(deps: LeadToolDeps) {
     };
   }
 
+  /** What earlier runs left, from the project's main folder. */
+  async function lessons(projectId: string): Promise<string | undefined> {
+    const repo = await deps.resolveRepo(projectId);
+    return (repo && newestLessons(await readSeshmuxFile(repo, 'lessons.md'))) || undefined;
+  }
+
   async function list(token: string, projectId: string, waitSec: unknown) {
+    // This lead's first look, which is when it plans. While a run goes on there is nothing to plan.
+    const first = !seen.has(token);
     const deadline = Date.now() + Math.min(Math.max(Number(waitSec) || 0, 0), MAX_WAIT_SEC) * 1000;
     for (;;) {
       const rows = await snapshot(projectId);
@@ -201,6 +211,7 @@ export function createLeadTools(deps: LeadToolDeps) {
         })),
       );
       return {
+        earlierRuns: first && (!run || run.status === 'ready') ? await lessons(projectId) : undefined,
         plan: plan
           ? {
               status: plan.approved ? 'approved' : 'waiting for the user to approve it',
@@ -256,6 +267,7 @@ export function createLeadTools(deps: LeadToolDeps) {
         : 'Saved. The user must read and approve it on the Agents board before your agents can start.',
       missing?.length &&
         `No check command of this plan runs these scripts of the project: ${missing.join(', ')}. The user sees this list. Add a check for each and propose the plan again, or say in why why it is left out. A check counts when its command runs the script itself, without extra arguments, pipes or ";".`,
+      await lessons(projectId),
     ]
       .filter(Boolean)
       .join('\n\n');

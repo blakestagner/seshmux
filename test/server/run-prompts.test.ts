@@ -55,8 +55,8 @@ it('an answer about one commit is final only for that commit', () => {
 
 it('keeps decisions and adds lessons in .seshmux', async () => {
   await writeDecisions(repo, run(decision()));
-  await addLessons(repo, run(), 'first');
-  await addLessons(repo, run(), 'second');
+  await addLessons(repo, { id: '1' } as Run, '<!-- seshmux run 1 -->\nfirst');
+  await addLessons(repo, { id: '2' } as Run, '<!-- seshmux run 2 -->\nsecond');
   expect(readFileSync(join(repo, '.seshmux/decisions.md'), 'utf8')).toContain('"blue"');
   expect(readFileSync(join(repo, '.seshmux/lessons.md'), 'utf8')).toMatch(/first[^]*second/);
   expect(readdirSync(join(repo, '.seshmux')).sort()).toEqual(['.gitignore', 'decisions.md', 'lessons.md']);

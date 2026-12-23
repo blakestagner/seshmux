@@ -3,13 +3,16 @@
 // argument and Windows allows about 32,000 characters for all of them.
 
 import { randomUUID } from 'node:crypto';
+import { dirname } from 'node:path';
 import { z } from 'zod';
 import { readSeshmuxFile, replaceSeshmuxFile } from './git-stats';
 import { getProviders } from './providers/types';
 import { asData, closingJson, grantedText } from './review';
+import { lessonsAbout, quoted, withSection } from './run-lessons';
 import type { CheckResult } from './run-checks';
 import type { PlanCheck, ReviewerKind } from './run-spec';
 import { activeRun, isSendBack, type Decision, type Defect, type Run } from './runs';
+import { getPlan } from './plans';
 import { clean } from './task-agents';
 import type { Task } from './tasks';
 
@@ -17,9 +20,6 @@ export const DEFECTS_MAX = 20;
 
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n(shortened)` : text);
 const cutStart = (text: string, max: number) => (text.length > max ? `(shortened)\n${text.slice(-max)}` : text);
-
-// Agents write many of the questions. On one line and in quotes, a question can't pass for an answer.
-const quoted = (text: string) => JSON.stringify(text.replace(/\s+/g, ' ').trim()).replace(/</g, '\\u003c');
 
 /** Why a decision does not hold any more, or nothing. */
 function isPast(run: Run, d: Decision): string {
@@ -65,10 +65,13 @@ function harnessText(checks: PlanCheck[]): string {
 }
 
 /** What an agent of a run is told besides its task and the plan. */
-export async function runBrief(task: Pick<Task, 'id' | 'projectId' | 'runId' | 'role' | 'provider'>): Promise<string> {
+export async function runBrief(task: Pick<Task, 'id' | 'projectId' | 'runId' | 'role' | 'provider' | 'owns'>): Promise<string> {
   const run = await activeRun(task.projectId);
   if (!run || run.id !== task.runId) return '';
   const key = Object.keys(run.taskIds ?? {}).find((k) => run.taskIds[k] === task.id);
+  // From the main folder: .seshmux is ignored by git, so no worktree has it.
+  const file = (await getPlan(task.projectId))?.file;
+  const lessons = file ? await readSeshmuxFile(dirname(dirname(file)), 'lessons.md') : '';
   return [
     task.role === 'harness' && harnessText(run.commands),
     task.role === 'foundation' &&
@@ -77,6 +80,7 @@ export async function runBrief(task: Pick<Task, 'id' | 'projectId' | 'runId' | '
       'While you work, your editing tools refuse changes to files that are not yours.',
     decisionsText(run),
     run.instructions && `From the lead, for this stage:\n${run.instructions}`,
+    lessonsAbout(lessons, task.owns ?? []),
     (run.instructions || run.decisions.length > 0) && ownFiles(run, key),
   ]
     .filter(Boolean)
@@ -398,9 +402,8 @@ export async function writeDecisions(repo: string, run: Run): Promise<void> {
   await replaceSeshmuxFile(repo, 'decisions.md', `# Decisions for ${run.branch}\n\n${lines.join('\n')}\n`);
 }
 
-/** Read by the project's next lead. Only the newest are kept. */
-export async function addLessons(repo: string, run: Run, lessons: string): Promise<void> {
+/** Read by the project's next lead and agents. Only the newest are kept. */
+export async function addLessons(repo: string, run: Run, section: string): Promise<void> {
   const before = await readSeshmuxFile(repo, 'lessons.md');
-  const all = `${before}\n## ${run.branch}, ${new Date().toISOString().slice(0, 10)}\n\n${lessons}\n`;
-  await replaceSeshmuxFile(repo, 'lessons.md', cutStart(all, 20_000));
+  await replaceSeshmuxFile(repo, 'lessons.md', cutStart(withSection(before, run.id, section), 20_000));
 }
