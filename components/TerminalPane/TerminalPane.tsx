@@ -49,6 +49,7 @@ import BridgeMenu from '../BridgeMenu/BridgeMenu';
 import { registerTermSend } from '../../lib/client/term-send';
 import { PrChip, useSessionPrs } from '../PrLinks/PrLinks';
 import WorkspaceFinishPrompt from '../WorkspaceFinishPrompt/WorkspaceFinishPrompt';
+import { osc52Text } from '../../lib/client/osc52';
 import styles from './TerminalPane.module.scss';
 
 export type TerminalPaneProps = {
@@ -336,6 +337,18 @@ export default function TerminalPane({
         }),
       );
       term.open(mountRef.current);
+      // The agent's TUI or tmux copies by OSC 52 when it draws the selection itself: without this, text
+      // that shows as selected was never copied. Only right after the user did something in this pane, so
+      // that text merely printed in a terminal can't fill the clipboard by itself.
+      let lastGesture = 0;
+      const gesture = () => void (lastGesture = Date.now());
+      mountRef.current.addEventListener('mouseup', gesture, true);
+      mountRef.current.addEventListener('keydown', gesture, true);
+      term.parser.registerOscHandler(52, (data) => {
+        const text = Date.now() - lastGesture < 5000 ? osc52Text(data) : null;
+        if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+        return true;
+      });
       // GPU drawing. Without WebGL, or once the browser drops the context, xterm uses the DOM.
       try {
         const webgl = new WebglAddon();
@@ -561,13 +574,23 @@ export default function TerminalPane({
       // (images) both consume.
       const isWin = /Win/i.test(navigator.platform);
       term.attachCustomKeyEventHandler((ev) => {
-        if (isWin && ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.type === 'keydown') {
+        if (isWin && !ev.altKey && !ev.metaKey && ev.type === 'keydown') {
           const k = ev.key.toLowerCase();
-          if (k === 'c' && term?.hasSelection()) {
-            void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          // Ctrl+Shift+C and Ctrl+Insert are copy in Windows terminals, with or without a selection: sent on
+          // as ^C they would interrupt the agent. Chrome opens its inspector on Ctrl+Shift+C, hence preventDefault.
+          const copyOnly = ev.ctrlKey && ((k === 'c' && ev.shiftKey) || k === 'insert');
+          if (copyOnly || (ev.ctrlKey && k === 'c' && term?.hasSelection())) {
+            if (copyOnly) ev.preventDefault();
+            if (term?.hasSelection()) {
+              // navigator.clipboard is missing when seshmux is opened by a LAN address. The old command then
+              // fires a copy event, which xterm fills with its selection.
+              if (navigator.clipboard) void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+              else document.execCommand('copy');
+            }
             return false;
           }
-          if (k === 'v') return false;
+          // Left to the browser, these fire a paste event.
+          if ((ev.ctrlKey && k === 'v') || (ev.shiftKey && !ev.ctrlKey && k === 'insert')) return false;
         }
         if (ev.key !== 'Enter' || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return true;
         if (ev.type === 'keydown') socket?.send('\n');
