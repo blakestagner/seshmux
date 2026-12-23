@@ -1,8 +1,9 @@
 // /api/tasks. Hermetic: tmp config dir, injected worktree/spawn/daemon seams.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { removeDir } from '../helpers/platform';
 import Fastify from 'fastify';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
@@ -68,7 +69,7 @@ beforeEach(() => {
   written = [];
   onChanged = vi.fn();
 });
-afterEach(() => {
+afterEach(async () => {
   _resetTasksForTest();
   _resetRunsForTest();
   _resetScratchStoreForTest();
@@ -76,9 +77,8 @@ afterEach(() => {
   _resetPlansForTest();
   if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
   else process.env.SESHMUX_CONFIG_DIR = prev;
-  // Windows: a write that is still under way keeps the folder busy for a moment.
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
+  await removeDir(dir); // a write may still be under way
+}, 30_000);
 
 describe('/api/tasks', () => {
   it('saves a cleaned-up task and rejects bad ones', async () => {

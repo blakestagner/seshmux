@@ -13,8 +13,9 @@
 // reported as the new path (status R, the DETECTED line counts, so a pure
 // `git mv` counts ~0, not the whole file) plus the old path as a delete.
 
+import { replaceFile } from './rename';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StoreReadError } from './json-store';
 import { git } from './workspaces';
@@ -372,7 +373,7 @@ export async function replaceSeshmuxFile(repo: string, name: string, text: strin
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, text, { flag: 'wx' });
-    await rename(temp, file);
+    await replaceFile(temp, file);
   } catch (e) {
     await rm(temp, { force: true });
     throw e;

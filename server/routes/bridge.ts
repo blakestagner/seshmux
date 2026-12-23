@@ -3,8 +3,9 @@
 // provider/store knowledge and tests stay hermetic. The daemon lead binds `startSession`
 // to term.ts's session-start machinery (agreed signature below).
 
+import { replaceFile } from '../lib/rename';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { composeBrief as realBrief, composeDiffReview as realReview } from '../lib/bridge/brief';
@@ -82,7 +83,7 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   const tmp = join(dir, `.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, content, 'utf8');
-  await rename(tmp, path);
+  await replaceFile(tmp, path);
 }
 
 async function appendScratchpad(repo: string, text: string): Promise<void> {

@@ -2,7 +2,7 @@
 // commands. Only the agents, the reviewers and the lead are fake. Importing this sets up each test.
 import { afterEach, beforeEach, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
@@ -10,6 +10,7 @@ import { createRunEngine } from '../../server/lib/run-engine';
 import type { PlanAgent, RunSpec } from '../../server/lib/run-spec';
 import { _resetRunsForTest, activeRun, listRuns, type Run, type StageDecision } from '../../server/lib/runs';
 import { createStarter } from '../../server/lib/task-start';
+import { removeDir } from './platform';
 import { _resetTasksForTest, listTasks } from '../../server/lib/tasks';
 
 // On macOS /usr/bin/git is a wrapper that looks up the real git each time, and that doubles the time of
@@ -215,8 +216,8 @@ afterEach(async () => {
   for (const reset of [_resetPlansForTest, _resetTasksForTest, _resetRunsForTest]) reset();
   if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
   else process.env.SESHMUX_CONFIG_DIR = prev;
-  rmSync(rig.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
+  await removeDir(rig.root);
+}, 30_000);
 
 export const decision = (over: Partial<StageDecision> = {}): StageDecision => ({ proceed: true, answers: [], accept: [], forUser: [], instructions: '', ...over });
 

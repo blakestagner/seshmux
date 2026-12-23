@@ -2,7 +2,8 @@
 // SEPARATE from Claude Code's ~/.claude/teams/ runtime dir (we only READ that, in
 // the claude provider). composeTeamPrompt turns a template + task into the prose
 // firstPrompt the lead session receives — data → text, unit-testable, no I/O.
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { replaceFile } from './rename';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { configDir } from '../daemon-client';
@@ -52,7 +53,7 @@ async function writeAll(list: TeamTemplate[]): Promise<void> {
   // bridge/registry.ts and routes/scratchpad.ts (D5-2, sibling of workspaces.ts).
   const tmp = path.join(configDir(), `.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, JSON.stringify(list, null, 2), 'utf8');
-  await rename(tmp, file());
+  await replaceFile(tmp, file());
 }
 
 // Serialized read-modify-write — same reason as workspaces.ts: two templates saved at once

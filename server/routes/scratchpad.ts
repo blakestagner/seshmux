@@ -3,8 +3,9 @@
 // on first write, atomic write. TRAVERSAL SAFETY: the resolved repo must be an existing
 // directory; a projectId that decodes outside a real dir is refused (404), never written.
 
+import { replaceFile } from '../lib/rename';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { defaultResolveRepo } from '../lib/resolve-repo';
@@ -45,7 +46,7 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   const tmp = join(dir, `.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, content, 'utf8');
-  await rename(tmp, path);
+  await replaceFile(tmp, path);
 }
 
 export default async function scratchpadRoutes(f: FastifyInstance, deps: ScratchpadDeps = {}) {

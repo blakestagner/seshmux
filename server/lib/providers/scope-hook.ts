@@ -6,7 +6,8 @@
 // The rule mirrors outsideFiles() in server/lib/review.ts, and file-scope.test.ts feeds both the
 // same cases. It fails open: the review is the gate.
 
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { replaceFileSync } from '../rename';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export const SCOPE_HOOK_SCRIPT = `// seshmux: refuses an edit outside the files this run agent owns. argv[2] is its scope file.
@@ -69,7 +70,7 @@ function put(file: string, text: string): void {
     /* not there yet */
   }
   writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  replaceFileSync(`${file}.tmp`, file);
 }
 
 /** Writes the script and the settings that run it next to `scopeFile`. Returns the settings file. */

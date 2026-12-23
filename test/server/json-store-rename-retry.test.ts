@@ -76,7 +76,7 @@ describe('writeAtomic survives a transient rename failure', () => {
 
     await expect(store.update(() => ({ items: ['doomed'] }))).rejects.toThrow(/EPERM/);
     // Bounded, not infinite — and it must not leave its temp file behind.
-    expect(renameCalls).toBe(5);
+    expect(renameCalls).toBe(8);
     expect(tmpFiles()).toEqual([]);
   });
 

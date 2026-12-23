@@ -14,6 +14,7 @@ import { dial, socketPath, type DaemonConnection } from '../../server/daemon-cli
 import { _resetLedgerForTest, addEntry } from '../../server/lib/live-ledger';
 import { ipcPath } from '../../server/lib/ipc';
 import { renderScreen } from '../../server/lib/render-screen';
+import { removeDir } from '../helpers/platform';
 
 const require = createRequire(import.meta.url);
 const { startDaemon } = require('../../daemon/index.js');
@@ -79,8 +80,8 @@ afterAll(async () => {
   await daemon.close();
   if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
   else process.env.SESHMUX_CONFIG_DIR = prev;
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
+  await removeDir(dir);
+}, 30_000);
 
 it('sees a question that was open before the server started', async () => {
   const ids = await Promise.all([claudePermission, claudeTrust, codexTrust, claudePermission].map((raw) => silent(raw)));

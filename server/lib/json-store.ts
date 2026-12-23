@@ -3,9 +3,10 @@
 // scratch-store.ts (scratch-terminal plan). NOT multi-process safe — each file
 // must have exactly one owning server process (both consumers qualify).
 
-import { copyFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { replaceFile } from './rename';
 
 export interface JsonStore<T> {
   path: string;
@@ -21,9 +22,6 @@ export interface JsonStore<T> {
    *  for a caller that does its own, stricter read (archived-sessions.ts). */
   write(value: T): Promise<T>;
 }
-
-// How many times writeAtomic() re-attempts a rename that failed EPERM/EBUSY.
-const RENAME_ATTEMPTS = 5;
 
 /** The file is there, but nobody can tell what is in it. Callers change nothing then. */
 export class StoreReadError extends Error {
@@ -86,26 +84,6 @@ export function createJsonStore<T>(filePath: string, empty: () => T, opts: { cor
     return (await readWithRaw()).value;
   }
 
-  // win32 fails rename() with EPERM/EBUSY when the destination is momentarily
-  // held open by someone else (antivirus, an indexer, a backup agent, an editor).
-  // The failure is transient, and giving up on it LOSES the write rather than
-  // merely littering: fifteen orphaned temps had piled up in one real config dir,
-  // each one a ledger update that silently never landed. Retry briefly, then fail
-  // honestly. EPERM/EBUSY here is a win32 phenomenon, but the retry is uniform:
-  // posix simply never produces those codes for rename, so nothing is spent.
-  async function renameWithRetry(tmp: string): Promise<void> {
-    for (let i = 0; ; i++) {
-      try {
-        await rename(tmp, filePath); // rename replaces atomically (incl. win32).
-        return;
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code;
-        if (i >= RENAME_ATTEMPTS - 1 || (code !== 'EPERM' && code !== 'EBUSY')) throw e;
-        await new Promise((r) => setTimeout(r, 20 * (i + 1)));
-      }
-    }
-  }
-
   function serialize(value: T): string {
     return JSON.stringify(value, null, 2);
   }
@@ -115,7 +93,7 @@ export function createJsonStore<T>(filePath: string, empty: () => T, opts: { cor
     const tmp = `${filePath}.${randomBytes(6).toString('hex')}.tmp`;
     try {
       await writeFile(tmp, text);
-      await renameWithRetry(tmp);
+      await replaceFile(tmp, filePath); // replaces atomically, also on Windows
     } catch (e) {
       // Never leave the temp behind: an abandoned write used to orphan its file
       // FOREVER, since nothing ever swept them. Best effort, then re-throw so

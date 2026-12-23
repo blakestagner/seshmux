@@ -15,8 +15,9 @@
 //   overlay.ndjson             delete/supersede/pin/hit/edit, append-only, both processes
 //   watermarks.json            harvest offsets (server only)
 
+import { replaceFile } from '../rename';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFile, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -375,7 +376,7 @@ export async function compact(
     const target = join(recordsDir(), shard);
     const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
     await writeFile(tmp, list.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
-    await rename(tmp, target);
+    await replaceFile(tmp, target);
   }
   // A shard whose every record was dropped no longer appears in byShard — remove the file.
   for (const f of existing) {
