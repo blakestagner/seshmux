@@ -36,11 +36,13 @@
 
 .head {
   @include t-section;
+  color: var(--text-dim);
   padding: 0 2px;
 }
 
 .note {
   @include t-meta;
+  color: var(--text-dim);
   padding: 0 2px;
   overflow-wrap: anywhere;
 }
@@ -96,10 +98,26 @@
   @include t-row;
   flex: 1;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
+
+// The status by its shape, so that it is not told by colour alone.
+.mark {
+  @include t-mono-micro-strong;
+  flex: 0 0 auto;
+  width: 10px;
+  text-align: center;
+}
+
+.working { color: var(--live); }
+.checking { color: var(--accent); }
+.needs { color: var(--hot); }
+.quiet { color: var(--text-dim); }
 
 .back {
   @include t-meta;
@@ -120,6 +138,7 @@
 
 .legend {
   @include t-meta;
+  color: var(--text-dim);
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;

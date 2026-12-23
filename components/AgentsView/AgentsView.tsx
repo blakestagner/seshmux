@@ -197,6 +197,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const [refetch, setRefetch] = useState(0);
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The server answers but can't give the board. It stays until a load works, so it can't be dismissed.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const agentKey = cards.map((c) => c.ptyId + c.bucket).join(',');
   const [listed, setListed] = useState(0); // counts changes of the task list
   const tasksLoader = useRef<Throttled | null>(null);
@@ -209,6 +211,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         .then((r) => {
           if (cancelled) return;
           setOffline(false);
+          setLoadError(null);
           setError((cur) => (cur === CONNECTION_LOST ? null : cur)); // what is shown now is what the server has
           setTasks(r.tasks);
           setLeads(r.leads);
@@ -221,11 +224,12 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         })
         .catch((e: Error) => {
           if (cancelled) return;
-          if (!(e instanceof ConnectionLost)) return setError(e.message);
-          // What is shown stays, and this is tried until the server is back.
-          setOffline(true);
+          const lost = e instanceof ConnectionLost;
+          // What is shown stays, and this is tried until it works: a repaired file sends no event.
+          if (lost) setOffline(true);
+          else setLoadError(e.message);
           clearTimeout(retry);
-          retry = setTimeout(loader.request, RETRY_MS);
+          retry = setTimeout(loader.request, lost ? RETRY_MS : RETRY_MS * 5);
         }),
     );
     tasksLoader.current = loader;
@@ -397,6 +401,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const notice = (
     <>
       {offline ? <Notice tone="warning">The connection to seshmux is lost. Trying again… What you see here may be out of date.</Notice> : null}
+      {loadError ? <Notice tone="error">{loadError}</Notice> : null}
       {error ? (
         <Notice tone="error" onDismiss={() => setError(null)}>
           {error}
@@ -665,7 +670,11 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           <>
             {left ? <span className={styles.owns}>{left} unmerged</span> : null}
             {heldByRun(plan.dir, { runs, plans, tasks: [] }) ? null : (
-              <Button variant="link" disabled={busy.has(project.id)} onClick={() => void act(project, () => openFinish(plan))}>
+              <Button
+                variant="link"
+                aria-disabled={busy.has(project.id)}
+                onClick={() => !busy.has(project.id) && void act(project, () => openFinish(plan))}
+              >
                 Finish branch
               </Button>
             )}

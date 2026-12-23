@@ -7,7 +7,7 @@ export interface Throttled {
 
 /** Runs `load` at most once per `ms` and never twice at a time. Whatever asks in between gets one
  *  run afterwards, so the last change is never missed. */
-export function throttled(load: () => Promise<unknown>, ms = 1500): Throttled {
+export function throttled(load: () => Promise<unknown>, ms = 2000): Throttled {
   let last = -Infinity;
   let running = false;
   let again = false;

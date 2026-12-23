@@ -65,3 +65,9 @@
   background: var(--text-faint);
   opacity: 0.6;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .dot {
+    animation: none !important;
+  }
+}

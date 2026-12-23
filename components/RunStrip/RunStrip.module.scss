@@ -22,11 +22,12 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  min-width: 92px;
+  min-width: 130px; // a narrow strip takes a second row before the text gets squeezed
   padding: 6px 10px;
   border: 1px dashed var(--border-bright);
   border-radius: var(--radius-xs);
-  color: var(--text-faint);
+  color: var(--text-dim);
+  text-align: left;
 
   &:hover,
   &[aria-expanded='true'] {
@@ -36,7 +37,6 @@
 
 .stages > .done {
   border-style: solid;
-  color: var(--text-dim);
 }
 
 .stages > .now {

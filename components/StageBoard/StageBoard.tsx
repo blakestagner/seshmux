@@ -6,15 +6,9 @@ import { chipStatus, stageChips, type ChipStatus, type StageChip } from '../../l
 import { stageColumns, taskName, type Run } from '../../lib/client/runs';
 import type { BoardItem } from '../../lib/client/task-board';
 import AgentBot from '../ui/AgentBot/AgentBot';
-import StatusDot, { type StatusDotProps } from '../ui/StatusDot/StatusDot';
 import styles from './StageBoard.module.scss';
 
-const DOT: Record<ChipStatus, StatusDotProps['status']> = {
-  working: 'live',
-  checking: 'unviewed',
-  needs: 'hot',
-  quiet: 'neutral',
-};
+const MARK: Record<ChipStatus, string> = { working: '▶', checking: '◆', needs: '!', quiet: '○' };
 const LEGEND: [ChipStatus, string][] = [
   ['working', 'working'],
   ['checking', 'checks or review'],
@@ -67,7 +61,9 @@ export default function StageBoard({ items, run, colors, selected, sentBack, nee
           </span>
         ) : null}
         <span className={styles.srOnly}>: {says}</span>
-        <StatusDot status={DOT[status]} size={7} />
+        <span className={`${styles.mark} ${styles[status]}`} aria-hidden="true">
+          {MARK[status]}
+        </span>
       </button>
     );
   };
@@ -99,7 +95,9 @@ export default function StageBoard({ items, run, colors, selected, sentBack, nee
         <div className={styles.legend}>
           {LEGEND.map(([status, label]) => (
             <span key={status} className={styles.key}>
-              <StatusDot status={DOT[status]} size={7} pulse={false} />
+              <span className={`${styles.mark} ${styles[status]}`} aria-hidden="true">
+                {MARK[status]}
+              </span>
               {label}
             </span>
           ))}

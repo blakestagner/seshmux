@@ -44,7 +44,11 @@ export default function NeedsYou({ needs, elsewhere, projectName, busy, onAct, o
               <li key={need.id} className={styles.row}>
                 <span className={styles.project}>{projectName(need.projectId)}</span>
                 <span className={styles.text} title={need.text}>{need.text}</span>
-                <Button variant="chip" disabled={busy.has(need.taskId ?? need.projectId)} onClick={() => onAct(need)}>
+                <Button
+                  variant="chip"
+                  aria-disabled={busy.has(need.taskId ?? need.projectId)} // not disabled: that drops the focus
+                  onClick={() => !busy.has(need.taskId ?? need.projectId) && onAct(need)}
+                >
                   {actionFor(need)}
                   <span className={styles.srOnly}>
                     : {projectName(need.projectId)}, {need.text}

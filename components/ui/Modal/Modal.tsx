@@ -1,8 +1,8 @@
 'use client';
 // Reusable modal shell: overlay + centered panel + header (title + close) +
 // body slot. Extracted so new modals compose one dialog instead of hand-rolling
-// a 5th overlay (hard rule 2). Existing modals (Customizations/NewSession/
-// WorkspaceFinish/Settings) still self-roll — retrofitting them is out of scope.
+// a 5th overlay (hard rule 2). Some older modals (Customizations/NewSession/
+// Settings) still self-roll.
 //
 // Drawn at the end of <body>, so nothing around the caller styles or labels it. It takes the
 // focus when it opens, keeps Tab inside, and gives the focus back when it closes.
@@ -36,7 +36,10 @@ function giveFocusBack(panel: Element) {
     const before = to.closest('[role="dialog"]');
     to = before && openers.get(before);
   }
-  if (to instanceof HTMLElement) to.focus();
+  if (!(to instanceof HTMLElement)) return;
+  // A button of a board card is only shown while the card has the focus, so the card gets it first.
+  to.closest<HTMLElement>('[data-flip-id]')?.focus();
+  to.focus();
 }
 
 export default function Modal({ open, ...props }: ModalProps) {

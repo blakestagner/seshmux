@@ -51,3 +51,19 @@ describe('throttled', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('throttled, as the board uses it', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('loads at most twice while 20 status changes arrive within 2 seconds', async () => {
+    const load = vi.fn(async () => {});
+    const t = throttled(load);
+    for (let i = 0; i < 20; i++) {
+      t.request();
+      await vi.advanceTimersByTimeAsync(99);
+    }
+    await vi.advanceTimersByTimeAsync(20);
+    expect(load.mock.calls.length).toBe(2);
+  });
+});

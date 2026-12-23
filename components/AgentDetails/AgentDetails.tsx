@@ -39,10 +39,14 @@ export default function AgentDetails({ task, docked, questions, modelName, onClo
           if (!cancelled) setFailed(true); // quietly: what is shown stays
         });
     void load();
-    const t = setInterval(load, REFRESH_MS);
+    // Not while nobody looks, and at once when somebody does again.
+    const t = setInterval(() => !document.hidden && void load(), REFRESH_MS);
+    const onVisible = () => !document.hidden && void load();
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
       clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [task.id]);
 

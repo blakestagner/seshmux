@@ -23,7 +23,7 @@ export default function LessonsModal({ project, onClose }: { project: { id: stri
       {lessons ? (
         <>
           {lessons.text ? (
-            <pre className={styles.text} tabIndex={0}>{lessons.text}</pre>
+            <pre className={styles.text} tabIndex={0} aria-label="Lessons">{lessons.text}</pre>
           ) : (
             <p className={styles.quiet}>No run has finished in this project yet.</p>
           )}

@@ -12,10 +12,12 @@
 
 .title {
   @include t-section;
+  color: var(--card-title, var(--text-faint)); // a consumer can ask for a stronger one
   padding: 12px 16px 10px;
 }
 
 .note {
   @include t-section-note;
+  color: var(--card-title, var(--text-faint));
   margin-left: 6px;
 }

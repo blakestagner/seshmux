@@ -5,6 +5,7 @@
 
 import { useState } from 'react';
 import Button from '../ui/Button/Button';
+import Modal from '../ui/Modal/Modal';
 import TextInput from '../ui/TextInput/TextInput';
 import OptionRow from '../ui/OptionRow/OptionRow';
 import ReviewResult from '../ReviewResult/ReviewResult';
@@ -48,69 +49,70 @@ export default function WorkspaceFinishPrompt({
   const discardReady = !dirty || confirmText.trim().toLowerCase() === CONFIRM_WORD;
 
   return (
-    <div className={styles.overlay} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={styles.modal} role="dialog" aria-modal="true">
-        <h3 className={styles.title}>Finish workspace</h3>
-        <div className={styles.meta}>
-          {branch} · {filesChanged} file{filesChanged === 1 ? '' : 's'} changed
-        </div>
-
-        {task ? (
-          <div className={styles.review}>
-            {task.review ? null : <div className={styles.unreviewed}>This work has not been reviewed.</div>}
-            <ReviewResult task={task} open />
-          </div>
-        ) : null}
-
-        {blocked ? <div className={styles.note}>{blocked}</div> : null}
-        {blocked ? null : (
-          <>
-            {note ? <div className={styles.note}>{note}</div> : null}
-
-            <OptionRow
-              icon="⇄"
-              title="Merge into your project"
-              desc="into the branch your project folder is on now · git merge --no-ff · removes the worktree"
-              disabled={busy}
-              onClick={() => onFinish('merge', false)}
-            />
-
-            <OptionRow
-              icon="⎇"
-              title="Keep branch, remove worktree"
-              desc="branch survives · come back to it later"
-              disabled={busy}
-              onClick={() => onFinish('keep', false)}
-            />
-
-            <OptionRow
-              icon="✕"
-              title="Discard everything"
-              desc="deletes the branch AND the worktree — cannot be undone"
-              danger
-              disabled={busy || !discardReady}
-              onClick={() => onFinish('discard', dirty)}
-            />
-
-            {dirty ? (
-              <div className={styles.confirmRow}>
-                <span className={styles.confirmLabel}>
-                  Uncommitted changes — type “{CONFIRM_WORD}” to enable discard
-                </span>
-                <TextInput value={confirmText} onChange={setConfirmText} placeholder={CONFIRM_WORD} />
-              </div>
-            ) : null}
-          </>
-        )}
-
-        {error ? <div className={styles.error}>{error}</div> : null}
-
-        <div className={styles.foot}>
-          <Button onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-        </div>
+    <Modal open title="Finish workspace" onClose={() => !busy && onClose()}>
+      <div className={styles.meta}>
+        {branch} · {filesChanged} file{filesChanged === 1 ? '' : 's'} changed
       </div>
-    </div>
+
+      {task ? (
+        <div className={styles.review}>
+          {task.review ? null : <div className={styles.unreviewed}>This work has not been reviewed.</div>}
+          <ReviewResult task={task} open />
+        </div>
+      ) : null}
+
+      {blocked ? <div className={styles.note}>{blocked}</div> : null}
+      {blocked ? null : (
+        <>
+          {note ? <div className={styles.note}>{note}</div> : null}
+
+          <OptionRow
+            icon="⇄"
+            title="Merge into your project"
+            desc="into the branch your project folder is on now · git merge --no-ff · removes the worktree"
+            disabled={busy}
+            onClick={() => onFinish('merge', false)}
+          />
+
+          <OptionRow
+            icon="⎇"
+            title="Keep branch, remove worktree"
+            desc="branch survives · come back to it later"
+            disabled={busy}
+            onClick={() => onFinish('keep', false)}
+          />
+
+          <OptionRow
+            icon="✕"
+            title="Discard everything"
+            desc="deletes the branch AND the worktree — cannot be undone"
+            danger
+            disabled={busy || !discardReady}
+            onClick={() => onFinish('discard', dirty)}
+          />
+
+          {dirty ? (
+            <label className={styles.confirmRow}>
+              <span className={styles.confirmLabel}>
+                Uncommitted changes — type “{CONFIRM_WORD}” to enable discard
+              </span>
+              <TextInput value={confirmText} onChange={setConfirmText} placeholder={CONFIRM_WORD} />
+            </label>
+          ) : null}
+        </>
+      )}
+
+      {error ? (
+        <div className={styles.error} role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      <div className={styles.foot}>
+        <Button onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
+      </div>
+    </Modal>
   );
 }

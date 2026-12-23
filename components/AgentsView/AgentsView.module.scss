@@ -329,6 +329,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  color: var(--text-dim);
   min-width: 0;
   max-width: 100%;
 
@@ -348,7 +349,10 @@
   flex-direction: column;
   min-width: 60px;
 
-  dt { @include t-sub; }
+  dt {
+    @include t-sub;
+    color: var(--text-dim);
+  }
 
   dd {
     @include t-mono-data;
