@@ -248,7 +248,7 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
     const said = [...new Set(open.flatMap((d) => (d.byPolicy ? [] : (d.wanted ?? []))))]; // by the user
     // The user's answers alone when there are any: a repair the policy chose must not pass for theirs.
     const wanted = said.length ? { wanted: said.join('; ') } : answers.length ? { wanted: answers.join('; '), byPolicy: true as const } : undefined;
-    const guard = open.some(isSecurity); // the reviewer's new labels can't lift that
+    const guard = open.some((d) => d.kind === 'security' || d.userOnly); // the reviewer's new labels can't lift that
     return (now) => {
       done(now);
       if (!found.length) now.carried = [...(now.carried ?? []), ...said.map((answer) => ({ answer, commit: head }))];
