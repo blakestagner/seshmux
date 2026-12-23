@@ -253,7 +253,7 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
     return (now) => {
       done(now);
       if (!found.length) now.carried = [...(now.carried ?? []), ...said.map((answer) => ({ answer, commit: head }))];
-      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...(wanted?.byPolicy && (noPolicy || isSecurity(d)) ? {} : wanted), ...(noPolicy && { noPolicy: true as const }), ...(guard && { userOnly: true as const }) }))];
+      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...wanted, ...(noPolicy && { noPolicy: true as const }), ...(guard && { userOnly: true as const }) }))];
     };
   });
 }
