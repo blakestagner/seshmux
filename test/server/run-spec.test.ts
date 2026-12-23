@@ -113,3 +113,9 @@ describe('parseSpec', () => {
     for (const b of bad) expect(() => parseSpec(b)).toThrow();
   });
 });
+
+it('refuses an agent key that is a property of every object', () => {
+  for (const key of ['__proto__', 'constructor', 'toString']) {
+    expect(() => parseSpec(spec({ agents: [agent(key, ['src'])] }))).toThrow(/agent key/);
+  }
+});

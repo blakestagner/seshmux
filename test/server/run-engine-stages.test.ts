@@ -60,7 +60,7 @@ describe('a run', () => {
     const first = rig.turns.h;
     await approveNow(engine);
     const again = await drive(engine, (r) => r.status === 'approve-commands' && rig.turns.h > first);
-    expect(rig.told.some((t) => /expected fail on the starting code; actual it passed/.test(t.text))).toBe(true);
+    expect(rig.told.some((t) => /expected "fail on the starting code"; actual "it passed"/.test(t.text))).toBe(true);
     expect(again.round).toBe(1);
     expect(again.commandsApproved).toBeUndefined();
     await approveNow(engine);

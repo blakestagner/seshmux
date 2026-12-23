@@ -83,7 +83,7 @@ describe('the review stage', () => {
     await engine.decide('p', decision({ fix: [{ ...FIX, answer: 1 }] }));
     const later = await drive(engine, reaches('lead'));
     expect(toOwner()).toHaveLength(1);
-    expect(toOwner()[0].text).toMatch(/src\/a\/x:1[^]*expected rejects it; actual saves a wrong name\. It follows from this answer of the user, which is final: "Fix now with a test"/);
+    expect(toOwner()[0].text).toMatch(/src\/a\/x:1[^]*expected "rejects it"; actual "saves a wrong name"\. It follows from this answer of the user, which is final: "Fix now with a test"/);
     expect(rechecks()).toHaveLength(1);
     expect(rechecks()[0].prompt).toContain(`git diff ${before.head} ${later.head}`);
     expect(later).toMatchObject({ stage, defects: [] });
@@ -228,7 +228,7 @@ describe('the review stage', () => {
       expect(statuses).not.toContain('exhausted');
       expect(end.defects).toMatchObject([{ id: d.id, accepted: { by: 'user', reason: 'next month' } }]);
       expect(rig.turns.a).toBe(3);
-      expect(rig.told.find((t) => t.to === 'lead')!.text).toMatch(/Do not ask about them again:\n- src\/a\/x:1/);
+      expect(rig.told.find((t) => t.to === 'lead')!.text).toMatch(/Do not ask about them again:\n- "src\/a\/x:1/);
     }, 120_000);
 
     it.each(['accept', 'one more round'])('own words go to the lead, accept nothing, and are never lost (%s)', async (next) => {

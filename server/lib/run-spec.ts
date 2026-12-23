@@ -87,7 +87,8 @@ function oneOf<T extends string>(v: unknown, allowed: readonly T[], what: string
 }
 
 function key(v: unknown, what: string): string {
-  if (typeof v !== 'string' || !/^[\w-]{1,40}$/.test(v)) {
+  // Keys index plain objects, where "constructor" or "__proto__" is there before anything is saved.
+  if (typeof v !== 'string' || !/^[\w-]{1,40}$/.test(v) || v in {}) {
     throw new Error(`${what} must be 1 to 40 letters, digits, - or _`);
   }
   return v;
