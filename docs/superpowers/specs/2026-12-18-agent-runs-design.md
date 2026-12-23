@@ -181,3 +181,29 @@ Module layout, storage format, the exact words in prompts and the interface, how
 Two calls differ from the user's walkthrough, to keep the gates out of an agent's reach: the lead cannot accept a failed check, and its decisions do not win over the approved contract.
 
 Other calls made while writing this, for the user to check: single tasks stay outside an active run, no subagents inside runs, the report file, the machine-wide limit of 8, the 15 minute limit, decisions and lessons kept in `.seshmux/` outside git, and worktrees kept until the user removes them.
+
+## Addendum, 2026-12-23: fewer questions, a lead that stays small, lessons, live file scope
+
+Decided after the first live run. Four parts, each on its own, all in this PR.
+
+### A. Run policy: fewer questions
+
+The plan gets `policy`, shown in the plan dialog and covered by the approval hash like the rest of the spec.
+
+- `autoFix` (boolean, default false). When the lead asks the user about an open finding (`RunQuestion.finding`) and recommends an option that repairs it, the run takes that option itself. It never takes "Leave it as it is".
+- `autoRounds` (0 to 5, default 0). How many extra repair rounds a run may take by itself when it is out of rounds, before it asks.
+- Both count against one budget of `autoRounds` per run. When it is used up, the run asks as today.
+- Never decided by policy: approving commands, accepting a failed check, files of another agent, outside commits, uncommitted files, a question that is not tied to a finding, stopping.
+- Every decision the policy took is recorded in `decisions` with `by: 'policy'`, and the Ready screen lists them first.
+
+### B. A lead that stays small
+
+Before the engine asks the lead for a decision, it looks at the size of the lead's conversation. Over `LEAD_COMPACT_AT` (100,000 tokens) and idle: it sends the provider's compact command first, waits until the lead is idle again, then asks. The provider interface gets `compactCommand?: string`; a provider without one is asked as today. It never compacts a lead that is not idle, and tries once per question. The prompt that follows already carries the run's facts, so nothing the run needs depends on what the summary keeps.
+
+### C. Lessons from the run's own records
+
+When a run becomes ready or is stopped, seshmux itself writes a section to `.seshmux/lessons.md`, from data and without a model: findings that came back in more than one round, checks that failed and how often, project scripts no check ran, what the user was asked and answered, what the policy decided, rounds used, and the lead's own lessons as before. The newest lessons are then put into the lead's planning answer (`propose_plan`) and into the prompts of agents whose files they name, as quoted data with a size limit. Nobody has to remember to read the file.
+
+### D. File scope while an agent works
+
+A run agent that the provider supports it for is launched with a hook that refuses an edit outside the files it owns or was granted, and tells it to report blocked with a question instead. Through the provider interface (`withFileScope?`); the allowed paths are read from a file seshmux keeps up to date, so a grant by the user counts at once. The review stays the gate: the hook fails open, covers editing tools only (not the shell), and a provider without it works as today.
