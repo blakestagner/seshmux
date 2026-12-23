@@ -564,6 +564,9 @@ function AppShell() {
         const openedTabIds: string[] = [];
         for (const s of orderByLayout(agents, (a) => 'term-' + a.ptyId, layout)) {
           if (dismissed.includes(dismissalKey(s))) continue;
+          // An agent of the board gets no tab by itself, here or in the grid: with a run there are many.
+          // Its card opens it. The lead keeps its tab, because the user talks to it there.
+          if (tasks.some((t) => t.ptyId === s.ptyId)) continue;
           openedTabIds.push('term-' + s.ptyId);
           // Prefer the server-resolved owning project id: a worktree PTY's cwd never
           // equals any project.path (folded into the parent), so the path match alone

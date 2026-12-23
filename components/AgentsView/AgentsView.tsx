@@ -96,8 +96,6 @@ const QUIET_MS = 3 * 60_000;
 
 const PROJECT_KEY = 'seshmux-agents-project';
 
-// Agents whose terminal was opened here once, so closing that tab keeps it closed.
-const opened = new Set<string>();
 
 function ago(ts: number | null, now: number): string | null {
   if (!ts) return null;
@@ -203,20 +201,6 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   }, [taskPing, agentKey, refetch]);
   const runs = currentRuns(allRuns, plans);
 
-  const openAgent = (task: Task, ptyId: string, branch?: string, provider = task.provider) => {
-    const name = state.projects.find((p) => p.id === task.projectId)?.name ?? task.projectId;
-    dispatch({ type: 'openTerm', ptyId, projectId: task.projectId, label: `${name} · ${branch}`, provider, branch });
-  };
-  // A queued task starts on the server, so nothing here opened a terminal for it yet.
-  useEffect(() => {
-    for (const t of state.tabs) if (t.ptyId) opened.add(t.ptyId);
-    for (const t of tasks ?? []) {
-      if (t.state !== 'started' || !t.ptyId || opened.has(t.ptyId)) continue;
-      opened.add(t.ptyId);
-      openAgent(t, t.ptyId, t.branch);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, state.tabs]);
 
   const [ask, setAsk] = useState<RunAsk | null>(null);
   const [newLeadFor, setNewLeadFor] = useState<{ id: string; name: string } | null>(null);
@@ -271,11 +255,10 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   async function start(task: Task) {
     const result = await startTask(task.id);
     if (result.queued) return; // it waits for other tasks, then starts by itself
-    const { ptyId, tabMeta, branch, promptSent } = result;
+    const { ptyId, branch, promptSent } = result;
     // Pair them now: until the refetch lands, the agent would show as a second card.
     setTasks((cur) => cur?.map((t) => (t.id === task.id ? { ...t, state: 'started', ptyId, branch, promptSent } : t)) ?? null);
-    opened.add(ptyId);
-    openAgent(task, tabMeta.ptyId, branch, tabMeta.provider);
+    // No tab: an agent of the board lives on the board. "Open terminal" on its card shows it.
   }
 
   // A task made in the form: listed at once, so the started agent joins its card.
