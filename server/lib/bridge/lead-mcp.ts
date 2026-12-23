@@ -67,6 +67,12 @@ const spec = z.object({
   reviewers: z.array(z.enum(['security', 'correctness', 'performance'])).optional(),
   atOnce: z.number().describe('Agents working at the same time, 1 to 10.'),
   repairRounds: z.number().optional().describe('0 to 5, default 2.'),
+  policy: z
+    .object({ autoFix: z.boolean().optional(), autoRounds: z.number().optional() })
+    .optional()
+    .describe(
+      'Fewer questions to the user. You propose it, the user decides: it is shown in the plan, and they can change it. autoRounds (0 to 5, default 0) = how many times the run may go on by itself where it would ask: one more repair round when it is out of rounds. autoFix (default false) = when you ask about an open finding and recommend one of your options that fix it, word for word, the run takes it without asking; this also uses autoRounds, so it does nothing at 0. It never accepts a finding or a failed check. Leave policy out unless the user wants to be asked less.',
+    ),
 });
 
 type Ask = (method: LeadRequest['method'], params: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;

@@ -33,6 +33,7 @@ export interface Defect {
   failedCheck?: boolean;
   repeat?: boolean; // it came back after a repair
   wanted?: string; // the answer of the user that it follows from. Then only the user can leave it.
+  byPolicy?: true; // `wanted` was taken by the plan's policy, not said by the user
   accepted?: { by: 'lead' | 'user'; reason: string };
 }
 
@@ -41,7 +42,7 @@ export interface Decision {
   question: string;
   answer: string;
   why: string;
-  by: 'lead' | 'user';
+  by: 'lead' | 'user' | 'policy';
   at: number;
   commit?: string; // it says something about this commit only
   settled?: true; // the commands the user sent back were corrected and approved
@@ -119,7 +120,8 @@ export interface Run {
   note?: string;
   round: number; // repair rounds used for checks
   reviewRounds: number; // and for the reviewers' findings
-  extraRounds: number; // given by the user
+  extraRounds: number; // given by the user, or taken by the policy
+  autoUsed?: number; // of the policy's autoRounds, for the whole run
   taskIds: Record<string, string>; // agent key -> task. An agent added later has its task id as key.
   tasksMade: boolean;
   agents: Record<string, AgentState>;

@@ -38,6 +38,12 @@ export interface PlanAgent {
   after: string[]; // keys
 }
 
+/** What the run may decide without the user. Both count against one budget of `autoRounds`. */
+export interface RunPolicy {
+  autoFix: boolean; // take the lead's recommended repair of an open finding
+  autoRounds: number; // 0 to 5; 0 = it always asks
+}
+
 export interface RunSpec {
   why: string;
   models: { harness?: RunModel; foundation?: RunModel; builder: RunModel; reviewer: RunModel };
@@ -47,6 +53,7 @@ export interface RunSpec {
   reviewers: ReviewerKind[];
   atOnce: number;
   repairRounds: number;
+  policy?: RunPolicy; // left out when it allows nothing, so older plans read the same
 }
 
 export const COMMAND_MAX = 1000;
@@ -149,6 +156,14 @@ function parseAgent(v: unknown): PlanAgent {
   };
 }
 
+function parsePolicy(v: unknown): RunPolicy | undefined {
+  if (v === undefined) return undefined;
+  const { autoFix = false, autoRounds = 0 } = object(v, 'The policy');
+  if (typeof autoFix !== 'boolean') throw new Error('autoFix must be true or false');
+  if (typeof autoRounds !== 'number' || !Number.isFinite(autoRounds)) throw new Error('Automatic rounds must be a number');
+  return autoFix || autoRounds !== 0 ? { autoFix, autoRounds } : undefined;
+}
+
 /** The spec with known fields only. Throws a message meant for the user. */
 export function parseSpec(input: unknown): RunSpec {
   const raw = object(input, 'The plan');
@@ -157,6 +172,7 @@ export function parseSpec(input: unknown): RunSpec {
     if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${what} must be a number`);
     return v;
   };
+  const policy = parsePolicy(raw.policy);
   return {
     why: text(raw.why, 'The reason for this many agents', 1000),
     models: {
@@ -173,6 +189,7 @@ export function parseSpec(input: unknown): RunSpec {
     ],
     atOnce: number(raw.atOnce, 'Agents working at once'),
     repairRounds: number(raw.repairRounds ?? 2, 'Repair rounds'),
+    ...(policy && { policy }),
   };
 }
 
@@ -186,6 +203,7 @@ export function specProblem(spec: RunSpec, branch: string | undefined): string |
   if (!checks.length) return 'A plan with agents needs at least one check';
   if (!within(spec.atOnce, 1, 10)) return 'Agents working at once must be from 1 to 10';
   if (!within(spec.repairRounds, 0, 5)) return 'Repair rounds must be from 0 to 5';
+  if (spec.policy && !within(spec.policy.autoRounds, 0, 5)) return 'Automatic rounds must be from 0 to 5';
   const sameCheck = repeated(checks.map((c) => c.id));
   if (sameCheck) return `Two checks have the id ${sameCheck}`;
   const sameKey = repeated(agents.map((a) => a.key));

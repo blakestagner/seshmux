@@ -42,7 +42,8 @@ export interface Decision {
   from: Stage;
   question: string;
   answer: string;
-  by: 'lead' | 'user';
+  why?: string;
+  by: 'lead' | 'user' | 'policy';
   at: number;
   commit?: string; // it says something about this commit only, such as that a check passed
   followed?: true; // the server saw to it that someone acts on this answer

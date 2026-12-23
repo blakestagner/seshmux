@@ -34,9 +34,24 @@ export function askLead(run: Run, asking: string[] = []): void {
   Object.assign(run, { status: 'lead', asking, leadTold: undefined, leadSilent: undefined, note: undefined });
 }
 
-function exhausted(run: Run, note: string): void {
+const autoLeft = (run: Run): boolean => (run.autoUsed ?? 0) < (run.spec.policy?.autoRounds ?? 0);
+
+function byPolicy(run: Run, question: string, answer: string, why: string): void {
+  const used = `Automatic round ${run.autoUsed} of ${run.spec.policy!.autoRounds}.`;
+  run.decisions.push({ from: run.stage, question, answer, why: `${why} ${used}`, by: 'policy', at: Date.now() });
+}
+
+/** Out of rounds. True when the run stops for the user; false when the policy gave it one more. */
+function exhausted(run: Run, note: string): boolean {
+  if (autoLeft(run)) {
+    run.autoUsed = (run.autoUsed ?? 0) + 1;
+    run.extraRounds += 1;
+    byPolicy(run, note, 'One more round.', "The plan's policy allows rounds without asking.");
+    return false;
+  }
   run.status = 'exhausted';
   run.note = note;
+  return true;
 }
 
 /** Gives an agent whose work was merged something to do again. */
@@ -140,8 +155,7 @@ async function checksPass(run: Run, head: string, asks: Asks, contract: string):
   }
   if (run.round >= run.spec.repairRounds + run.extraRounds) {
     const names = failed.map((r) => run.commands.find((c) => c.id === r.checkId)?.name ?? r.checkId);
-    exhausted(run, `After ${run.round} repair rounds these checks still fail: ${names.join(', ')}`);
-    return false;
+    if (exhausted(run, `After ${run.round} repair rounds these checks still fail: ${names.join(', ')}`)) return false;
   }
   asks.headless('triage', async (ask) => {
     const defects = parseDefects(await ask(triagePrompt(run, contract, failed)), run, failed.map((r) => r.checkId));
@@ -192,8 +206,7 @@ async function harnessStage(run: Run, asks: Asks): Promise<void> {
   }
   run.defects = wrong;
   if (run.round >= run.spec.repairRounds + run.extraRounds) {
-    exhausted(run, 'The check commands still do not do what they should on the starting code');
-    return;
+    if (exhausted(run, 'The check commands still do not do what they should on the starting code')) return;
   }
   run.round += 1;
   run.results = []; // they say nothing about the repaired commands
@@ -232,10 +245,11 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
     const found = parseDefects(await ask(recheckPrompt(run, contract, open, from, head)), run);
     // Its words may differ, so it can't be told which of these the user asked for. Then all of them count.
     const answers = [...new Set(open.flatMap((d) => d.wanted ?? []))];
-    const wanted = answers.length && { wanted: answers.join('; ') };
+    const said = [...new Set(open.flatMap((d) => (d.byPolicy ? [] : (d.wanted ?? []))))]; // by the user
+    const wanted = answers.length && { wanted: answers.join('; '), ...(!said.length && { byPolicy: true as const }) };
     return (now) => {
       done(now);
-      if (!found.length) now.carried = [...(now.carried ?? []), ...answers.map((answer) => ({ answer, commit: head }))];
+      if (!found.length) now.carried = [...(now.carried ?? []), ...said.map((answer) => ({ answer, commit: head }))];
       now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...wanted }))];
     };
   });
@@ -251,7 +265,9 @@ function sendFindings(run: Run): void {
   }
   const wanted = open.filter((d) => d.wanted);
   if (!wanted.length) return askLead(run);
-  exhausted(run, `After ${run.reviewRounds} rounds this is still not right, and it follows from an answer of yours: ${wanted.map((d) => `${d.location}, ${d.actual}`).join('; ')}`);
+  const from = wanted.every((d) => d.byPolicy) ? "was to be repaired by the plan's policy" : 'follows from an answer of yours';
+  const what = wanted.map((d) => `${d.location}, ${d.actual}`).join('; ');
+  if (!exhausted(run, `After ${run.reviewRounds} rounds this is still not right, and it ${from}: ${what}`)) sendFindings(run);
 }
 
 /** One step of the current stage. All its agents are finished. */
@@ -347,6 +363,23 @@ function questionsOf(run: Run, asked: StageDecision['forUser'], open: Defect[]):
   });
 }
 
+const said = (s: string) => s.trim().replace(/\.$/, '').toLowerCase();
+
+/** The repair the lead recommends, when the policy may take it without the user. Never "leave it". */
+function policyChoice(run: Run, q: RunQuestion): string | undefined {
+  if (!run.spec.policy?.autoFix || !autoLeft(run) || !q.finding) return;
+  const d = findings(run).find((x) => x.id === q.finding);
+  if (!d || (d.wanted && !d.byPolicy)) return; // what the user chose stays theirs
+  return q.options.find((o) => o !== LEAVE && said(o) === said(q.recommendation));
+}
+
+/** A finding is to be repaired in the way of `answer`: one more round, then checked and read again. */
+function repair(run: Run, finding: Defect, answer: string, policy?: true): void {
+  Object.assign(finding, { wanted: answer, byPolicy: policy });
+  run.reviewRounds = 0; // the answer is the extra round
+  if (run.stage === 'integrate') run.fixFrom = run.head;
+}
+
 /** Throws a message for the lead when it decides something that is not its to decide. */
 export function applyDecision(run: Run, d: StageDecision): void {
   const accept = d.accept.map(({ defectId, reason }) => {
@@ -354,6 +387,7 @@ export function applyDecision(run: Run, d: StageDecision): void {
     if (!defect) throw new Error(`There is no open finding ${defectId}`);
     if (defect.failedCheck) throw new Error(`${defectId} is a failed check. Only the user can accept it.`);
     if (defect.kind !== 'other') throw new Error(`${defectId} is about ${defect.kind}. Only the user can accept it.`);
+    if (defect.byPolicy) throw new Error(`${defectId} is being repaired by the plan's policy, so only the user can leave it.`);
     if (defect.wanted) throw new Error(`${defectId} follows from an answer of the user, so only the user can leave it.`);
     if (!reason.trim()) throw new Error(`Give a reason for accepting ${defectId}`);
     return { defect, reason };
@@ -385,7 +419,11 @@ export function applyDecision(run: Run, d: StageDecision): void {
     run.decisions.push({ from: run.stage, question: `Accepted: ${defect.location}, ${defect.actual}`, answer: 'Left as it is.', why: reason, by: 'lead', at });
   }
   for (const a of d.answers) run.decisions.push({ from: run.stage, ...a, by: 'lead', at });
-  run.questions.push(...questions);
+  const taken = questions.flatMap((q) => {
+    const option = policyChoice(run, q);
+    return option ? [{ q, option }] : [];
+  });
+  run.questions.push(...questions.filter((q) => !taken.some((t) => t.q === q)));
   if (unused.length && d.noWork) {
     run.decisions.push({ from: run.stage, question: `What has to change after the user's answer: ${unused.map((a) => a.answer).join('; ')}`, answer: 'Nothing.', why: d.noWork, by: 'lead', at });
   }
@@ -411,6 +449,14 @@ export function applyDecision(run: Run, d: StageDecision): void {
   run.instructions = d.instructions;
   run.sendTo = sendTo;
   run.decided = back ? 'back' : fixes.length ? undefined : 'proceed'; // with a fix the stage goes on, and the lead is asked again after it
+  if (taken.length) {
+    run.autoUsed = (run.autoUsed ?? 0) + 1; // one round repairs all of them
+    for (const { q, option } of taken) {
+      repair(run, findings(run).find((x) => x.id === q.finding)!, option, true);
+      byPolicy(run, q.text, option, "The lead recommended it, and the plan's policy repairs findings without asking.");
+    }
+    run.decided = undefined; // as after the user's choice
+  }
   run.status = run.questions.length ? 'user' : 'running';
 }
 
@@ -505,11 +551,7 @@ export async function useAnswer(run: Run, question: RunQuestion, answer: string,
   const finding = question.finding && findings(run).find((d) => d.id === question.finding);
   if (finding && question.options.includes(choice)) {
     if (choice === LEAVE) finding.accepted = { by: 'user', reason: answer.split('\n').slice(1).join(' ').trim() || LEAVE };
-    else {
-      finding.wanted = answer;
-      run.reviewRounds = 0; // the answer is the extra round
-      if (run.stage === 'integrate') run.fixFrom = run.head;
-    }
+    else repair(run, finding, answer);
     run.decided = undefined; // the stage goes on with what is open now, and the lead is asked again after it
     return;
   }
