@@ -144,6 +144,8 @@ export interface Run {
   leadTold?: { token: string; times: number };
   leadSilent?: true; // it was asked twice and went quiet without deciding
   instructions: string; // from the lead, for the current stage
+  // For lessons.md (run-lessons.ts). `failed`: check|commit. `lead`: the lessons the lead gave.
+  record?: { repeated: string[]; failed: string[]; stuck: string[]; files: string[]; lead: string[] };
   sendTo?: string; // the agent that gets them, when the lead decided `back`
   startedAt: number;
 }

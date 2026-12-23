@@ -20,7 +20,9 @@ import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } f
 import { ApprovalChanged, commandsHash, contentsOf, runChecks, uncommitted } from './run-checks';
 import { askAboutFiles, blockedAnswer, chooseFiles, offerFiles } from './run-files';
 import { checkGit, checkHead, isClean, mergedSince } from './run-head';
+import { emptyRecord, lessonsOf, noteRecord } from './run-lessons';
 import { addLessons, knownFindings, leadPrompt, suggested, nameOf, writeDecisions } from './run-prompts';
+import { notChecked } from './script-coverage';
 import { specProblem, type RunModel, type RunSpec } from './run-spec';
 import * as stages from './run-stages';
 import { activeRun, isSendBack, listRuns, saveRun, STAGES, type Run, type StageDecision } from './runs';
@@ -82,13 +84,29 @@ export function createRunEngine(deps: RunEngineDeps) {
     }
   }
 
+  /** Once when it becomes ready or is stopped. Before that is saved, so that a restart can't lose it. */
+  async function writeLessons(run: Run, was: Run['status'] | undefined): Promise<void> {
+    // Stopped after ready: nothing was done since its section.
+    if (was === run.status || (run.status !== 'ready' && run.status !== 'stopped') || (was === 'ready' && run.status === 'stopped')) return;
+    try {
+      const repo = await deps.resolveRepo(run.projectId);
+      if (!repo) return;
+      const section = lessonsOf(run, await store.listTasks(), { notChecked: await notChecked(run.dir, run.commands), now: Date.now() });
+      await addLessons(repo, run, section);
+    } catch (e) {
+      console.error('[seshmux] could not write the lessons of a run:', e);
+    }
+  }
+
   async function save(run: Run, before?: string): Promise<void> {
     await offer(run);
     if (run.status === 'user') await offerFiles(run, await store.listTasks()).catch((e) => console.error('[seshmux] could not look for files of other agents:', e));
     if (run.status !== 'lead') run.leadSilent = undefined;
     // Kept, because a later change of the commands takes the approval away again.
     if (run.commandsApproved) for (const d of run.decisions) if (isSendBack(d)) d.settled = true;
+    noteRecord(run, await store.listTasks());
     if (JSON.stringify(run) === before) return;
+    await writeLessons(run, before ? (JSON.parse(before) as Run).status : undefined);
     await saveRun(run);
     deps.onChanged();
   }
@@ -460,12 +478,11 @@ export function createRunEngine(deps: RunEngineDeps) {
     void tick();
   }
 
-  async function copyDecisions(projectId: string, lessons?: string): Promise<void> {
+  async function copyDecisions(projectId: string): Promise<void> {
     try {
       const [repo, run] = await Promise.all([deps.resolveRepo(projectId), activeRun(projectId)]);
       if (!repo || !run) return;
       await writeDecisions(repo, run);
-      if (lessons) await addLessons(repo, run, lessons);
     } catch (e) {
       console.error('[seshmux] could not write the decisions file:', e);
     }
@@ -496,6 +513,8 @@ export function createRunEngine(deps: RunEngineDeps) {
         if (problem) throw new Error(problem);
         const active = await activeRun(projectId);
         if (active && active.dir === dir) return active.id; // the tick sees that its plan changed
+        // The new run takes its place, so this is the last chance to write what it recorded.
+        if (active) await writeLessons({ ...active, status: 'stopped' }, active.status);
         await checkGit(dir);
         const startCommit = (await git(dir, ['rev-parse', 'HEAD'])).trim();
         const run: Run = {
@@ -623,8 +642,11 @@ export function createRunEngine(deps: RunEngineDeps) {
     async decide(projectId: string, decision: StageDecision): Promise<void> {
       const active = await activeRun(projectId);
       if (active?.status !== 'lead') throw new Error('The run does not wait for your decision now');
-      await change(active.id, ['lead'], (run) => stages.applyDecision(run, decision));
-      await copyDecisions(projectId, decision.lessons);
+      await change(active.id, ['lead'], (run) => {
+        stages.applyDecision(run, decision);
+        if (decision.lessons) (run.record ??= emptyRecord()).lead.push(decision.lessons);
+      });
+      await copyDecisions(projectId);
     },
 
     /** The lead decided with tools from before an update. The user has to reopen it; nothing it said is used. */
