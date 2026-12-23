@@ -392,7 +392,7 @@ export function applyDecision(run: Run, d: StageDecision): void {
     const defect = run.defects.find((x) => x.id === defectId && !x.accepted);
     if (!defect) throw new Error(`There is no open finding ${defectId}`);
     if (defect.failedCheck) throw new Error(`${defectId} is a failed check. Only the user can accept it.`);
-    if (defect.kind !== 'other') throw new Error(`${defectId} is about ${defect.kind}. Only the user can accept it.`);
+    if (defect.kind !== 'other' || isSecurity(defect)) throw new Error(`${defectId} is about ${isSecurity(defect) ? 'security' : defect.kind}. Only the user can accept it.`);
     if (defect.byPolicy) throw new Error(`${defectId} is being repaired by the plan's policy, so only the user can leave it.`);
     if (defect.wanted) throw new Error(`${defectId} follows from an answer of the user, so only the user can leave it.`);
     if (!reason.trim()) throw new Error(`Give a reason for accepting ${defectId}`);
