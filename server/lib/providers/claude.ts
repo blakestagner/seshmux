@@ -24,6 +24,7 @@ import {
   readForward,
 } from '../store/transcript';
 import { listSubagentNodes, parseSubagentDetail } from '../store/subagents';
+import { claudeSessionStats, type SessionStats } from '../store/session-stats';
 import { readActivity, toolLabel, type ActivityItem } from '../store/activity';
 import { teamRoster, teamByLeadSession } from '../store/teams-store';
 import { loadNeedsInputPatterns } from './manifest';
@@ -209,6 +210,11 @@ export class ClaudeProvider implements AgentProvider {
   async activity(projectId: string, sessionId: string): Promise<ActivityItem[]> {
     const file = await this.sessionFile(projectId, sessionId);
     return file ? readActivity(file, claudeActivity) : [];
+  }
+
+  async sessionStats(projectId: string, sessionId: string): Promise<SessionStats | null> {
+    const file = await this.sessionFile(projectId, sessionId);
+    return file ? claudeSessionStats(file) : null;
   }
 
   search(q: string, opts?: SearchOpts): Promise<SearchHit[]> {

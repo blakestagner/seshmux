@@ -45,6 +45,8 @@ import { listRuns } from '../lib/runs';
 import { notChecked } from '../lib/script-coverage';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 import { defaultResolveSessionForCwd } from './term';
+import { agentDetails, agentNumbers, defaultDetailDeps, type DetailDeps } from '../lib/agent-details';
+import { readSeshmuxFile } from '../lib/git-stats';
 
 export interface TaskRouteDeps {
   onChanged?: () => void;
@@ -66,6 +68,7 @@ export interface TaskRouteDeps {
   reviewer?: ReturnType<typeof createReviewer>;
   starter?: ReturnType<typeof createStarter>;
   readHead?: typeof readHead;
+  details?: Partial<DetailDeps>; // where an agent's transcript is and what it counts
 }
 
 type Body = { projectId?: unknown; goal?: unknown; checks?: unknown; provider?: unknown; model?: unknown; owns?: unknown; after?: unknown; queued?: unknown; state?: unknown };
@@ -228,6 +231,27 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       r.status === 'stopped' ? r : { ...r, notChecked: await notChecked(r.dir, r.commands ?? []) },
     );
     return { tasks: withAcceptance, leads, plans, runs: await Promise.all(withScripts) };
+  });
+
+  const detailDeps = (): DetailDeps => ({ ...defaultDetailDeps, ...(deps.readHead ? { readHead: deps.readHead } : {}), ...deps.details });
+  // Registered as a static path: "numbers" is never taken for a task id.
+  f.get('/api/tasks/numbers', async () => agentNumbers(await store.listTasks(), detailDeps()));
+
+  f.get<{ Params: { id: string } }>('/api/tasks/:id/details', async (req, reply) => {
+    const task = await find(req.params.id);
+    if (!task) return reply.code(404).send({ error: 'No such task' });
+    const run = task.runId ? (await (deps.listRuns ?? listRuns)().catch(() => [])).find((r) => r.id === task.runId) : undefined;
+    return agentDetails(task, run, detailDeps());
+  });
+
+  const LESSONS_MAX = 200_000;
+  f.get<{ Querystring: { project?: string } }>('/api/lessons', async (req, reply) => {
+    const projectId = typeof req.query.project === 'string' ? req.query.project : '';
+    if (!projectId) return reply.code(400).send({ error: 'project is required' });
+    const repo = await resolveRepo(projectId);
+    if (!repo) return reply.code(404).send({ error: 'No such project' });
+    const text = await readSeshmuxFile(repo, 'lessons.md');
+    return { text: text ? text.slice(0, LESSONS_MAX) : null, path: path.join(repo, '.seshmux', 'lessons.md') };
   });
 
   f.get('/api/models', async () => {

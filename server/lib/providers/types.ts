@@ -9,8 +9,10 @@ import type { UsageSummary } from '../store/usage';
 import type { CustomizationScanners, CustomizationScope } from './customizations';
 import type { TeamInfo } from '../store/teams-store';
 import type { ActivityItem } from '../store/activity';
+import type { SessionStats } from '../store/session-stats';
 
 export type { ActivityItem } from '../store/activity';
+export type { SessionStats } from '../store/session-stats';
 export type { Ctx, Msg } from '../store/transcript';
 export type { Project, ProviderId, SessionMeta } from '../store/scan';
 export type { SearchHit, SearchOpts } from '../store/search';
@@ -156,6 +158,10 @@ export interface AgentProvider {
   readCtx(projectId: string, sessionId: string): Promise<Ctx | null>;
   // Recent thoughts / messages / tool calls, oldest first (Agents board cards). Tail read only.
   activity(projectId: string, sessionId: string): Promise<ActivityItem[]>;
+  // Counts of what the session did (tool calls, turns, tokens), streamed from its transcript and
+  // cached by file size + mtime. Optional: a provider whose transcript can't be read that way omits it
+  // (Codex rollouts are zstd-compressed files), and callers show no numbers.
+  sessionStats?(projectId: string, sessionId: string): Promise<SessionStats | null>;
   // Forward, resumable read for the memory harvester (server/lib/memory/harvest.ts).
   //
   // The opposite of parseTranscript in every respect that matters: that one tail-reads a
