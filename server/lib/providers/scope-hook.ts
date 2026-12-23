@@ -48,7 +48,7 @@ try {
           hookEventName: 'PreToolUse',
           permissionDecision: 'deny',
           permissionDecisionReason:
-            'Refused by seshmux: ' + file + ' is not one of your files, it belongs to another agent of this run. ' +
+            'Refused by seshmux: ' + file + ' is not one of your files in this run. ' +
             'Do not change it, also not with the shell. Only to undo a change of your own to it, restore it with git checkout <the commit before your change> -- <file>. If your work needs it, stop, commit what you have, and write ' +
             '.seshmux/report.json with "status":"blocked", the commit from git rev-parse HEAD, and in "questions" ' +
             'the path of the file and what must change in it.',

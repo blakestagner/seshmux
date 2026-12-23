@@ -42,6 +42,7 @@ Rules: an idle agent means Review, never Done. Only the user merges into their o
 | `run-checks.ts` | Running approved commands, and the hash their approval is tied to |
 | `file-scope.ts` | The files each agent may change, saved for the hook that refuses other edits while it works |
 | `run-report.ts` | Reading `.seshmux/report.json`, which each run agent writes |
+| `run-lessons.ts` | What a run records (`Run.record`) and its section in the project's `.seshmux/lessons.md`, which the next lead and its agents read as `earlierRuns` |
 | `run-folder.ts` | Which folders a run uses: any session opened there follows the plan, and their worktrees can't be finished |
 | `run-files.ts` | What the user can choose when an agent needs a file of another agent |
 | `run-prompts.ts` | Every prompt of a run, and reading the reviewers' replies |
@@ -99,6 +100,12 @@ Runs:
 - Only tested with fake agents: **Send this to** the owner of a file, the lead's `sendTo`, **Accept as it is**, **Leave it as it is** on a finding, the question about uncommitted files, and the message about a lead that is older than the server.
 - A lead has no editing tools, but it can still change files with shell commands. Its instructions forbid that. In the folder of the shared branch the run notices it, elsewhere nothing does.
 - A lead that is older than the server is only noticed when it calls `decide_stage`.
+- The plan's `policy` (`autoFix`, `autoRounds` 0 to 5) lets a run take the lead's recommended repair of a finding without asking, one round each, counted in `Run.autoUsed`. `autoFix` with `autoRounds` 0 does nothing. Ready lists what it decided.
+- `.seshmux/lessons.md` is local to one checkout (`.seshmux/.gitignore` ignores it), holds at most 3,000 characters per run, and is a record, not an instruction: prompts quote it inside `<earlier-runs>`.
+- Live on 2026-12-23: compaction took a real lead from 226k to 20k tokens in 26 s. A page reload lost bracketed paste in agent terminals (fixed in `TerminalPane`); mouse tracking and other modes the TUI set once are still lost after a reload in the tmux tier.
+- A script run with extra arguments (`npm run lint -- --ignore-pattern x`) does not count as run, so it is listed under "Not checked" and in the lessons. That is on purpose for `npm test -- one-file`, and wrong for the lint case seen live.
+- Finishing a run's branch leaves its agents' tabs, processes and worktrees. The policy acting on a finding and a live scope refusal were not seen in the live runs (no case arose); both are covered by tests and by a direct call of the hook.
+- After a server restart, finished agents show as working for up to a minute, until the status classifier has seen them be quiet.
 - A lead over 100k tokens is told to `/compact` before the engine asks it something (`LEAD_COMPACT_AT`), once per question. It can still pass 100k while it answers, or between questions when the user talks to it. Text the user left unsent in the lead's input is sent together with the command, as with any prompt. Not tried with a real `/compact`.
 - A review starts again from the beginning after a server restart.
 - Files the user lets an agent change stay allowed until the run ends.

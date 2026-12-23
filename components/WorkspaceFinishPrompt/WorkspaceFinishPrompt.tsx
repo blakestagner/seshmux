@@ -69,8 +69,8 @@ export default function WorkspaceFinishPrompt({
 
             <OptionRow
               icon="⇄"
-              title="Merge into the repo"
-              desc="git merge --no-ff · keeps history · removes the worktree"
+              title="Merge into your project"
+              desc="into the branch your project folder is on now · git merge --no-ff · removes the worktree"
               disabled={busy}
               onClick={() => onFinish('merge', false)}
             />

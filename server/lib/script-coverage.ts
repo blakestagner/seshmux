@@ -107,7 +107,8 @@ class Trace {
   }
 
   private command(words: string[], dir: string): void {
-    const at = words.findIndex((w) => !ASSIGNMENT.test(w) && w !== 'cross-env' && w !== 'env');
+    // `env -u NODE_ENV npm run build` is still the build: -u takes a name, -i takes none.
+    const at = words.findIndex((w, i) => !ASSIGNMENT.test(w) && !/^(cross-env|env|-i|-u|--)$/.test(w) && words[i - 1] !== '-u');
     const [tool, ...rest] = at < 0 ? [] : words.slice(at);
     const call = /^(npm|pnpm|yarn|bun)$/.test(tool ?? '') ? this.call(tool as PackageManager, rest, dir) : 'other';
     if (call === 'unclear') this.followed = false;

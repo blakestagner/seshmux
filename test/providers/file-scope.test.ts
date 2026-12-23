@@ -66,7 +66,7 @@ describe('the file scope hook', () => {
   it('names the file and says to report blocked', () => {
     const why = refused(path.join(dir, 'src', 'b', 'two.ts'))!;
     expect(why).toContain('src/b/two.ts');
-    expect(why).toContain('another agent of this run');
+    expect(why).toContain('not one of your files in this run');
     expect(why).toContain('"status":"blocked"');
   });
 

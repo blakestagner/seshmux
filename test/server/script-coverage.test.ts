@@ -22,6 +22,7 @@ describe('notChecked', () => {
     pkg({ dev: 'next dev', build: 'next build', start: 'next start', lint: 'eslint' });
     expect(await left('npx tsc --noEmit', 'node --test lib/scale/scale.test.ts', undefined)).toEqual([BUILD, LINT]);
     expect(await left(BUILD, LINT)).toEqual([]);
+    expect(await left('env -u NODE_ENV npm run build', 'env -i A=1 npm run lint')).toEqual([]); // the second live run
   });
 
   it('says nothing without a package.json it can read', async () => {
