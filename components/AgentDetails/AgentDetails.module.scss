@@ -1,0 +1,79 @@
+@use '../../styles/typography' as *;
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  @include t-row;
+  overflow-wrap: anywhere;
+
+  section { display: flex; flex-direction: column; gap: 5px; }
+  p { margin: 0; }
+}
+
+.goal {
+  @include t-item-title;
+  margin: 0;
+}
+
+.sub { @include t-sub; }
+
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 12px;
+  margin: 0;
+
+  dt { @include t-sub; }
+  dd { margin: 0; }
+}
+
+.mono { @include t-mono-data; }
+
+.numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.number {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 84px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.value { @include t-stat; }
+.label { @include t-sub; }
+
+.head {
+  @include t-section;
+  margin: 0;
+}
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list {
+  margin: 3px 0 0;
+  padding-left: 18px;
+}
+
+.back { color: var(--hot); }
+.passed { color: var(--live); }
+.quiet { @include t-sub; }
+
+.actions {
+  display: flex;
+  justify-content: flex-start;
+}

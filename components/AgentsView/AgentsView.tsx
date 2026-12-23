@@ -23,6 +23,8 @@ import {
   getActivity,
   getSessions,
   getTasks,
+  getAgentNumbers,
+  type AgentNumbers,
   listWorkspaces,
   mergeTask,
   reopenLead,
@@ -55,6 +57,9 @@ import ReviewResult from '../ReviewResult/ReviewResult';
 import RunDialog, { type RunAsk } from '../RunStrip/RunDialog';
 import RunStrip from '../RunStrip/RunStrip';
 import { replacesLead } from '../../lib/client/promote';
+import AgentDetails from '../AgentDetails/AgentDetails';
+import LessonsModal from '../AgentDetails/LessonsModal';
+import { toolCallsLabel } from '../../lib/client/agent-details';
 import ConfirmModal from '../ui/ConfirmModal/ConfirmModal';
 import NewLeadModal from '../NewLeadModal/NewLeadModal';
 import PlanModal from '../PlanModal/PlanModal';
@@ -200,6 +205,50 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     };
   }, [taskPing, agentKey, refetch]);
   const runs = currentRuns(allRuns, plans);
+
+  // The numbers on the cards: one fetch for all of them, with the tasks and while an agent works.
+  // A server without the route leaves the cards without numbers.
+  const [numbers, setNumbers] = useState<AgentNumbers>({});
+  const anyWorking = cards.some((c) => c.bucket === 'working');
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      getAgentNumbers()
+        .then((n) => !cancelled && setNumbers(n))
+        .catch(() => {});
+    void load();
+    const t = anyWorking ? setInterval(load, 15_000) : undefined;
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [taskPing, agentKey, refetch, anyWorking]);
+  const [detailsFor, setDetailsFor] = useState<{ task: Task; ptyId?: string } | null>(null);
+  const [lessonsFor, setLessonsFor] = useState<{ id: string; name: string } | null>(null);
+  // The title of a card with a task: a button that opens its details.
+  const titleButton = (task: Task, ptyId: string | undefined, text: string, cls: string) => (
+    <button
+      type="button"
+      className={styles.titleBtn}
+      title="Details"
+      onClick={(e) => {
+        e.stopPropagation();
+        setDetailsFor({ task, ptyId });
+      }}
+    >
+      <span className={cls}>{text}</span>
+    </button>
+  );
+  const renderNumbers = (task: Task) => {
+    const n = numbers[task.id];
+    if (!n) return null;
+    return (
+      <>
+        <span>{toolCallsLabel(n.toolCalls)}</span>
+        {n.sentBack > 0 ? <span className={styles.sentBack}>sent back {n.sentBack}×</span> : null}
+      </>
+    );
+  };
 
 
   const [ask, setAsk] = useState<RunAsk | null>(null);
@@ -643,13 +692,14 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         <div className={styles.cardMain}>
           <span className={styles.cardTop}>
             <AgentBot provider={task.provider} color={colors.get(id)!} />
-            <span className={styles.goal}>{task.name ?? task.goal}</span>
+            {titleButton(task, undefined, task.name ?? task.goal, styles.goal)}
           </span>
-          {task.branch || task.model || task.role ? (
+          {task.branch || task.model || task.role || numbers[task.id] ? (
             <span className={styles.cardMeta}>
               {task.branch ? <BranchLabel branch={task.branch} /> : null}
               {task.role ? <span>{task.role}</span> : null}
               {task.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
+              {renderNumbers(task)}
             </span>
           ) : null}
         </div>
@@ -678,7 +728,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         {open
           ? done.map(({ id, task }) => (
               <div key={id} className={styles.doneRow}>
-                <span className={styles.doneGoal}>{task!.goal}</span>
+                {titleButton(task!, undefined, task!.goal, styles.doneGoal)}
+                {numbers[id] ? <span className={styles.owns}>{toolCallsLabel(numbers[id].toolCalls)}{numbers[id].sentBack > 0 ? `, sent back ${numbers[id].sentBack}×` : ''}</span> : null}
                 {task!.merged ? <span className={styles.owns}>in {task!.base}</span> : null}
                 {/* A run goes by its tasks: without one, or with one opened again, it would wait forever. */}
                 {inRun(runs, task!) ? null : (
@@ -709,12 +760,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     const quietMs = card.bucket === 'working' && last ? now - last.ts : 0;
     return (
       <>
-        <button
-          type="button"
-          className={styles.cardMain}
-          title="Open terminal"
-          onClick={() => openCard(card.ptyId)}
-        >
+        {/* Not a button: its title is one, and a button holds no button. "Open terminal" below is the keyboard's way. */}
+        <div className={`${styles.cardMain} ${styles.clickable}`} title="Open terminal" onClick={() => openCard(card.ptyId)}>
           <span className={styles.cardTop}>
             {card.provider ? (
               <AgentBot
@@ -726,7 +773,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               <StatusDot status={DOT[column]} size={7} />
             )}
             {column === 'lead' ? <span className={styles.leadTag}>Lead</span> : null}
-            <span className={task ? styles.goal : styles.cardTitle}>{task ? (task.name ?? task.goal) : card.title}</span>
+            {task ? titleButton(task, card.ptyId, task.name ?? task.goal, styles.goal) : <span className={styles.cardTitle}>{card.title}</span>}
           </span>
           <span className={styles.cardMeta}>
             {card.branch ? (
@@ -737,6 +784,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             ) : null}
             {task?.role ? <span>{task.role}</span> : null}
             {task?.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
+            {task ? renderNumbers(task) : null}
             {column === 'lead' && leadOf?.model ? (
               <span>{modelLabel(leadOf.provider && models[leadOf.provider], leadOf.model)}</span>
             ) : null}
@@ -749,7 +797,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               </span>
             ) : null}
           </span>
-        </button>
+        </div>
         {items.length > 0 ? (
           // The preview opens the terminal like the title does. Opened up, it is text to read and select.
           <div
@@ -891,6 +939,23 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         onAct={resolveNeed}
         onShowAll={() => pickProject('')}
       />
+      {detailsFor ? (
+        <AgentDetails
+          task={tasks?.find((t) => t.id === detailsFor.task.id) ?? detailsFor.task}
+          modelName={detailsFor.task.model ? modelLabel(models[detailsFor.task.provider], detailsFor.task.model) : undefined}
+          onClose={() => setDetailsFor(null)}
+          onOpenTerminal={
+            detailsFor.ptyId
+              ? () => {
+                  const id = detailsFor.ptyId!;
+                  setDetailsFor(null);
+                  openCard(id);
+                }
+              : undefined
+          }
+        />
+      ) : null}
+      {lessonsFor ? <LessonsModal project={lessonsFor} onClose={() => setLessonsFor(null)} /> : null}
       {boards.map((board) => (
         <section key={board.id} className={styles.project} aria-label={board.name}>
           <div className={styles.projectHead}>
@@ -901,6 +966,9 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               </Button>
             ) : null}
             {projects.some((p) => p.id === board.id) ? renderPlan(board) : null}
+            <Button variant="link" title="What earlier runs recorded in this project" onClick={() => setLessonsFor(board)}>
+              Lessons
+            </Button>
           </div>
           {runs.filter((r) => r.projectId === board.id).map(renderRun)}
           <div className={styles.lead}>{board.cards.filter((c) => c.column === 'lead').map(renderItem)}</div>
