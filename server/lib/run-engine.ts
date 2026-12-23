@@ -36,6 +36,8 @@ export interface RunEngineDeps {
   statusOf: (ptyId: string) => NIStatus | undefined;
   startTask: (taskId: string) => Promise<unknown>;
   leadPty: (projectId: string) => Promise<{ ptyId: string; token: string } | null>;
+  // How long the lead's conversation is, and what makes it smaller. Without it the lead is just asked.
+  leadContext?: (projectId: string) => Promise<{ tokens: number; command: string } | null>;
   agentLimit: () => Promise<number>;
   onChanged: () => void;
   onMerged?: () => void;
@@ -47,6 +49,9 @@ export interface RunEngineDeps {
   enterMs?: number; // between a message and its Enter, for a real terminal
   checkTimeoutMs?: number;
 }
+
+/** A longer conversation is summarised before the lead is asked: every further request with it costs more. */
+export const LEAD_COMPACT_AT = 100_000;
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const planKeyOf = (plan: Plan) => sha(JSON.stringify([plan.contract, plan.branch, plan.spec]));
@@ -353,12 +358,31 @@ export function createRunEngine(deps: RunEngineDeps) {
   const LEAD_SILENT = 'The lead agent was asked twice and has not decided. Open its terminal.';
 
   const LEAD_OLD = 'The lead agent was opened before seshmux was updated, so it lacks what it needs to decide. Close the lead and reopen it, and then choose Try again.';
+  const LEAD_COMPACTING = 'The lead agent is making its conversation smaller before it decides.';
 
   const leadIdleSince = new Map<string, number>(); // by its token
   const leadIdle = (token: string): number => {
     if (!leadIdleSince.has(token)) leadIdleSince.set(token, Date.now());
     return leadIdleSince.get(token)!;
   };
+
+  /** Before a question, once: has a lead with a long conversation summarise it. True while that goes on. */
+  async function compacting(run: Run, lead: { ptyId: string; token: string }): Promise<boolean> {
+    const told = run.leadTold!;
+    const size = await deps.leadContext?.(run.projectId).catch(() => null);
+    if (told.compactedFrom) {
+      // "idle" can be from before the command showed on screen. So it is done when the conversation
+      // got smaller, or when the lead was idle as long as for a question it does not answer.
+      return !(size && size.tokens < told.compactedFrom) && Date.now() - leadIdle(lead.token) < 8 * quietMs;
+    }
+    if (!size || size.tokens <= LEAD_COMPACT_AT) return false;
+    told.compactedFrom = size.tokens;
+    run.note = LEAD_COMPACTING;
+    await saveRun(run); // before typing, so that a restart can't do it again
+    await tell(deps.write, lead.ptyId, size.command, deps.enterMs);
+    leadIdleSince.delete(lead.token);
+    return true;
+  }
 
   async function tellLead(run: Run): Promise<void> {
     const lead = await deps.leadPty(run.projectId);
@@ -384,6 +408,8 @@ export function createRunEngine(deps: RunEngineDeps) {
       run.leadSilent = true;
       return;
     }
+    if (!times && (await compacting(run, lead))) return;
+    if (run.note === LEAD_COMPACTING) run.note = undefined;
     const tasks = await store.listTasks();
     // Answers saved before they had a time are in the decisions too.
     const when = (a: { answer: string; at?: number }) => a.at ?? [...run.decisions].reverse().find((d) => d.answer === a.answer)?.at ?? Date.now();

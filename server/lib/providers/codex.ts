@@ -800,6 +800,7 @@ export class CodexProvider implements AgentProvider {
   // Matched against ANSI-stripped, whitespace-collapsed output (see needs-input.ts).
   // Patterns live in manifests/codex.json (Spec 4) — user-overridable, no inline regex here.
   needsInputPatterns: RegExp[] = loadNeedsInputPatterns('codex');
+  compactCommand = '/compact';
 
   // Read-only customizations scanning (customizations browser v1), per Task 1's real-store
   // discovery (docs/plans/2026-07-10-codex-customizations-discovery.md): no `agents` or

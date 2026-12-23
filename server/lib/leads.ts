@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { configDir } from '../daemon-client';
 import { AGENT_ENV, bridgeCommand } from './bridge/registry';
 import { createJsonStore, type JsonStore } from './json-store';
-import type { AgentProvider, ProviderId } from './providers/types';
+import { getProviders, type AgentProvider, type ProviderId } from './providers/types';
 
 export const LEAD_ENV = 'SESHMUX_LEAD';
 export const LEAD_SERVER = 'seshmux-lead';
@@ -52,6 +52,16 @@ export async function saveLead(lead: Lead): Promise<void> {
 
 export async function removeLead(token: string): Promise<void> {
   await getStore().update((cur) => ({ v: 1, leads: leadsOf(cur).filter((l) => l.token !== token) }));
+}
+
+/** How long the lead's conversation is and what makes it smaller. null = can't tell, or can't be done. */
+export async function leadContext(projectId: string, providers = getProviders): Promise<{ tokens: number; command: string } | null> {
+  const lead = (await listLeads()).find((l) => l.projectId === projectId);
+  if (!lead) return null;
+  const provider = (await providers()).find((p) => (lead.provider ? p.id === lead.provider : canLead(p)));
+  if (!provider?.compactCommand) return null;
+  const ctx = await provider.readCtx(projectId, lead.sessionId); // the same number as the ctx meter
+  return ctx && { tokens: ctx.tokens, command: provider.compactCommand };
 }
 
 export const newLeadToken = (): string => randomUUID();

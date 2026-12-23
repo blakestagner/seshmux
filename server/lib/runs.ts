@@ -141,7 +141,7 @@ export interface Run {
   carried?: { answer: string; commit: string }[]; // answers of the user that were repaired, and rechecked on this commit
   refused?: { head: string; why: string }; // the lead said no with nothing open, or without acting on the user's answer. It is asked once more
   fixFrom?: string; // before the review stage: the commit the open findings are about
-  leadTold?: { token: string; times: number };
+  leadTold?: { token: string; times: number; compactedFrom?: number }; // the size it was told to make smaller
   leadSilent?: true; // it was asked twice and went quiet without deciding
   instructions: string; // from the lead, for the current stage
   sendTo?: string; // the agent that gets them, when the lead decided `back`

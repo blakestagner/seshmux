@@ -98,7 +98,7 @@ Runs:
 - Only tested with fake agents: **Send this to** the owner of a file, the lead's `sendTo`, **Accept as it is**, **Leave it as it is** on a finding, the question about uncommitted files, and the message about a lead that is older than the server.
 - A lead has no editing tools, but it can still change files with shell commands. Its instructions forbid that. In the folder of the shared branch the run notices it, elsewhere nothing does.
 - A lead that is older than the server is only noticed when it calls `decide_stage`.
-- The lead's conversation grows with every question of a run. The live lead passed 200k tokens. Haiku 5.5 costs five times as much for prompts over 100k, so start a new lead for a new big job.
+- A lead over 100k tokens is told to `/compact` before the engine asks it something (`LEAD_COMPACT_AT`), once per question. It can still pass 100k while it answers, or between questions when the user talks to it. Text the user left unsent in the lead's input is sent together with the command, as with any prompt. Not tried with a real `/compact`.
 - A review starts again from the beginning after a server restart.
 - Files the user lets an agent change stay allowed until the run ends.
 - "Not checked" at Ready can list too much: a check that does the same with other arguments does not count for a script. `lint:css` is not listed when `lint` exists, and packages are only found through `workspaces` in package.json.

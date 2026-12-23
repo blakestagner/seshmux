@@ -339,7 +339,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   const { activeRun } = await import('./lib/runs');
   const { createRunEngine } = await import('./lib/run-engine');
   const { agentLimit } = await import('./lib/agent-slots');
-  const { listLeads } = await import('./lib/leads');
+  const { listLeads, leadContext } = await import('./lib/leads');
   const starter = createStarter({ ...agentDeps, resolveRepo: defaultResolveRepo, activeRun });
   const reviewer = createReviewer({ ...agentDeps, activeRun, onMerged: () => void starter.advance() });
   const engine = createRunEngine({
@@ -348,6 +348,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     startTask: (id) => starter.start(id, true),
     onMerged: () => void starter.advance(),
     agentLimit: async () => agentLimit((await readConfig()).settings),
+    leadContext,
     leadPty: async (projectId) => {
       const lead = (await listLeads()).find((l) => l.projectId === projectId);
       if (!lead) return null;

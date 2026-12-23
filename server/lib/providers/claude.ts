@@ -264,6 +264,7 @@ export class ClaudeProvider implements AgentProvider {
   // Patterns live in manifests/claude.json (Spec 4) — user-overridable, no inline regex here.
   needsInputPatterns: RegExp[] = loadNeedsInputPatterns('claude');
   promptArea = promptArea;
+  compactCommand = "/compact Keep the plan, the user's decisions and what is still open.";
 
   // Hook-based status authority (Spec 2): registers Notification/Stop/
   // PermissionRequest hooks in ~/.claude/settings.json. Opt-in only — the

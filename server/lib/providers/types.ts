@@ -179,6 +179,9 @@ export interface AgentProvider {
   models(): Promise<ModelOption[]>;
   commands: ProviderCommands;
   needsInputPatterns: RegExp[];
+  // Typed into a running session, makes it summarise its conversation. Optional: a provider
+  // without it has a long-lived lead that only grows.
+  compactCommand?: string;
   // The part of a whole drawn screen where a question can be open. Without it: all of the screen.
   promptArea?(screen: string): string;
   // Drop any memoized store scans so the next read re-walks disk. The events-hub
