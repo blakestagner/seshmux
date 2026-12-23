@@ -1,5 +1,6 @@
 // Stage 5: the restore brain. PURE planReconcile (table-driven) + effectful
 // reconcile (fakes injected via RestoreDeps). No real daemon, no real providers.
+import { StoreReadError } from '../../server/lib/json-store';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -486,6 +487,24 @@ describe('reconcile', () => {
       await ledger.addEntry(ended(1));
       expect(await restored([live({ ptyId: 'new', cwd: existingCwd })])).toEqual([]);
       expect(await ledgerIds()).toEqual([]);
+    });
+
+    it('keeps a session it may not reopen because the tasks cannot be read', async () => {
+      await ledger.addEntry(ended(1));
+      fs.writeFileSync(path.join(dir, 'tasks.json'), '{"tasks": [');
+      expect(await restored([live({ ptyId: 'new', cwd: existingCwd })], false)).toEqual([]);
+      expect(await ledgerIds()).toEqual(['old-1']);
+      _resetReconcileForTest();
+      expect(await restored([], false)).toEqual(['s-1']); // nobody else is there, so it is safe
+    });
+
+    it('keeps a session whose start failed only because saved data cannot be read', async () => {
+      await ledger.addEntry(ended(1));
+      const startSessionFn = async () => {
+        throw new StoreReadError('runs.json', 'EMFILE');
+      };
+      await reconcile({ ...baseDeps(), providersFn: makeProviders({ 's-1': NOW }), dialFn: makeDial([]), startSessionFn: startSessionFn as any });
+      expect(await ledgerIds()).toEqual(['old-1']);
     });
 
     it('restores only the newest of several, also when it was saved last', async () => {

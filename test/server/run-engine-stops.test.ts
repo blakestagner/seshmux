@@ -331,6 +331,25 @@ describe('the shared branch', () => {
     expect(existsSync(join(rig.root, 'hooked'))).toBe(false);
   }, 60_000);
 
+  it('asks when a merge of reviewed work has something else in it', async () => {
+    let done = false;
+    rig.reply = () => {
+      if (done) return undefined;
+      done = true; // someone merges the same commit by hand while it is reviewed, and adds a file
+      const shared = join(rig.root, 'shared');
+      git(shared, 'merge', '-q', '--no-ff', '--no-commit', git(rig.live[0].cwd, 'rev-parse', 'HEAD'));
+      put(shared, 'extra', 'x');
+      git(shared, 'add', 'extra');
+      git(shared, 'commit', '-qm', 'merge');
+      return undefined;
+    };
+    const { engine } = build();
+    const { head } = await engine.startRun('p');
+    const now = await drive(engine, (r) => r.questions.length > 0);
+    expect(git(now.dir, 'show', 'HEAD:extra')).toBe('x');
+    expect(now).toMatchObject({ status: 'user', head, heads: [head], questions: [{ moved: expect.any(String) }] });
+  }, 60_000);
+
   it('stops the run, or goes on by itself once the branch is back', async () => {
     rig.acts.a = () => {};
     const { engine } = build({ quietMs: 60_000 });

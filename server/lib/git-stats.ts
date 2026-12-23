@@ -16,6 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { StoreReadError } from './json-store';
 import { git } from './workspaces';
 
 export interface FileChange {
@@ -338,7 +339,8 @@ export async function checkSeshmuxFolder(repo: string): Promise<void> {
 
 const SESHMUX_FILE_MAX = 1024 * 1024;
 
-/** The text of a file directly in .seshmux, up to 1 MB. Empty when it is missing or reached through a link. */
+/** The text of a file directly in .seshmux, up to 1 MB. Empty when it is missing or reached through a link.
+ *  Throws a StoreReadError when too many files are open. */
 export async function readSeshmuxFile(repo: string, name: string): Promise<string> {
   const file = path.join(repo, '.seshmux', name);
   try {
@@ -354,7 +356,10 @@ export async function readSeshmuxFile(repo: string, name: string): Promise<strin
     } finally {
       await fh.close();
     }
-  } catch {
+  } catch (e) {
+    // Only what no agent can cause with the file itself, or one could take the whole board down.
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === 'EMFILE' || code === 'ENFILE') throw new StoreReadError(file, code);
     return '';
   }
 }

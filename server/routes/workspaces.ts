@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
 import { defaultResolveRepo } from '../lib/resolve-repo';
+import { codeFor } from '../lib/route-errors';
 import * as workspaces from '../lib/workspaces';
 import type { RemoveMode } from '../lib/workspaces';
 import { runTaskAt, WrongAgentError } from '../lib/run-folder';
@@ -99,7 +100,7 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
       try {
         ({ dir, branch } = await doCreate(repo));
       } catch (e) {
-        reply.code(500);
+        reply.code(codeFor(e, 500));
         return { error: (e as Error).message };
       }
       const result = await doStart({ projectPath: dir, provider: spawnProvider, mode: mode ?? 'new', model });
@@ -194,7 +195,7 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
       const msg = (e as Error).message;
       if (/unknown workspace/i.test(msg)) reply.code(404);
       else if (/requires force/i.test(msg)) reply.code(400);
-      else reply.code(409);
+      else reply.code(codeFor(e, 409));
       return { error: msg };
     }
   });

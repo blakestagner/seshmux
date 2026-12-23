@@ -1,5 +1,5 @@
 // Durable JSON store: atomic temp+rename write, serialized in-process update
-// queue, parse-failure-tolerant read. An update never replaces what it could not read. Shared by live-ledger.ts (this plan) and
+// queue. A missing file is empty; one that can't be read is an error, never empty. Shared by live-ledger.ts (this plan) and
 // scratch-store.ts (scratch-terminal plan). NOT multi-process safe — each file
 // must have exactly one owning server process (both consumers qualify).
 
@@ -9,6 +9,7 @@ import path from 'node:path';
 
 export interface JsonStore<T> {
   path: string;
+  /** Rejects with a StoreReadError when the file is there but can't be read. */
   read(): Promise<T>;
   /**
    * Serialized read-modify-write; the returned value is what is on disk afterwards.
@@ -24,7 +25,30 @@ export interface JsonStore<T> {
 // How many times writeAtomic() re-attempts a rename that failed EPERM/EBUSY.
 const RENAME_ATTEMPTS = 5;
 
-export function createJsonStore<T>(filePath: string, empty: () => T): JsonStore<T> {
+/** The file is there, but nobody can tell what is in it. Callers change nothing then. */
+export class StoreReadError extends Error {
+  readonly statusCode = 503; // what a route answers with (route-errors.ts)
+  constructor(
+    readonly file: string,
+    readonly kind: string,
+  ) {
+    super(`seshmux can't read its saved data (${file}: ${kind}). ${kind === CORRUPT ? 'Repair that file or move it away.' : 'Try again in a moment.'}`);
+  }
+}
+const CORRUPT = 'not valid JSON';
+
+const logged = new Map<string, string>(); // file -> the kind of error last logged, until it can be read again
+/** For timers: a failing read is logged once for each kind of error, everything else each time. */
+export function logStoreError(what: string, e: unknown): void {
+  if (e instanceof StoreReadError) {
+    if (logged.get(e.file) === e.kind) return;
+    logged.set(e.file, e.kind);
+  }
+  console.error(what, e);
+}
+
+/** `corrupt: 'refuse'` = invalid JSON is a StoreReadError too, for a store whose loss makes others change. */
+export function createJsonStore<T>(filePath: string, empty: () => T, opts: { corrupt?: 'refuse' } = {}): JsonStore<T> {
   // Promise-chain mutex: every update() links onto the tail so writes never
   // interleave (A2). A rejected update settles only its own caller — the tail
   // keeps flowing via the .catch below so one bad callback can't wedge the queue.
@@ -32,24 +56,28 @@ export function createJsonStore<T>(filePath: string, empty: () => T): JsonStore<
 
   // The parsed value plus the exact file text it came from (null when there is no
   // readable file) — update() compares against the text to skip no-op writes.
-  // `strict` = for update(): "too many open files" must not look like an empty store, or the
-  // write after it would replace everything.
-  async function readWithRaw(strict = false): Promise<{ value: T; raw: string | null }> {
+  // "Too many open files" must not look like an empty store: update() would replace everything,
+  // and a reader would act as if nothing was saved. `keep` = for update(): copy a corrupt file first.
+  async function readWithRaw(keep = false): Promise<{ value: T; raw: string | null }> {
     let raw: string;
     try {
       raw = await readFile(filePath, 'utf8');
     } catch (e) {
-      if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-      return { value: empty(), raw: null }; // ENOENT (and for read() any error): startup path never throws.
+      const { code } = e as NodeJS.ErrnoException;
+      if (code !== 'ENOENT') throw new StoreReadError(filePath, code ?? String(e));
+      return { value: empty(), raw: null };
     }
     try {
-      return { value: JSON.parse(raw) as T, raw };
+      const value = JSON.parse(raw) as T;
+      logged.delete(filePath);
+      return { value, raw };
     } catch (e) {
+      if (opts.corrupt === 'refuse' && raw.trim()) throw new StoreReadError(filePath, CORRUPT);
       // Torn/corrupt file (A1): log and behave as empty so a bad file self-heals
       // on the next update() rather than crashing the startup path. (Self-heals even
       // on a no-op update: empty() serializes differently from the corrupt text.)
       console.error('[seshmux] json-store: corrupt file, treating as empty:', filePath, e);
-      if (strict && raw.trim()) await copyFile(filePath, `${filePath}.corrupt`);
+      if (keep && raw.trim()) await copyFile(filePath, `${filePath}.corrupt`);
       return { value: empty(), raw };
     }
   }

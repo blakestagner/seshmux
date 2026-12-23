@@ -16,6 +16,7 @@ import { getProviders } from './providers/types';
 import { derivedWorkspaceParent } from './store/scan';
 import { readEntries, removeByPtyId, updateEntry, type LedgerEntry } from './live-ledger';
 import { scratchPtyIds } from './scratch-store';
+import { StoreReadError } from './json-store';
 import { listTasks } from './tasks';
 
 export interface LivePty {
@@ -173,7 +174,9 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
     plan.keepLive.map(({ entry }) => entry.sessionId).filter((id): id is string => !!id),
   );
   // Only one agent may work in a task's worktree, whoever opened it. Elsewhere several are normal.
-  const taskDirs = new Set(await Promise.all((await listTasks()).flatMap((t) => (t.dir ? [real(t.dir)] : []))));
+  // Unknown when the tasks can't be read: then no folder gets a second agent, and nothing is forgotten.
+  const tasks = await listTasks().catch((e) => (log(String(e)), null));
+  const taskDirs = new Set(await Promise.all((tasks ?? []).flatMap((t) => (t.dir ? [real(t.dir)] : []))));
   const scratch = await scratchPtyIds();
   const occupied = new Set(await Promise.all(list2.filter((p) => p.alive && !scratch.has(p.ptyId)).map((p) => real(p.cwd))));
 
@@ -231,6 +234,10 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
   const survivors: LedgerEntry[] = [];
   for (const entry of resumable) {
     const dir = await real(entry.cwd);
+    if (!tasks && occupied.has(dir)) {
+      log(`skipping ${entry.ptyId}: another agent is in its folder, which may be a task's (${entry.cwd})`);
+      continue;
+    }
     if (taskDirs.has(dir) && occupied.has(dir)) {
       await removeByPtyId(entry.ptyId, entry.startedAt);
       log(`dropping ${entry.ptyId}: another agent is in its worktree (${entry.cwd})`);
@@ -262,6 +269,10 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
       await removeByPtyId(entry.ptyId, entry.startedAt); // the spawn's addEntry stands under the new ptyId
       restored++;
     } catch (e) {
+      if (e instanceof StoreReadError) {
+        log(`skipping ${entry.ptyId}: ${e.message} Keeping it for the next start`); // not a failing spawn
+        continue;
+      }
       await removeByPtyId(entry.ptyId, entry.startedAt); // never loop-retry a failing spawn every boot
       log(`spawn failed for ${entry.ptyId} (${entry.sessionId}): ${e instanceof Error ? e.message : e}`);
     }

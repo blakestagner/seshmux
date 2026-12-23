@@ -79,7 +79,7 @@ const empty = (): TaskFile => ({ v: 1, tasks: [] });
 
 let store: JsonStore<TaskFile> | null = null;
 function getStore(): JsonStore<TaskFile> {
-  if (!store) store = createJsonStore<TaskFile>(path.join(configDir(), 'tasks.json'), empty);
+  if (!store) store = createJsonStore<TaskFile>(path.join(configDir(), 'tasks.json'), empty, { corrupt: 'refuse' }); // a run without its tasks would make them again
   return store;
 }
 

@@ -145,7 +145,10 @@ export const asData = (text: string, max: number): string => JSON.stringify(text
 
 /** A file name exactly as it is, on one line and in quotes. Agents choose names, and one may hold a newline. */
 export const fileName = (file: string): string =>
-  JSON.stringify(file).replace(/[<\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  JSON.stringify(file).replace(UNSAFE_NAME, (c) => [...Array(c.length).keys()].map((i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`).join(''));
+/** Characters that don't show, turn text around, or could pass for a tag. */
+const UNSAFE_NAME = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]/gu;
+export const isUnsafeName = (file: string): boolean => file.search(UNSAFE_NAME) >= 0;
 
 function earlierText({ rounds: saved, open, accepted }: { rounds: ReviewRound[]; open: Open[]; accepted: NonNullable<TaskReview['accepted']> }): string {
   const parts: string[] = [];

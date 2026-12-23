@@ -14,6 +14,7 @@
 // The engine decides whether an action fits the run's state; its refusal is a 409.
 
 import type { FastifyInstance } from 'fastify';
+import { codeFor } from '../lib/route-errors';
 import { clean } from '../lib/task-agents';
 
 /** The part of the run engine the user reaches. Each throws a message meant for the user. */
@@ -82,7 +83,7 @@ export default async function runRoutes(f: FastifyInstance, { engine, onChanged 
       try {
         await run(req.params.id, req.body ?? {});
       } catch (e) {
-        return reply.code(e instanceof BadRequest ? 400 : 409).send({ error: (e as Error).message });
+        return reply.code(e instanceof BadRequest ? 400 : codeFor(e, 409)).send({ error: (e as Error).message });
       }
       onChanged?.();
       return { ok: true };

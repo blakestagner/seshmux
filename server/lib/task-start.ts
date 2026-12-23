@@ -3,6 +3,7 @@
 
 import { startSession } from '../session-start';
 import { ensureSeshmuxIgnored } from './git-stats';
+import { logStoreError, StoreReadError } from './json-store';
 import { forgetOthersIn } from './live-ledger';
 import { getPlan } from './plans';
 import { runBrief } from './run-prompts';
@@ -116,13 +117,14 @@ export function createStarter(deps: StarterDeps) {
       for (const task of tasks) {
         if (!task.queued || task.state !== 'todo' || store.unmet(task, tasks).length) continue;
         await start(task.id).catch(async (e) => {
+          if (e instanceof StoreReadError) throw e; // it stays queued
           if (e instanceof StartError && !e.needsUser) return; // starting already, or the plan needs approval again
           await store.updateTask(task.id, { queued: undefined, reviewNote: `Could not start: ${(e as Error).message}` });
           deps.onChanged();
         });
       }
     } catch (e) {
-      console.error('[seshmux] could not start queued tasks:', e);
+      logStoreError('[seshmux] could not start queued tasks:', e);
     }
   }
 

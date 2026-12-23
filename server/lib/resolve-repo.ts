@@ -32,7 +32,8 @@ export async function defaultResolveRepo(id: string): Promise<string | null> {
 
   // No transcript yet, but an agent runs or crashed there.
   const opened = new Set<string>();
-  for (const { cwd } of await readEntries().catch(() => [])) {
+  let unread: unknown;
+  for (const { cwd } of await readEntries().catch((e) => ((unread = e), []))) {
     if (!cwd) continue;
     const repo = derivedWorkspaceParent(cwd) ?? (await worktreeParent(cwd)) ?? cwd;
     if (fold(encodeProjectId(repo)) === fold(id) && (await isDir(repo))) opened.add(repo);
@@ -44,6 +45,7 @@ export async function defaultResolveRepo(id: string): Promise<string | null> {
   found.delete(id);
   const repo = await search(id);
   if (repo) found.set(id, repo);
+  else if (unread) throw unread; // not "there is no such project"
   return repo;
 }
 

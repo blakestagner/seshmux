@@ -85,10 +85,10 @@ describe('createJsonStore', () => {
     expect(() => JSON.parse(readFileSync(file, 'utf8'))).not.toThrow();
   });
 
-  it('update() rejects when the file is there but cannot be read, and read() stays empty', async () => {
+  it('read() and update() reject when the file is there but cannot be read', async () => {
     mkdirSync(file); // reading a folder fails on every platform, with another code than ENOENT
     const store = createJsonStore<Bag>(file, empty);
-    expect(await store.read()).toEqual({ items: [] });
+    await expect(store.read()).rejects.toMatchObject({ statusCode: 503, message: expect.stringContaining(file) });
     let called = false;
     await expect(store.update((cur) => ((called = true), cur))).rejects.toThrow(/EISDIR|EPERM|EACCES/);
     expect(called).toBe(false);

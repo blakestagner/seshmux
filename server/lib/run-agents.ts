@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { getPlan, mergeTask } from './plans';
 import { frozenFor } from './file-scope';
+import { StoreReadError } from './json-store';
 import { conflictPrompt, defaultChanged, fixPrompt, forkPoint, MAX_ATTEMPTS, outsideFiles, outsideIn, readHead, reviewWork } from './review';
 import { followMerge, isAncestor, isClean } from './run-head';
 import { decisionsText, nameOf, recoveredPrompt, reminderPrompt, runBrief } from './run-prompts';
@@ -296,6 +297,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
         const want = await stepAgent(run, key, task, tasks, ptys, contract);
         if (want) wants.push(want);
       } catch (e) {
+        if (e instanceof StoreReadError) throw e; // says nothing about the agent
         run.agents[key].stuck = errorText(e);
       }
     }

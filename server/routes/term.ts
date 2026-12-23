@@ -16,6 +16,7 @@ import type { WebSocket } from '@fastify/websocket';
 import { DaemonConnection, dial, withTimeout } from '../daemon-client';
 import { checkModel, getProviders, type ProviderId } from '../lib/providers/types';
 import { derivedWorkspaceParent, worktreeParent } from '../lib/store/scan';
+import { codeFor } from '../lib/route-errors';
 import { WrongAgentError } from '../lib/run-folder';
 import { startSession } from '../session-start';
 import { readEntries, removeByPtyId, runningEntry, type LedgerEntry } from '../lib/live-ledger';
@@ -176,7 +177,7 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
       if (e instanceof WrongAgentError) return reply.code(409).send({ error: msg });
       // provider/plan-mode errors are client faults; daemon errors are 500.
       const client = msg.startsWith('unknown provider') || msg.includes('no plan mode');
-      return reply.code(client ? 400 : 500).send({ error: msg });
+      return reply.code(client ? 400 : codeFor(e, 500)).send({ error: msg });
     }
   });
 
@@ -267,7 +268,7 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
         await removeByPtyId(req.params.ptyId);
         return { ok: true, alreadyGone: true };
       }
-      return reply.code(500).send({ error: msg });
+      return reply.code(codeFor(e, 500)).send({ error: msg });
     } finally {
       conn?.close();
     }

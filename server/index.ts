@@ -7,6 +7,7 @@ import { dial, withTimeout } from './daemon-client';
 import { readEntries, removeByPtyId } from './lib/live-ledger';
 import { createHarvester, type Harvester } from './lib/memory/harvest';
 import { getProviders } from './lib/providers/types';
+import { onRouteError } from './lib/route-errors';
 
 // F-new(a): on a clean server shutdown, drop ledger entries the daemon reports as
 // dead/exited right now, so a session that finished while the server was down can't
@@ -61,6 +62,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   const handle = app.getRequestHandler();
 
   const f = Fastify();
+  f.setErrorHandler(onRouteError);
   await f.register(import('@fastify/websocket'));
 
   // Security boundary (Task 6.5): guard every /api/* request and /ws/* upgrade with an

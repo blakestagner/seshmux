@@ -12,6 +12,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { pickNext } from './agent-slots';
+import { logStoreError, StoreReadError } from './json-store';
 import type { NIStatus } from './needs-input';
 import { getPlan, mergeTask, type Plan } from './plans';
 import type { ProviderId } from './providers/types';
@@ -100,21 +101,23 @@ export function createRunEngine(deps: RunEngineDeps) {
       const section = lessonsOf(run, await store.listTasks(), { notChecked: await notChecked(run.dir, run.commands), now: Date.now() });
       await addLessons(repo, run, section);
     } catch (e) {
+      if (e instanceof StoreReadError) throw e; // then the run is not saved either, and both happen later
       console.error('[seshmux] could not write the lessons of a run:', e);
     }
   }
 
   async function save(run: Run, before?: string): Promise<void> {
+    const tasks = await store.listTasks(); // before anything is saved, so that a failing read leaves all as it was
     await offer(run);
-    if (run.status === 'user') await offerFiles(run, await store.listTasks()).catch((e) => console.error('[seshmux] could not look for files of other agents:', e));
+    if (run.status === 'user') await offerFiles(run, tasks).catch((e) => console.error('[seshmux] could not look for files of other agents:', e));
     if (run.status !== 'lead') run.leadSilent = undefined;
     // Kept, because a later change of the commands takes the approval away again.
     if (run.commandsApproved) for (const d of run.decisions) if (isSendBack(d)) d.settled = true;
-    noteRecord(run, await store.listTasks());
+    noteRecord(run, tasks);
     if (JSON.stringify(run) === before) return;
     await writeLessons(run, before ? (JSON.parse(before) as Run).status : undefined);
     await saveRun(run);
-    await writeScopes(run, await store.listTasks()).catch((e) => console.error('[seshmux] could not update the file scopes:', e));
+    await writeScopes(run, tasks).catch((e) => console.error('[seshmux] could not update the file scopes:', e));
     deps.onChanged();
   }
 
@@ -145,20 +148,23 @@ export function createRunEngine(deps: RunEngineDeps) {
           jobs.delete(id); // in the same turn as the save, or the next tick would ask for it again
         }
       });
+    let unread = false;
     const done = (async () => {
       let change: Apply;
       try {
         change = await job();
       } catch (e) {
+        if (e instanceof StoreReadError) throw e; // no result: a later tick asks for the job again
         change = (now) => (fails ?? block)(now, errorText(e));
       }
       await apply(change);
     })().catch((e) => {
       jobs.delete(id);
-      console.error('[seshmux] a run could not save a step:', e);
+      unread = e instanceof StoreReadError;
+      logStoreError('[seshmux] a run could not save a step:', e);
     });
     jobs.set(id, { run: run.id, projectId: run.projectId, slot, task, done });
-    void done.then(() => tick());
+    void done.then(() => (unread ? undefined : tick())); // unread: not at once, but with the next tick
   }
 
   function block(run: Run, note: string): void {
@@ -460,6 +466,7 @@ export function createRunEngine(deps: RunEngineDeps) {
       try {
         wants.push(...(await stepRun(run, await store.listTasks(), ptys)));
       } catch (e) {
+        if (e instanceof StoreReadError) throw e; // nothing of this step is saved
         console.error('[seshmux] a run stopped at an error:', e);
         if (run.status !== 'paused') block(run, errorText(e));
       }
@@ -482,7 +489,7 @@ export function createRunEngine(deps: RunEngineDeps) {
       }));
     }
     ticking = inTurn(pass)
-      .catch((e) => console.error('[seshmux] runs could not be checked:', e))
+      .catch((e) => logStoreError('[seshmux] runs could not be checked:', e))
       .finally(() => (ticking = null));
     return ticking;
   }

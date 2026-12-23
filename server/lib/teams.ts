@@ -6,6 +6,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { configDir } from '../daemon-client';
+import { StoreReadError } from './json-store';
 
 export interface TeamMemberTemplate { name: string; role: string; model?: 'opus' | 'sonnet' | 'haiku'; }
 export interface TeamTemplate { name: string; members: TeamMemberTemplate[]; createdAt: number; }
@@ -34,7 +35,14 @@ export function composeTeamPrompt(
 }
 
 async function readAll(): Promise<TeamTemplate[]> {
-  try { return JSON.parse(await readFile(file(), 'utf8')) as TeamTemplate[]; }
+  let raw: string;
+  try { raw = await readFile(file(), 'utf8'); }
+  catch (e) {
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === 'ENOENT') return [];
+    throw new StoreReadError(file(), code ?? String(e)); // or the next save would drop every template
+  }
+  try { return JSON.parse(raw) as TeamTemplate[]; }
   catch { return []; }
 }
 async function writeAll(list: TeamTemplate[]): Promise<void> {

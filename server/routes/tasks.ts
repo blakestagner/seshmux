@@ -42,6 +42,7 @@ import { canLead, listLeads, newLeadToken, removeLead, saveLead, type Lead } fro
 import { daemonTerminals, promoteLead, PromoteError, type PromoteDeps, type Terminal } from '../lib/lead-promote';
 import { readEntries } from '../lib/live-ledger';
 import { listRuns } from '../lib/runs';
+import { codeFor } from '../lib/route-errors';
 import { notChecked } from '../lib/script-coverage';
 import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 import { defaultResolveSessionForCwd } from './term';
@@ -299,7 +300,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       fields = (await parse({ goal, checks, provider, model, owns, after })) as Fields; // all given, so all returned
       store.checkAfter(fields.after!, projectId, await store.listTasks());
     } catch (e) {
-      return reply.code(400).send({ error: (e as Error).message });
+      return reply.code(codeFor(e, 400)).send({ error: (e as Error).message });
     }
     const task = await store.addTask({ projectId, ...fields });
     changed();
@@ -322,7 +323,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       else if (body.state === 'open') Object.assign(patch, { state: task.dir ? 'started' : 'todo', merged: undefined });
       else if (body.state !== undefined) throw new Error('state must be done or open');
     } catch (e) {
-      return reply.code(400).send({ error: (e as Error).message });
+      return reply.code(codeFor(e, 400)).send({ error: (e as Error).message });
     }
     const saved = await store.updateTask(task.id, patch);
     if (!saved) return reply.code(404).send({ error: 'task not found' });
@@ -347,7 +348,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     try {
       return await starter.start(req.params.id);
     } catch (e) {
-      return reply.code(e instanceof StartError ? e.code : 500).send({ error: (e as Error).message });
+      return reply.code(e instanceof StartError ? e.code : codeFor(e, 500)).send({ error: (e as Error).message });
     }
   });
 
@@ -368,7 +369,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     try {
       await deps.reviewer.start(task);
     } catch (e) {
-      return reply.code(409).send({ error: (e as Error).message });
+      return reply.code(codeFor(e, 409)).send({ error: (e as Error).message });
     }
     changed();
     return { ok: true };
@@ -380,7 +381,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     try {
       await deps.reviewer.merge(task);
     } catch (e) {
-      return reply.code(409).send({ error: (e as Error).message });
+      return reply.code(codeFor(e, 409)).send({ error: (e as Error).message });
     } finally {
       changed();
     }
@@ -407,7 +408,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       }
     } catch (e) {
       const { message, code } = e as Error & { code?: unknown };
-      return reply.code(code === 500 ? 500 : 400).send({ error: message });
+      return reply.code(code === 500 ? 500 : codeFor(e, 400)).send({ error: message });
     } finally {
       starting.delete(key);
     }
@@ -457,14 +458,14 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       try {
         model = await parseModel(wanted, provider.id, check);
       } catch (e) {
-        return reply.code(400).send({ error: (e as Error).message });
+        return reply.code(codeFor(e, 400)).send({ error: (e as Error).message });
       }
       const token = newLeadToken();
       const result = await doStart({ projectPath: repo, provider: provider.id, mode: 'new', leadToken: token, model, noSubagents: true });
       await saveLead({ token, projectId, sessionId: result.sessionId!, model, provider: provider.id, cwd: repo });
       return result;
     } catch (e) {
-      return reply.code(500).send({ error: (e as Error).message });
+      return reply.code(codeFor(e, 500)).send({ error: (e as Error).message });
     } finally {
       starting.delete(key);
       changed();
@@ -516,7 +517,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
         ...deps.promote,
       });
     } catch (e) {
-      const { code, sessionId } = e instanceof PromoteError ? e : { code: 500 as const, sessionId: undefined };
+      const { code, sessionId } = e instanceof PromoteError ? e : { code: codeFor(e, 500), sessionId: undefined };
       return reply.code(code).send({ error: (e as Error).message, sessionId });
     } finally {
       starting.delete(key);

@@ -8,12 +8,11 @@ import { scopeOf } from './run-agents';
 import { answerPrompt, nameOf, ownerDidItPrompt, sendBackPrompt } from './run-prompts';
 import { reopen } from './run-stages';
 import type { FileChoice, Run, RunQuestion } from './runs';
-import { asData, fileName, fixPrompt, MAX_ATTEMPTS, onlyOutside, outsideFiles, outsideIn, readHead } from './review';
+import { asData, fileName, fixPrompt, isUnsafeName, MAX_ATTEMPTS, onlyOutside, outsideFiles, outsideIn, readHead } from './review';
 import { isOwned, type Task } from './tasks';
 import { git } from './workspaces';
 
 const FILES_MAX = 10;
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]/u; // an agent could name a file so that the option reads as something else
 const NO_FILES = 'If it needs a file of another agent: your own words do not allow that.';
 const CHOOSE = 'Your own words do not let it change files of another agent. Choose an option for that. You can add a note.';
 
@@ -60,7 +59,8 @@ async function choicesOf(run: Run, key: string, text: string, tasks: Task[]): Pr
   const groups = new Map<string | undefined, string[]>(); // the owner's key -> files
   for (const file of found) {
     const owners = ownersOf(run, tasks, file, key);
-    if (UNSAFE.test(file) || !owners.every((t) => isFinished(run, t))) continue;
+    // An agent could name a file so that the option reads as something else.
+    if (isUnsafeName(file) || !owners.every((t) => isFinished(run, t))) continue;
     const owner = owners.map((t) => keyOf(run, t)).find((k) => k && run.agents[k]);
     const files = groups.get(owner) ?? [];
     if (files.length < FILES_MAX) groups.set(owner, [...files, file]);
@@ -113,7 +113,7 @@ export async function askAboutFiles(run: Run, tasks: Task[]): Promise<boolean> {
     });
     run.questions.push({
       id: randomUUID(), agent: key, options: [], recommendation: '',
-      text: `${nameOf(run, key)} changed files of other agents, and its review rejects that every time: ${outside.map((f) => (UNSAFE.test(f) ? fileName(f) : f)).join(', ')}. What should happen with them?\n\nIt says: ${state.report.summary.slice(0, 1000)}`,
+      text: `${nameOf(run, key)} changed files of other agents, and its review rejects that every time: ${outside.map((f) => (isUnsafeName(f) ? fileName(f) : f)).join(', ')}. What should happen with them?\n\nIt says: ${state.report.summary.slice(0, 1000)}`,
     });
     asked = true;
   }

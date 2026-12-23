@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, readFile, readdir, rename, realpath, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -93,24 +93,17 @@ function worktreesRoot(): string {
   return path.join(configDir(), 'worktrees');
 }
 
+const recordStore = () => createJsonStore<WorkspaceRecord[]>(workspacesFile(), () => []);
+
+/** Throws when the file is there but can't be read, or the next write would forget every worktree. */
 async function readAll(): Promise<WorkspaceRecord[]> {
-  try {
-    const raw = await readFile(workspacesFile(), 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = await recordStore().read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
-// json-store's write: a unique temp name per write (a shared one made concurrent writers fail
-// ENOENT after `git worktree add` had run, orphaning the worktree, D5-2), and a retry when
-// Windows briefly locks the file, which orphaned it the same way.
-async function writeAll(records: WorkspaceRecord[]): Promise<void> {
-  await createJsonStore<WorkspaceRecord[]>(workspacesFile(), () => []).write(records);
-}
-
-// Serialized read-modify-write. The unique tmp name above stops the ENOENT crash but NOT the
+// Serialized read-modify-write. json-store uses a unique temp name per write (a shared one made
+// concurrent writers fail ENOENT after `git worktree add` had run, orphaning the worktree, D5-2), and
+// retries when Windows briefly locks the file, which orphaned it the same way. The unique tmp name above stops the ENOENT crash but NOT the
 // lost update underneath it: create() did readAll() … slow `git worktree add` … writeAll(stale
 // + mine), so N concurrent creates each appended to the SAME stale snapshot and the last writer
 // won — measured 8 worktrees on disk, 1 record in json, 7 permanently orphaned. Every mutation
@@ -122,8 +115,12 @@ async function writeAll(records: WorkspaceRecord[]): Promise<void> {
 let writeChain: Promise<unknown> = Promise.resolve();
 function update<T>(mutate: (records: WorkspaceRecord[]) => { records: WorkspaceRecord[]; result: T }): Promise<T> {
   const run = writeChain.then(async () => {
-    const { records, result } = mutate(await readAll());
-    await writeAll(records);
+    let result!: T;
+    await recordStore().update((cur) => {
+      const next = mutate(Array.isArray(cur) ? cur : []);
+      result = next.result;
+      return next.records;
+    });
     return result;
   });
   writeChain = run.catch(() => {}); // a failed mutation must not poison the chain
@@ -139,10 +136,12 @@ export async function git(cwd: string, args: string[]): Promise<string> {
   return stdout;
 }
 
-// Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks. The folder
-// is never made: git finds no hooks there, on every platform, and /dev/null is no path on Windows.
-const NO_HOOKS = path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`);
-const gitWithoutHooks = (cwd: string, args: string[]) => git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, ...args]);
+// Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks. Windows has no
+// /dev/null, so there it is a folder that is never made. fsmonitor can name a program to run, too.
+const NO_HOOKS =
+  process.platform === 'win32' ? path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`) : '/dev/null';
+const gitWithoutHooks = (cwd: string, args: string[]) =>
+  git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...args]);
 
 /**
  * PRESERVE, don't guess. `git worktree remove` deletes gitignored files (even without
