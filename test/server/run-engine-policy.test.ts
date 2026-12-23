@@ -27,14 +27,14 @@ describe('the policy in a plan', () => {
 
 describe('a finding question', () => {
   /** A finding of the reviewer that no repair solves, until the lead is asked about it. */
-  async function leftover(policy: RunPolicy | undefined, over: Record<string, unknown> = {}, kind = 'data') {
+  async function leftover(policy: RunPolicy | undefined, over: Record<string, unknown> = {}, check = 'correctness', kind = 'data') {
     rig.acts.a = ({ dir, turn }) => (commit(dir, 'src/a/x', 'good'), commit(dir, 'src/a/fix', String(turn)), { status: 'done' });
     rig.reply = (p) =>
       /^Review the combined|^Problems were found in this git/.test(p)
-        ? { defects: [{ check: 'security', location: 'src/a/x:1', expected: 'safe', actual: 'unsafe', owner: 'a', kind }] }
+        ? { defects: [{ check, location: 'src/a/x:1', expected: 'safe', actual: 'unsafe', owner: 'a', kind }] }
         : undefined;
     rig.lead = (r) => (r.stage === 'review' ? null : {});
-    await approve({ reviewers: ['security'], ...(policy && { policy }), ...over });
+    await approve({ reviewers: [check as 'security' | 'correctness'], ...(policy && { policy }), ...over });
     const { engine } = build();
     const { id } = await engine.startRun('p');
     const waits = await drive(engine, reaches('lead', 'review'));
@@ -70,9 +70,10 @@ describe('a finding question', () => {
     ['there is no budget', allow(0), 'Rule A'],
     ['the recommendation is to leave it', allow(), 'Leave it as it is'],
     ['the recommendation is not an option word for word', allow(), 'I would take Rule A'],
-    ['it is a security finding', allow(), 'Rule A', 'security'],
-  ])('goes to the user when %s', async (_why, policy, recommendation, kind = 'data') => {
-    const { ask } = await leftover(policy, {}, kind);
+    ['it is labelled security', allow(), 'Rule A', 'correctness', 'security'],
+    ['the security reviewer found it, under another label', allow(), 'Rule A', 'security', 'data'],
+  ])('goes to the user when %s', async (_why, policy, recommendation, check = 'correctness', kind = 'data') => {
+    const { ask } = await leftover(policy, {}, check, kind);
     await ask(recommendation);
     const after = await run();
     expect(after.status).toBe('user');

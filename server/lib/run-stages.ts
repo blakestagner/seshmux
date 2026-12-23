@@ -246,11 +246,13 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
     // Its words may differ, so it can't be told which of these the user asked for. Then all of them count.
     const answers = [...new Set(open.flatMap((d) => d.wanted ?? []))];
     const said = [...new Set(open.flatMap((d) => (d.byPolicy ? [] : (d.wanted ?? []))))]; // by the user
-    const wanted = answers.length && { wanted: answers.join('; '), ...(!said.length && { byPolicy: true as const }) };
+    // The user's answers alone when there are any: a repair the policy chose must not pass for theirs.
+    const wanted = said.length ? { wanted: said.join('; ') } : answers.length ? { wanted: answers.join('; '), byPolicy: true as const } : undefined;
+    const guard = open.some(isSecurity); // the reviewer's new labels can't lift that
     return (now) => {
       done(now);
       if (!found.length) now.carried = [...(now.carried ?? []), ...said.map((answer) => ({ answer, commit: head }))];
-      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...wanted }))];
+      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...(wanted?.byPolicy && (guard || isSecurity(d)) ? {} : wanted), ...(guard && { userOnly: true as const }) }))];
     };
   });
 }
@@ -365,12 +367,15 @@ function questionsOf(run: Run, asked: StageDecision['forUser'], open: Defect[]):
 
 const said = (s: string) => s.trim().replace(/\.$/, '').toLowerCase();
 
+/** By its label, by the reviewer that found it, or because it came back after one. */
+const isSecurity = (d: Defect): boolean => d.kind === 'security' || d.check === 'security' || !!d.userOnly;
+
 /** The repair the lead recommends, when the policy may take it without the user. Never "leave it". */
 function policyChoice(run: Run, q: RunQuestion): string | undefined {
   if (!run.spec.policy?.autoFix || !autoLeft(run) || !q.finding) return;
   const d = findings(run).find((x) => x.id === q.finding);
   if (!d || (d.wanted && !d.byPolicy)) return; // what the user chose stays theirs
-  if (d.kind === 'security') return; // the lead's words must never settle one of these
+  if (isSecurity(d)) return; // the lead's words must never settle one of these
   return q.options.find((o) => o !== LEAVE && said(o) === said(q.recommendation));
 }
 

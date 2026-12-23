@@ -30,6 +30,7 @@ export interface Defect {
   actual: string;
   owner: string; // the key of an agent in the run
   kind: 'data' | 'security' | 'other';
+  userOnly?: true; // it came back after a security finding, under whatever label: the policy leaves it to the user
   failedCheck?: boolean;
   repeat?: boolean; // it came back after a repair
   wanted?: string; // the answer of the user that it follows from. Then only the user can leave it.
