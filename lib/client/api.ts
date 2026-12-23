@@ -562,6 +562,38 @@ export type Task = {
 };
 type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>; // model '' = default
 
+// ── What one agent of the board did (the details dialog and the numbers on its card) ──
+export type AgentReview = { attempt: number; at?: number; verdict: 'pass' | 'defects'; problems: string[] };
+export type AgentDetails = {
+  // From its transcript. null = no transcript was found for it (not started, or its session is unknown).
+  stats: {
+    toolCalls: number;
+    turns: number; // messages of the agent
+    tokens: number | null; // output tokens, when the transcript has them
+    byTool: { name: string; count: number }[]; // most used first, at most 8
+    startedAt: number | null;
+    lastAt: number | null;
+  } | null;
+  reviews: AgentReview[]; // oldest first; the last one is the current review
+  sentBack: number; // how many reviews sent it back to work
+  // Its place in a run, when it is part of one.
+  run?: { role: string; phase: string; attempts: number; stuck?: string; waitsFor?: string };
+  // What it last wrote in .seshmux/report.json of its worktree.
+  report?: { status: string; summary?: string; questions?: string[] };
+};
+export function getAgentDetails(taskId: string): Promise<AgentDetails> {
+  return req(`/api/tasks/${encodeURIComponent(taskId)}/details`);
+}
+/** The numbers shown on every card, for all tasks at once. A task without a transcript is left out. */
+export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number }>;
+export function getAgentNumbers(): Promise<AgentNumbers> {
+  return req('/api/tasks/numbers');
+}
+/** What earlier runs recorded for a project: the text of its .seshmux/lessons.md, null when there is none. */
+export function getLessons(projectId: string): Promise<{ text: string | null; path: string }> {
+  return req(`/api/lessons?project=${encodeURIComponent(projectId)}`);
+}
+
 export type ModelOption = { id: string; label: string };
 export type Models = Partial<Record<ProviderId, ModelOption[]>>;
 
