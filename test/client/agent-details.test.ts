@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { formatCount, formatSpan, reviewTimeline, toolCallsLabel, toolsLine } from '../../lib/client/agent-details';
+import {
+  boardTotals,
+  formatCount,
+  formatSpan,
+  openQuestions,
+  reviewTimeline,
+  toolCallsLabel,
+  toolsLine,
+  wayTimeline,
+} from '../../lib/client/agent-details';
+import type { AgentDetails } from '../../lib/client/api';
+import type { Need } from '../../lib/client/needs-you';
+import type { Run } from '../../lib/client/runs';
 
 describe('agent details helpers', () => {
   it('formats a span', () => {
@@ -31,5 +43,63 @@ describe('agent details helpers', () => {
   it('pluralizes tool calls', () => {
     expect(toolCallsLabel(1)).toBe('1 tool call');
     expect(toolCallsLabel(42)).toBe('42 tool calls');
+  });
+});
+
+describe('the way of an agent so far', () => {
+  const details: AgentDetails = {
+    stats: { toolCalls: 1, turns: 1, tokens: null, byTool: [], startedAt: 20, lastAt: 30, recent: [] },
+    reviews: [
+      { attempt: 2, at: 50, verdict: 'pass', problems: [] },
+      { attempt: 1, verdict: 'defects', problems: ['no tests'] },
+    ],
+    sentBack: 1,
+    run: { role: 'builder', phase: 'merged', attempts: 1 },
+  };
+
+  it('goes from created to merged, oldest first', () => {
+    const way = wayTimeline({ createdAt: 10, state: 'done', merged: true, base: 'feature/x' }, details);
+    expect(way.map((s) => [s.label, s.at, s.tone])).toEqual([
+      ['Created', 10, 'plain'],
+      ['Started', 20, 'plain'],
+      ['Review 1: sent back', undefined, 'back'],
+      ['Review 2: passed', 50, 'passed'],
+      ['Merged into feature/x', undefined, 'passed'],
+    ]);
+    expect(way[2].problems).toEqual(['no tests']);
+  });
+
+  it('ends with its phase in the run while it is not merged', () => {
+    const way = wayTimeline({ createdAt: 10, state: 'started' }, { ...details, stats: null, reviews: [], run: { role: 'builder', phase: 'working', attempts: 0 } });
+    expect(way.map((s) => s.label)).toEqual(['Created', 'Started', 'Now: working']);
+  });
+
+  it('is only "Created" for a task that has not started', () => {
+    expect(wayTimeline({ createdAt: 10, state: 'todo' }, null).map((s) => s.label)).toEqual(['Created']);
+  });
+});
+
+describe('open questions of an agent', () => {
+  it('has its own needs and its run questions, not those of others or a suggestion', () => {
+    const need = (kind: Need['kind'], taskId: string, text: string): Need => ({ id: text, projectId: 'p', kind, taskId, text });
+    const run = {
+      status: 'user',
+      taskIds: { a: 't1', b: 't2' },
+      questions: [
+        { id: 'q1', text: 'Which currency?', agent: 'a' },
+        { id: 'q2', text: 'Other agent', agent: 'b' },
+        { id: 'q3', text: 'No agent' },
+      ],
+    } as unknown as Run;
+    const needs = [need('waiting', 't1', 'waiting in its terminal'), need('start', 't1', 'suggested'), need('blocked', 't2', 'other')];
+    expect(openQuestions('t1', needs, [run])).toEqual(['waiting in its terminal', 'Which currency?']);
+    expect(openQuestions('t1', [], [{ ...run, status: 'running' }])).toEqual([]);
+  });
+});
+
+describe('board totals', () => {
+  it('adds the numbers of the tasks shown, each once', () => {
+    const numbers = { a: { toolCalls: 3, sentBack: 1 }, b: { toolCalls: 4, sentBack: 0 }, c: { toolCalls: 100, sentBack: 9 } };
+    expect(boardTotals(['a', 'a', 'b', 'none'], numbers)).toEqual({ toolCalls: 7, sentBack: 1 });
   });
 });

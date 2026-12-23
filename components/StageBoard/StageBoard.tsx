@@ -26,12 +26,13 @@ export type StageBoardProps = {
   items: BoardItem[]; // of one project, without the closed lead
   run?: Run;
   colors: Map<string, number>;
+  selected?: string; // the item whose details are open
   sentBack: (taskId: string) => number;
   needs: (item: BoardItem) => boolean;
   onSelect: (item: BoardItem) => void;
 };
 
-export default function StageBoard({ items, run, colors, sentBack, needs, onSelect }: StageBoardProps) {
+export default function StageBoard({ items, run, colors, selected, sentBack, needs, onSelect }: StageBoardProps) {
   const chips = stageChips(items, run);
   // Finished tasks outside a run stay under "Show done".
   const single = chips.filter((c) => !c.stage && c.item.column !== 'done');
@@ -46,7 +47,7 @@ export default function StageBoard({ items, run, colors, sentBack, needs, onSele
     const status = chipStatus(chip, needs(item) || questions > 0);
     const says = LEGEND.find(([s]) => s === status)![1];
     return (
-      <button key={id} type="button" data-flip-id={id} className={styles.chip} title={`${name}: ${says}`} onClick={() => onSelect(item)}>
+      <button key={id} type="button" data-flip-id={id} className={`${styles.chip} ${id === selected ? styles.selected : ''}`} title={`${name}: ${says}`} onClick={() => onSelect(item)}>
         {provider ? (
           <AgentBot
             provider={provider}

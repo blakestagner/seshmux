@@ -85,6 +85,11 @@
   }
 }
 
+.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .name {
   @include t-row;
   flex: 1;

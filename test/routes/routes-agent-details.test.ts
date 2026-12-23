@@ -18,7 +18,7 @@ const line = (o: object) => JSON.stringify(o);
 const FIXTURE = [
   line({ type: 'user', timestamp: '2026-07-01T10:00:00.000Z', message: { role: 'user', content: 'go' } }),
   line({ type: 'assistant', timestamp: '2026-07-01T10:00:05.000Z', message: { id: 'm1', role: 'assistant', usage: { output_tokens: 5 }, content: [{ type: 'text', text: 'ok' }] } }),
-  line({ type: 'assistant', timestamp: '2026-07-01T10:00:06.000Z', message: { id: 'm1', role: 'assistant', usage: { output_tokens: 40 }, content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] } }),
+  line({ type: 'assistant', timestamp: '2026-07-01T10:00:06.000Z', message: { id: 'm1', role: 'assistant', usage: { output_tokens: 40 }, content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/a.ts' } }] } }),
   line({ type: 'assistant', timestamp: '2026-07-01T10:00:07.000Z', message: { id: 'm1', role: 'assistant', usage: { output_tokens: 40 }, content: [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }] } }),
   'not json',
   line({ type: 'assistant', timestamp: '2026-07-01T10:01:00.000Z', message: { id: 'm2', role: 'assistant', usage: { output_tokens: 30 }, content: [{ type: 'tool_use', id: 't3', name: 'Edit', input: {} }] } }),
@@ -82,6 +82,11 @@ describe('GET /api/tasks/:id/details', () => {
       byTool: [{ name: 'Read', count: 2 }, { name: 'Edit', count: 1 }],
       startedAt: Date.parse('2026-07-01T10:00:00.000Z'),
       lastAt: Date.parse('2026-07-01T10:01:00.000Z'),
+      recent: [
+        { at: Date.parse('2026-07-01T10:01:00.000Z'), name: 'Edit', summary: '' },
+        { at: Date.parse('2026-07-01T10:00:07.000Z'), name: 'Read', summary: '' },
+        { at: Date.parse('2026-07-01T10:00:06.000Z'), name: 'Read', summary: '/a.ts' },
+      ],
     });
     expect(body.reviews).toEqual([]);
     expect(body.sentBack).toBe(0);
@@ -130,6 +135,24 @@ describe('GET /api/tasks/:id/details', () => {
     const t = await make();
     await updateTask(t.id, { dir: join(dir, 'none') });
     expect((await app()(`/api/tasks/${t.id}/details`)).body.report).toBeUndefined();
+  });
+});
+
+describe('recent tool calls', () => {
+  it('keeps the last 20, newest first, with one short field of the input', async () => {
+    const call = (i: number, input: object) =>
+      line({ type: 'assistant', message: { id: `m${i}`, role: 'assistant', content: [{ type: 'tool_use', id: `t${i}`, name: 'Bash', input }] } });
+    const calls = Array.from({ length: 24 }, (_, i) => call(i, { command: `echo ${i}`, description: 'x' }));
+    calls.push(call(24, { command: `a\n${'b'.repeat(300)}` }), call(25, { content: 'a whole file' }));
+    writeFileSync(transcript, calls.join('\n'));
+    const { recent } = await claudeSessionStats(transcript);
+    expect(recent).toHaveLength(20);
+    expect(recent[0]).toEqual({ at: null, name: 'Bash', summary: '' });
+    expect(recent[1].summary).toHaveLength(120);
+    expect(recent[1].summary.startsWith('a bbb')).toBe(true);
+    expect(recent[1].summary.endsWith('…')).toBe(true);
+    expect(recent[2].summary).toBe('echo 23');
+    expect(recent[19].summary).toBe('echo 6');
   });
 });
 

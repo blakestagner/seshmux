@@ -14,10 +14,26 @@ export interface SessionStats {
   byTool: { name: string; count: number }[]; // most used first, at most 8
   startedAt: number | null;
   lastAt: number | null;
+  recent: { at: number | null; name: string; summary: string }[]; // the last tool calls, newest first
 }
 
 const BY_TOOL_MAX = 8;
 const CACHE_MAX = 200;
+const RECENT_MAX = 20;
+const SUMMARY_MAX = 120;
+// The one field of a tool's input that says what it did. Never the whole input: it can hold a file.
+const SUMMARY_KEYS = ['command', 'file_path', 'notebook_path', 'pattern', 'path', 'url', 'query', 'skill', 'description'];
+
+function summaryOf(input: unknown): string {
+  if (!input || typeof input !== 'object') return '';
+  for (const key of SUMMARY_KEYS) {
+    const v = (input as Record<string, unknown>)[key];
+    if (typeof v !== 'string' || !v.trim()) continue;
+    const text = v.replace(/\s+/g, ' ').trim();
+    return text.length > SUMMARY_MAX ? `${text.slice(0, SUMMARY_MAX - 1)}…` : text;
+  }
+  return '';
+}
 const cache = new Map<string, { size: number; mtimeMs: number; stats: SessionStats }>();
 
 export function _resetSessionStatsForTest(): void {
@@ -42,6 +58,7 @@ export async function claudeSessionStats(file: string): Promise<SessionStats> {
   let anyTokens = false;
   let first: number | null = null;
   let last: number | null = null;
+  const recent: SessionStats['recent'] = []; // oldest first while reading
 
   const lines = createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const raw of lines) {
@@ -65,7 +82,7 @@ export async function claudeSessionStats(file: string): Promise<SessionStats> {
     if (typeof out === 'number') anyTokens = true;
     messages.set(id, Math.max(messages.get(id) ?? 0, tokens));
     if (!Array.isArray(m.content)) continue;
-    for (const block of m.content as { type?: unknown; id?: unknown; name?: unknown }[]) {
+    for (const block of m.content as { type?: unknown; id?: unknown; name?: unknown; input?: unknown }[]) {
       if (block?.type !== 'tool_use') continue;
       if (typeof block.id === 'string') {
         if (seenTools.has(block.id)) continue;
@@ -73,6 +90,8 @@ export async function claudeSessionStats(file: string): Promise<SessionStats> {
       }
       const name = typeof block.name === 'string' ? block.name : 'unknown';
       byTool.set(name, (byTool.get(name) ?? 0) + 1);
+      recent.push({ at: Number.isFinite(at) ? at : null, name, summary: summaryOf(block.input) });
+      if (recent.length > RECENT_MAX) recent.shift();
     }
   }
 
@@ -84,6 +103,7 @@ export async function claudeSessionStats(file: string): Promise<SessionStats> {
     byTool: [...byTool].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, BY_TOOL_MAX),
     startedAt: first,
     lastAt: last,
+    recent: recent.reverse(),
   };
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
   cache.set(file, { size: st.size, mtimeMs: st.mtimeMs, stats });

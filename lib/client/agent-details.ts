@@ -1,4 +1,6 @@
-import type { AgentReview } from './api';
+import type { AgentDetails, AgentNumbers, AgentReview, Task } from './api';
+import type { Need } from './needs-you';
+import type { Run } from './runs';
 
 /** "4m", "1h 05m", "2d 3h": how long a run lasted. null when either end is not known. */
 export function formatSpan(startedAt: number | null, lastAt: number | null): string | null {
@@ -37,4 +39,42 @@ export function reviewTimeline(reviews: AgentReview[]): { label: string; problem
 /** "42 tool calls", "1 tool call" */
 export function toolCallsLabel(n: number): string {
   return `${n} tool call${n === 1 ? '' : 's'}`;
+}
+
+export type WayStep = { label: string; at?: number; tone: 'plain' | 'back' | 'passed' | 'now'; problems: string[] };
+
+/** What happened to an agent so far, oldest first, from what is already known about it. */
+export function wayTimeline(task: Pick<Task, 'createdAt' | 'state' | 'merged' | 'base'>, details: AgentDetails | null): WayStep[] {
+  const step = (label: string, more: Partial<WayStep> = {}): WayStep => ({ label, tone: 'plain', problems: [], ...more });
+  const startedAt = details?.stats?.startedAt;
+  const steps = [step('Created', { at: task.createdAt })];
+  if (startedAt != null) steps.push(step('Started', { at: startedAt }));
+  else if (task.state !== 'todo') steps.push(step('Started'));
+  const reviews = [...(details?.reviews ?? [])].sort((a, b) => a.attempt - b.attempt);
+  reviewTimeline(reviews).forEach((r, i) => {
+    steps.push(step(r.label, { at: reviews[i].at, tone: reviews[i].verdict === 'pass' ? 'passed' : 'back', problems: r.problems }));
+  });
+  if (task.merged) steps.push(step(task.base ? `Merged into ${task.base}` : 'Merged', { tone: 'passed' }));
+  const phase = details?.run?.phase;
+  if (phase && !(task.merged && phase === 'merged')) steps.push(step(`Now: ${phase}`, { tone: 'now' }));
+  return steps;
+}
+
+/** What this agent waits for the user to say: its own entries of Needs you, and its run's questions. */
+export function openQuestions(taskId: string, needs: Need[], runs: Run[]): string[] {
+  const own = needs.filter((n) => n.taskId === taskId && n.kind !== 'start').map((n) => n.text);
+  const asked = runs
+    .filter((r) => r.status === 'user')
+    .flatMap((r) => r.questions.filter((q) => q.agent && r.taskIds[q.agent] === taskId).map((q) => q.text));
+  return [...own, ...asked];
+}
+
+/** The totals over the tasks on screen. A task without numbers counts as nothing. */
+export function boardTotals(taskIds: string[], numbers: AgentNumbers): { toolCalls: number; sentBack: number } {
+  const total = { toolCalls: 0, sentBack: 0 };
+  for (const id of new Set(taskIds)) {
+    total.toolCalls += numbers[id]?.toolCalls ?? 0;
+    total.sentBack += numbers[id]?.sentBack ?? 0;
+  }
+  return total;
 }

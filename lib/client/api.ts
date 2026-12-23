@@ -573,6 +573,7 @@ export type AgentDetails = {
     byTool: { name: string; count: number }[]; // most used first, at most 8
     startedAt: number | null;
     lastAt: number | null;
+    recent: { at: number | null; name: string; summary: string }[]; // the last 20 tool calls, newest first
   } | null;
   reviews: AgentReview[]; // oldest first; the last one is the current review
   sentBack: number; // how many reviews sent it back to work
