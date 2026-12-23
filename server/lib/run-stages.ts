@@ -253,7 +253,12 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
     return (now) => {
       done(now);
       if (!found.length) now.carried = [...(now.carried ?? []), ...said.map((answer) => ({ answer, commit: head }))];
-      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...wanted, ...(noPolicy && { noPolicy: true as const }), ...(guard && { userOnly: true as const }) }))];
+      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => {
+          const held = noPolicy || isSecurity(d);
+          // The policy's words never go on to one of these. That it tried still counts: then only the user can leave it.
+          const carry = wanted?.byPolicy && held ? { userOnly: true as const } : wanted;
+          return { ...d, ...carry, ...(held && { noPolicy: true as const }), ...(guard && { userOnly: true as const }) };
+        })];
     };
   });
 }
