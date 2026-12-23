@@ -1,0 +1,19 @@
+// Shared non-text mixins. Text styles live in typography.scss.
+@use 'typography' as *;
+
+// Read by screen readers only.
+@mixin sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+// The red count of things that wait for the user. Size and shape are the caller's.
+@mixin count-badge {
+  @include t-badge-count;
+  background: var(--hot);
+  color: var(--accent-contrast);
+}

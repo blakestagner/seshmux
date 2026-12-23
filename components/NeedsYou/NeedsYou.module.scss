@@ -1,8 +1,10 @@
 @use '../../styles/typography' as *;
+@use '../../styles/helpers' as *;
 
 .needs {
   flex-shrink: 0;
   max-width: 900px;
+  container-type: inline-size; // the rows go by the list's width, not the window's
 }
 
 .list {
@@ -32,6 +34,11 @@
 
 .text {
   @include t-row;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -42,17 +49,11 @@
   border-top: 1px solid var(--border);
 }
 
-// Read by screen readers only: which row a button belongs to.
 .srOnly {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+  @include sr-only;
 }
 
-@media (max-width: 640px) {
+@container (max-width: 899px) {
   .project {
     width: 100%; // its own line, so the text keeps the full width
   }

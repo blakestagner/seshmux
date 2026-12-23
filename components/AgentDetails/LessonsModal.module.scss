@@ -22,5 +22,6 @@
 
 .quiet {
   @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
   margin: 0;
 }

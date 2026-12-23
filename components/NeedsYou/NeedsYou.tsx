@@ -43,7 +43,7 @@ export default function NeedsYou({ needs, elsewhere, projectName, busy, onAct, o
             {needs.map((need) => (
               <li key={need.id} className={styles.row}>
                 <span className={styles.project}>{projectName(need.projectId)}</span>
-                <span className={styles.text}>{need.text}</span>
+                <span className={styles.text} title={need.text}>{need.text}</span>
                 <Button variant="chip" disabled={busy.has(need.taskId ?? need.projectId)} onClick={() => onAct(need)}>
                   {actionFor(need)}
                   <span className={styles.srOnly}>

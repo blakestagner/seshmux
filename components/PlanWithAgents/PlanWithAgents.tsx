@@ -2,7 +2,7 @@
 // "Plan with agents": turns this chat into its project's lead agent, after a confirm. The page
 // does the work and shows failures, because this chat's terminal is replaced on the way.
 
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { getTasks } from '../../lib/client/api';
 import { promoteState, replacesLead, type Board, type Chat } from '../../lib/client/promote';
 import { useCanLead } from '../../lib/client/models';
@@ -23,9 +23,11 @@ export default function PlanWithAgents({ chat, taskPing, busy, onPromote }: Plan
   const [open, setOpen] = useState(false);
   const [model, setModel] = useState('');
   const hintId = useId();
+  const asked = useRef(0);
   const load = useCallback(() => {
+    const mine = ++asked.current;
     getTasks()
-      .then(setBoard)
+      .then((b) => mine === asked.current && setBoard(b)) // an older reply must not win
       .catch(() => {}); // the button stays off; pointing at it tries again
   }, []);
   useEffect(load, [load, taskPing, chat.status]);

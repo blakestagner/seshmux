@@ -124,14 +124,28 @@ describe('the columns of the Board layout', () => {
     const suggestion: Need = { id: 't', projectId: 'p', kind: 'start', taskId: 't', text: 'x' };
     expect(where([], [task('t', { state: 'todo' })], [], [suggestion]).column).toBe('queued');
   });
-  it('keeps the lead in Working, or Needs you when it waits', () => {
+  it('keeps a working lead in Working, an idle one out of it, and a waiting one in Needs you', () => {
     const leads = [{ projectId: 'p', ptyId: 'a' }];
-    expect(where([agent('a', 'idle')], [], [], [], leads).column).toBe('working');
+    expect(where([agent('a', 'working')], [], [], [], leads).column).toBe('working');
+    expect(where([agent('a', 'idle')], [], [], [], leads).column).toBe('queued');
     expect(where([agent('a', 'waiting')], [], [], [], leads).column).toBe('needs');
   });
-  it('sorts finished work and sums a project up', () => {
+  it('says merged only of what was merged', () => {
+    expect(where([], [task('t', { state: 'done' })]).merged).toBeUndefined();
+    expect(where([], [task('t', { state: 'done', merged: true })]).merged).toBe(true);
+    expect(where([], [task('t')], [run('merged')]).merged).toBe(true);
+  });
+  it('sorts finished work', () => {
     const items = boardItems([], [task('old', { state: 'done' }), task('new', { state: 'done', createdAt: 9 })]);
     expect(newestFirst(items).map((i) => i.id)).toEqual(['new', 'old']);
-    expect(boardSummary(['merged', 'working', 'checks', 'needs', 'queued'])).toBe('5 agents: 1 merged, 2 active, 1 needs you');
+  });
+  it('sums a project up, with the count of its Needs you rows', () => {
+    const items = boardItems(
+      [agent('a', 'idle'), agent('b', 'working')],
+      [task('m', { state: 'done', merged: true }), task('d', { state: 'done' }), task('w', { ptyId: 'b' })],
+    );
+    const placed = items.map((item) => ({ item, ...kanbanOf(item, [], []) }));
+    expect(boardSummary(placed, 3)).toBe('3 tasks, 1 agent: 1 merged, 1 done, 1 working, 3 need you');
+    expect(boardSummary(placed.slice(0, 1), 1)).toBe('1 task: 1 merged, 0 working, 1 needs you');
   });
 });

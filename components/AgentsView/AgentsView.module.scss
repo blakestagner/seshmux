@@ -1,4 +1,5 @@
 @use '../../styles/typography' as *;
+@use '../../styles/helpers' as *;
 
 .shell {
   display: flex;
@@ -99,6 +100,7 @@
 
 .colEmpty {
   @include t-sub;
+  color: var(--text-dim);
   padding: 4px 2px;
 }
 
@@ -284,6 +286,11 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+
+  // As in the project header: the label alone cuts off with no ellipsis.
+  > span:last-child {
+    display: block;
+  }
 }
 
 .workspaceMark {
@@ -372,6 +379,7 @@
 
 .owns {
   @include t-meta;
+  color: var(--text-dim);
   overflow-wrap: anywhere;
 }
 
@@ -383,6 +391,12 @@
   @include t-meta;
   display: inline-flex;
   min-width: 0;
+
+  // The label is a flex box, which cuts its text off with no ellipsis. Here it has a whole row's room.
+  > span {
+    display: block;
+    max-width: 220px;
+  }
 }
 
 .titleBtn {
@@ -405,13 +419,11 @@
 }
 
 .badge {
-  @include t-badge-count;
+  @include count-badge;
   display: inline-grid;
   place-items: center;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--hot);
-  color: var(--accent-contrast);
 }

@@ -16,7 +16,11 @@
   margin: 0;
 }
 
-.sub { @include t-sub; }
+// Sentences: the faint colour of t-sub is too weak to read on these backgrounds.
+.sub {
+  @include t-sub;
+  color: var(--text-dim);
+}
 
 .facts {
   display: grid;
@@ -70,7 +74,10 @@
 }
 
 .stuck { color: var(--hot); }
-.quiet { @include t-sub; }
+.quiet {
+  @include t-sub;
+  color: var(--text-dim);
+}
 
 .actions {
   display: flex;

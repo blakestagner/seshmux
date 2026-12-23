@@ -20,6 +20,7 @@
 
 .quiet {
   @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
   margin: 0;
 }
 
@@ -62,6 +63,7 @@
 
 .expect {
   @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
   flex: 0 0 auto;
 }
 

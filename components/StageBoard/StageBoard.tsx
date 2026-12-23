@@ -19,7 +19,7 @@ const LEGEND: [ChipStatus, string][] = [
   ['working', 'working'],
   ['checking', 'checks or review'],
   ['needs', 'needs you'],
-  ['quiet', 'merged, done or queued'],
+  ['quiet', 'idle, queued, merged or done'],
 ];
 
 export type StageBoardProps = {
@@ -66,6 +66,7 @@ export default function StageBoard({ items, run, colors, selected, sentBack, nee
             {questions}
           </span>
         ) : null}
+        <span className={styles.srOnly}>: {says}</span>
         <StatusDot status={DOT[status]} size={7} />
       </button>
     );

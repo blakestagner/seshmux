@@ -109,7 +109,11 @@ export type KanbanColumn = 'queued' | 'working' | 'checks' | 'review' | 'needs' 
 
 /** Where an item shows, and how many things about it wait for the user. A task the lead only
  *  suggests stays queued. */
-export function kanbanOf(item: BoardItem, needs: Need[], runs: Run[]): { column: KanbanColumn; questions: number } {
+export function kanbanOf(
+  item: BoardItem,
+  needs: Need[],
+  runs: Run[],
+): { column: KanbanColumn; questions: number; merged?: true } {
   const { task, agent, column, projectId, closedLead } = item;
   const lead = column === 'lead';
   const run = runs.find((r) =>
@@ -129,10 +133,12 @@ export function kanbanOf(item: BoardItem, needs: Need[], runs: Run[]): { column:
   const questions = own + asked;
   const at = (c: KanbanColumn) => ({ column: c, questions });
   if (questions || column === 'waiting' || agent?.bucket === 'waiting') return at('needs');
-  if (column === 'done' || state?.phase === 'merged') return at('merged');
+  // The column also holds what was only marked done, so say which of the two it is.
+  if (task?.merged || state?.phase === 'merged') return { ...at('merged'), merged: true };
+  if (column === 'done') return at('merged');
   if (state?.stuck) return at('needs');
   if (closedLead) return at('queued');
-  if (lead) return at('working');
+  if (lead) return at(agent?.bucket === 'working' ? 'working' : 'queued'); // an idle one is not at work
   if (task?.queued) return at('queued');
   if (task?.reviewing === 'reviewing' || state?.phase === 'review') return at('review');
   // Its checks are running, or the lead has it.
@@ -147,9 +153,14 @@ export function newestFirst(items: BoardItem[]): BoardItem[] {
   return [...items].sort((a, b) => at(b) - at(a));
 }
 
-/** "12 agents: 3 merged, 7 active, 2 need you" */
-export function boardSummary(columns: KanbanColumn[]): string {
-  const n = (...of: KanbanColumn[]) => columns.filter((c) => of.includes(c)).length;
-  const need = n('needs');
-  return `${columns.length} agent${columns.length === 1 ? '' : 's'}: ${n('merged')} merged, ${n('working', 'checks', 'review')} active, ${need} need${need === 1 ? 's' : ''} you`;
+/** "3 tasks, 1 agent: 1 merged, 1 done, 2 working, 2 need you". `needs` is how many rows the
+ *  project has in the Needs you list, which is more than its cards: a plan, each open question. */
+export function boardSummary(cards: { item: BoardItem; column: KanbanColumn; merged?: true }[], needs: number): string {
+  const count = (n: number, word: string) => (n ? `${n} ${word}${n === 1 ? '' : 's'}` : '');
+  const tasks = cards.filter((c) => c.item.task).length;
+  const of = [count(tasks, 'task'), count(cards.length - tasks, 'agent')].filter(Boolean).join(', ') || '0 tasks';
+  const merged = cards.filter((c) => c.merged).length;
+  const done = cards.filter((c) => c.column === 'merged' && !c.merged).length;
+  const working = cards.filter((c) => c.column === 'working').length;
+  return `${of}: ${merged} merged, ${done ? `${done} done, ` : ''}${working} working, ${needs} need${needs === 1 ? 's' : ''} you`;
 }

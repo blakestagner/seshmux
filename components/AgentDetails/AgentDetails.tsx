@@ -2,7 +2,7 @@
 // The details of one agent of the board: its own task fields at once, what its transcript, its
 // reviews and its run say as they arrive. A panel beside the board on a wide screen, a dialog on a
 // narrow one. Read-only; "Open terminal" is the card's own handler.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getAgentDetails, type AgentDetails as Details, type Task } from '../../lib/client/api';
 import { formatCount, formatSpan, toolsLine, wayTimeline } from '../../lib/client/agent-details';
 import Button from '../ui/Button/Button';
@@ -45,6 +45,25 @@ export default function AgentDetails({ task, docked, questions, modelName, onClo
       clearInterval(t);
     };
   }, [task.id]);
+
+  // Beside the board it takes the focus, and gives it back when it closes, as the dialog does.
+  const panelRef = useRef<HTMLElement>(null);
+  // Read while rendering: nothing has moved the focus yet.
+  const [opener] = useState(() => document.activeElement);
+  useEffect(() => {
+    if (!docked) return;
+    const panel = panelRef.current!;
+    panel.focus();
+    return () => {
+      setTimeout(() => {
+        if (panel.isConnected) return; // only React running the effect twice in development
+        if (document.activeElement && document.activeElement !== document.body) return; // it is elsewhere already
+        // A card that changed column is a new element: then its card or chip.
+        const to = opener?.isConnected ? opener : document.querySelector(`[data-flip-id="${CSS.escape(task.id)}"]`);
+        if (to instanceof HTMLElement) to.focus();
+      });
+    };
+  }, [docked, opener, task.id]);
 
   // The dialog closes itself on Escape. Read in the capture phase: a dialog on top of the panel
   // takes the key, and is still there to be seen.
@@ -183,7 +202,7 @@ export default function AgentDetails({ task, docked, questions, modelName, onClo
     );
   }
   return (
-    <aside className={styles.panel} aria-label="Agent details">
+    <aside ref={panelRef} className={styles.panel} aria-label="Agent details" tabIndex={-1}>
       <div className={styles.panelHead}>
         <h2 className={styles.panelTitle}>Agent details</h2>
         <IconButton label="Close" onClick={onClose}>×</IconButton>

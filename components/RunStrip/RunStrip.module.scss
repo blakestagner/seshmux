@@ -47,6 +47,7 @@
 
 .state {
   @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
 }
 
 .controls {
@@ -111,6 +112,7 @@
 
 .dim {
   @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
   overflow-wrap: anywhere;
 }
 

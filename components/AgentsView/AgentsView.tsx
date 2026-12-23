@@ -25,6 +25,7 @@ import {
   type BoardItem,
   type KanbanColumn,
 } from '../../lib/client/task-board';
+import { throttled, type Throttled } from '../../lib/client/throttle';
 import {
   CONNECTION_LOST,
   ConnectionLost,
@@ -117,8 +118,9 @@ const QUIET_MS = 3 * 60_000;
 
 const PROJECT_KEY = 'seshmux-agents-project';
 const LAYOUTS = [{ id: 'board', label: 'Board' }, { id: 'stages', label: 'Stages' }];
-// From here up, details open beside the board; below it, in a dialog.
-const WIDE = '(min-width: 1100px)';
+// Details open beside the board when it keeps this much next to the 380px panel: its six columns
+// then fit without scrolling. Else in a dialog.
+const DOCK_FROM = 970 + 380;
 
 function ago(ts: number | null, now: number): string | null {
   if (!ts) return null;
@@ -196,60 +198,82 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const agentKey = cards.map((c) => c.ptyId + c.bucket).join(',');
+  const [listed, setListed] = useState(0); // counts changes of the task list
+  const tasksLoader = useRef<Throttled | null>(null);
   useEffect(() => {
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    getTasks()
-      .then((r) => {
-        if (cancelled) return;
-        setOffline(false);
-        setError((cur) => (cur === CONNECTION_LOST ? null : cur)); // what is shown now is what the server has
-        setTasks(r.tasks);
-        setLeads(r.leads);
-        setClosedLeads(r.closedLeads);
-        setPlans(r.plans);
-        setAllRuns(r.runs);
-      })
-      .catch((e: Error) => {
-        if (cancelled) return;
-        if (!(e instanceof ConnectionLost)) return setError(e.message);
-        // What is shown stays, and this is tried until the server is back.
-        setOffline(true);
-        retry = setTimeout(() => setRefetch((n) => n + 1), RETRY_MS);
-      });
+    let seen = '';
+    const loader = throttled(() =>
+      getTasks()
+        .then((r) => {
+          if (cancelled) return;
+          setOffline(false);
+          setError((cur) => (cur === CONNECTION_LOST ? null : cur)); // what is shown now is what the server has
+          setTasks(r.tasks);
+          setLeads(r.leads);
+          setClosedLeads(r.closedLeads);
+          setPlans(r.plans);
+          setAllRuns(r.runs);
+          const list = JSON.stringify(r.tasks);
+          if (list !== seen) setListed((n) => n + 1);
+          seen = list;
+        })
+        .catch((e: Error) => {
+          if (cancelled) return;
+          if (!(e instanceof ConnectionLost)) return setError(e.message);
+          // What is shown stays, and this is tried until the server is back.
+          setOffline(true);
+          clearTimeout(retry);
+          retry = setTimeout(loader.request, RETRY_MS);
+        }),
+    );
+    tasksLoader.current = loader;
     return () => {
       cancelled = true;
       clearTimeout(retry);
+      loader.stop();
     };
-  }, [taskPing, agentKey, refetch]);
+  }, []);
+  useEffect(() => tasksLoader.current!.request(), [taskPing, agentKey, refetch]);
   const runs = currentRuns(allRuns, plans);
 
   // The numbers on the cards: one fetch for all of them, with the tasks and while an agent works.
   // A server without the route leaves the cards without numbers.
   const [numbers, setNumbers] = useState<AgentNumbers>({});
   const anyWorking = cards.some((c) => c.bucket === 'working');
+  const numbersLoader = useRef<Throttled | null>(null);
   useEffect(() => {
     let cancelled = false;
-    const load = () =>
-      getAgentNumbers()
-        .then((n) => !cancelled && setNumbers(n))
-        .catch(() => {});
-    void load();
-    const t = anyWorking ? setInterval(load, 15_000) : undefined;
+    const loader = throttled(() => getAgentNumbers().then((n) => !cancelled && setNumbers(n)));
+    numbersLoader.current = loader;
+    const onVisible = () => !document.hidden && loader.request();
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
-      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+      loader.stop();
     };
-  }, [taskPing, agentKey, refetch, anyWorking]);
+  }, []);
+  useEffect(() => {
+    numbersLoader.current!.request();
+    if (!anyWorking) return;
+    const t = setInterval(() => !document.hidden && numbersLoader.current!.request(), 15_000);
+    return () => clearInterval(t);
+  }, [listed, anyWorking]);
   const [detailsFor, setDetailsFor] = useState<Task | null>(null);
   const closeDetails = useCallback(() => setDetailsFor(null), []);
-  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+  // The board and the panel together: the board alone would change width by docking.
+  const [shell, setShell] = useState<HTMLDivElement | null>(null);
+  const [wide, setWide] = useState(false);
   useEffect(() => {
-    const mq = window.matchMedia(WIDE);
-    const onChange = () => setWide(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
+    if (!shell) return;
+    const measure = () => setWide(shell.clientWidth >= DOCK_FROM);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(shell);
+    return () => ro.disconnect();
+  }, [shell]);
   const [lessonsFor, setLessonsFor] = useState<{ id: string; name: string } | null>(null);
   // The title of a card with a task: a button that opens its details.
   const titleButton = (task: Task, text: string, cls: string) => (
@@ -714,7 +738,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     const leadOf = agent && leads.find((l) => l.ptyId === agent.ptyId);
     const quietMs = agent?.bucket === 'working' && last ? now - last.ts : 0;
     const n = task && numbers[task.id];
-    const { questions } = kanbanOf(item, needs, runs);
+    const { column: placed, questions } = kanbanOf(item, needs, runs);
     const model = task?.model
       ? modelLabel(models[task.provider], task.model)
       : lead && leadOf?.model
@@ -753,10 +777,27 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             ) : (
               <StatusDot status={DOT[column]} size={7} />
             )}
-            {task ? titleButton(task, name, styles.name) : <span className={styles.name} title={agent?.title}>{name}</span>}
+            {task ? (
+              titleButton(task, name, styles.name)
+            ) : agent ? (
+              <button
+                type="button"
+                className={styles.titleBtn}
+                title={`${agent.title}: open terminal`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openCard(agent.ptyId);
+                }}
+              >
+                <span className={styles.name}>{name}</span>
+              </button>
+            ) : (
+              <span className={styles.name}>{name}</span>
+            )}
           </span>
           {line ? <span className={styles.line}>{line}</span> : null}
           <span className={styles.cardMeta}>
+            {placed === 'queued' && agent?.bucket === 'idle' && line !== 'idle' ? <span>idle</span> : null}
             {model ? <span>{model}</span> : null}
             {n ? <span title={toolCallsLabel(n.toolCalls)}>{n.toolCalls} tools</span> : null}
             {n?.files ? <span>{filesLabel(n.files)}</span> : null}
@@ -774,7 +815,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             ) : null}
           </span>
         </div>
-        <div className={`${styles.more} ${open ? styles.open : ''}`}>
+        {/* A closed lead's card has nothing to focus, so its buttons can't wait for the focus. */}
+        <div className={`${styles.more} ${open || closedLead ? styles.open : ''}`}>
           {agent || task?.branch || task?.role ? (
             <span className={`${styles.cardMeta} ${styles.moreMeta}`}>
               {(agent?.branch ?? task?.branch) ? (
@@ -915,7 +957,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   ];
 
   return (
-    <div className={styles.shell}>
+    <div className={styles.shell} ref={setShell}>
     <div className={styles.boards} ref={boardRef}>
       {taskModal}
       {planFor ? (
@@ -1030,11 +1072,13 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             <div className={styles.projectHead}>
               <h2 className={styles.projectName}>{board.name}</h2>
               {branch ? (
-                <span className={styles.shared} title="Reviewed work is merged into this branch">
+                <span className={styles.shared} title={`Reviewed work is merged into this branch: ${branch}`}>
                   <BranchLabel branch={branch} />
                 </span>
               ) : null}
-              <span className={styles.summary}>{boardSummary(placed.filter((c) => !c.item.closedLead).map((c) => c.column))}</span>
+              <span className={styles.summary}>
+                {boardSummary(placed.filter((c) => !c.item.closedLead), needs.filter((n) => n.projectId === board.id).length)}
+              </span>
               <span className={styles.headActions}>
                 {projects.some((p) => p.id === board.id) ? (
                   <Button variant="link" title={`New task in ${board.name}`} onClick={() => setModal({ projectId: board.id })}>
@@ -1057,10 +1101,11 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                   const here = placed.filter((c) => c.column === col.id).map((c) => c.item);
                   const merged = col.id === 'merged';
                   const shown = !merged ? here : all ? newestFirst(here) : newestFirst(here).slice(0, MERGED_SHOWN);
+                  const label = merged && !branch ? 'Done' : col.label; // nothing to merge into
                   return (
-                    <div key={col.id} className={styles.column} role="group" aria-label={col.label}>
+                    <div key={col.id} className={styles.column} role="group" aria-label={label}>
                       <div className={styles.colHead}>
-                        <span>{col.label}</span>
+                        <span>{label}</span>
                         <span className={styles.colCount}>{here.length}</span>
                       </div>
                       {shown.map(renderItem)}
