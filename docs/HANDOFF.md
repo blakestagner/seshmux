@@ -116,6 +116,9 @@ Runs:
 - Plans with agents need git 2.38 or newer, for `git merge-tree --write-tree`. An older git is refused when the run starts.
 - Only one server per config folder acts on runs, reviews and queued tasks. Another one, such as a dev server beside the installed app, refuses plans and run actions with a message, and takes over when the first one stops.
 - If the user keeps outside commits and the plan has no reviewers, nobody reviews them. The question says so. A git hook that changes what a merge contains also causes this question.
+- The file scope hook only looks inside the agent's own worktree. An edit with an absolute path into the user's main checkout is not refused, and the review does not see it.
+- With `autoFix`, the policy also takes the lead's recommended repair for a `data` finding. The agent is told to make what the reviewer expected true, and the recheck judges by that. Security findings, and whatever comes back after a finding of the security reviewer, always go to the user.
+- Claude Code cuts an MCP server's instructions at 4,096 characters. The lead's are kept under that by a test; before 2.1.296 the limit was 2,048, so an older CLI loses the second half.
 - The lead can have at most 10 unfinished agents that it suggested (`MAX_WORKERS` in `lead-tools.ts`).
 
 Tasks and sessions:

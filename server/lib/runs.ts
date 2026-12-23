@@ -30,6 +30,7 @@ export interface Defect {
   actual: string;
   owner: string; // the key of an agent in the run
   kind: 'data' | 'security' | 'other';
+  noPolicy?: true; // it came back after a finding of the security reviewer: the policy does not settle it
   userOnly?: true; // it came back after a security finding, under whatever label: the policy leaves it to the user
   failedCheck?: boolean;
   repeat?: boolean; // it came back after a repair

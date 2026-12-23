@@ -53,12 +53,12 @@ describe('a finding question', () => {
     await ask('rule b.');
     const after = await run();
     expect(after).toMatchObject({ status: 'running', autoUsed: 1, questions: [] });
-    expect(after.defects[0]).toMatchObject({ wanted: 'Rule B', byPolicy: true });
+    expect(after.defects[0]).toMatchObject({ wanted: 'Make this true: safe. The lead suggests: Rule B', byPolicy: true });
     expect(byPolicy(after)).toMatchObject([{ answer: 'Rule B', question: expect.stringContaining('Fix it?'), why: expect.stringMatching(/Automatic round 1 of 1/) }]);
     // It never gets solved: the run is out of rounds and of budget, so the user is asked.
     const stopped = await drive(engine, reaches('exhausted'));
     expect(stopped.note).toMatch(/repaired by the plan's policy/);
-    expect(rig.told.some((t) => /The plan's policy chose this way to fix it: "Rule B"/.test(t.text))).toBe(true);
+    expect(rig.told.some((t) => /The plan's policy chose this way to fix it: "Make this true: safe. The lead suggests: Rule B"/.test(t.text))).toBe(true);
     expect(rig.asked.some((a) => /the lead suggested this repair and nobody else confirmed it/.test(a.prompt))).toBe(true);
     expect(stopped.carried).toBeUndefined();
     expect(stopped.defects[0]).toMatchObject({ id: expect.not.stringMatching(finding), byPolicy: true });

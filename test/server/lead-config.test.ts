@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
+import { INSTRUCTIONS } from '../../server/lib/bridge/lead-mcp';
 import { LEAD_TOOLS } from '../../server/lib/bridge/lead-socket';
 import { LEAD_SERVER, writeLeadConfig } from '../../server/lib/leads';
 
@@ -41,3 +42,7 @@ it('gives a lead the tools of this checkout when no seshmux launched the server'
     if (bin !== undefined) process.env.SESHMUX_BIN = bin;
   }
 }, 20_000);
+
+it('keeps the lead\'s instructions under what Claude Code passes on', () => {
+  expect(INSTRUCTIONS.length).toBeLessThan(4096); // the rest is cut without a word
+});

@@ -249,10 +249,11 @@ function recheck(run: Run, from: string, head: string, asks: Asks, contract: str
     // The user's answers alone when there are any: a repair the policy chose must not pass for theirs.
     const wanted = said.length ? { wanted: said.join('; ') } : answers.length ? { wanted: answers.join('; '), byPolicy: true as const } : undefined;
     const guard = open.some((d) => d.kind === 'security' || d.userOnly); // the reviewer's new labels can't lift that
+    const noPolicy = open.some(isSecurity); // wider: also after an ordinary note of the security reviewer
     return (now) => {
       done(now);
       if (!found.length) now.carried = [...(now.carried ?? []), ...said.map((answer) => ({ answer, commit: head }))];
-      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...(wanted?.byPolicy && (guard || isSecurity(d)) ? {} : wanted), ...(guard && { userOnly: true as const }) }))];
+      now.defects = [...now.defects.filter((d) => d.accepted || d.failedCheck), ...found.map((d) => ({ ...d, ...(wanted?.byPolicy && (noPolicy || isSecurity(d)) ? {} : wanted), ...(noPolicy && { noPolicy: true as const }), ...(guard && { userOnly: true as const }) }))];
     };
   });
 }
@@ -368,7 +369,7 @@ function questionsOf(run: Run, asked: StageDecision['forUser'], open: Defect[]):
 const said = (s: string) => s.trim().replace(/\.$/, '').toLowerCase();
 
 /** By its label, by the reviewer that found it, or because it came back after one. */
-const isSecurity = (d: Defect): boolean => d.kind === 'security' || d.check === 'security' || !!d.userOnly;
+const isSecurity = (d: Defect): boolean => d.kind === 'security' || d.check === 'security' || !!d.noPolicy || !!d.userOnly;
 
 /** The repair the lead recommends, when the policy may take it without the user. Never "leave it". */
 function policyChoice(run: Run, q: RunQuestion): string | undefined {
@@ -382,7 +383,8 @@ function policyChoice(run: Run, q: RunQuestion): string | undefined {
 /** A finding is to be repaired in the way of `answer`: one more round, then checked and read again. */
 function repair(run: Run, finding: Defect, answer: string, policy?: true): void {
   Object.assign(finding, { wanted: answer, byPolicy: policy });
-  run.reviewRounds = 0; // the answer is the extra round
+  // The answer is the extra round. The user's gets all of them anew, the policy's exactly one: that is what it counts.
+  run.reviewRounds = policy ? Math.min(run.reviewRounds, REVIEW_ROUNDS + run.extraRounds - 1) : 0;
   if (run.stage === 'integrate') run.fixFrom = run.head;
 }
 
@@ -459,7 +461,9 @@ export function applyDecision(run: Run, d: StageDecision): void {
   if (taken.length) {
     run.autoUsed = (run.autoUsed ?? 0) + 1; // one round repairs all of them
     for (const { q, option } of taken) {
-      repair(run, findings(run).find((x) => x.id === q.finding)!, option, true);
+      const d = findings(run).find((x) => x.id === q.finding)!;
+      // What the reviewer expected leads, so that an option which only documents the problem repairs nothing.
+      repair(run, d, `Make this true: ${d.expected.replace(/\.$/, '')}. The lead suggests: ${option}`, true);
       byPolicy(run, q.text, option, "The lead recommended it, and the plan's policy repairs findings without asking.");
     }
     run.decided = undefined; // as after the user's choice
