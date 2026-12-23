@@ -27,11 +27,11 @@ describe('the policy in a plan', () => {
 
 describe('a finding question', () => {
   /** A finding of the reviewer that no repair solves, until the lead is asked about it. */
-  async function leftover(policy: RunPolicy | undefined, over: Record<string, unknown> = {}) {
+  async function leftover(policy: RunPolicy | undefined, over: Record<string, unknown> = {}, kind = 'data') {
     rig.acts.a = ({ dir, turn }) => (commit(dir, 'src/a/x', 'good'), commit(dir, 'src/a/fix', String(turn)), { status: 'done' });
     rig.reply = (p) =>
       /^Review the combined|^Problems were found in this git/.test(p)
-        ? { defects: [{ check: 'security', location: 'src/a/x:1', expected: 'safe', actual: 'unsafe', owner: 'a', kind: 'data' }] }
+        ? { defects: [{ check: 'security', location: 'src/a/x:1', expected: 'safe', actual: 'unsafe', owner: 'a', kind }] }
         : undefined;
     rig.lead = (r) => (r.stage === 'review' ? null : {});
     await approve({ reviewers: ['security'], ...(policy && { policy }), ...over });
@@ -59,7 +59,7 @@ describe('a finding question', () => {
     const stopped = await drive(engine, reaches('exhausted'));
     expect(stopped.note).toMatch(/repaired by the plan's policy/);
     expect(rig.told.some((t) => /The plan's policy chose this way to fix it: "Rule B"/.test(t.text))).toBe(true);
-    expect(rig.asked.some((a) => /the plan's policy chose this repair/.test(a.prompt))).toBe(true);
+    expect(rig.asked.some((a) => /the lead suggested this repair and nobody else confirmed it/.test(a.prompt))).toBe(true);
     expect(stopped.carried).toBeUndefined();
     expect(stopped.defects[0]).toMatchObject({ id: expect.not.stringMatching(finding), byPolicy: true });
   }, 120_000);
@@ -70,8 +70,9 @@ describe('a finding question', () => {
     ['there is no budget', allow(0), 'Rule A'],
     ['the recommendation is to leave it', allow(), 'Leave it as it is'],
     ['the recommendation is not an option word for word', allow(), 'I would take Rule A'],
-  ])('goes to the user when %s', async (_why, policy, recommendation) => {
-    const { ask } = await leftover(policy);
+    ['it is a security finding', allow(), 'Rule A', 'security'],
+  ])('goes to the user when %s', async (_why, policy, recommendation, kind = 'data') => {
+    const { ask } = await leftover(policy, {}, kind);
     await ask(recommendation);
     const after = await run();
     expect(after.status).toBe('user');

@@ -229,7 +229,7 @@ ${DEFECT_JSON}`;
 }
 
 export function recheckPrompt(run: Run, contract: string, findings: Defect[], from: string, commit: string): string {
-  const list = findings.map((d) => `- ${d.check}, ${d.location}, owner ${d.owner}: expected ${d.expected}; actual ${d.actual}${d.wanted ? ` (${d.byPolicy ? "the plan's policy chose this repair" : 'it follows from this final answer of the user'}, so only the change itself solves it: ${quoted(cut(d.wanted, 1000))})` : ''}`);
+  const list = findings.map((d) => `- ${d.check}, ${d.location}, owner ${d.owner}: expected ${d.expected}; actual ${d.actual}${d.wanted ? ` (${d.byPolicy ? "the lead suggested this repair and nobody else confirmed it. Judge by what was expected, and report the finding again if the repair only documents, accepts or hides it" : 'it follows from this final answer of the user, so only the change itself solves it'}: ${quoted(cut(d.wanted, 1000))})` : ''}`);
   const left = run.defects.filter((d) => d.accepted && !d.failedCheck).map((d) => `- ${d.location}: ${quoted(cut(d.actual, 300))}`);
   return `Problems were found in this git worktree and then repaired. Look only at the repairs: \`git diff ${from} ${commit}\`. ${READ_ONLY}
 

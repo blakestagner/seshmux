@@ -370,6 +370,7 @@ function policyChoice(run: Run, q: RunQuestion): string | undefined {
   if (!run.spec.policy?.autoFix || !autoLeft(run) || !q.finding) return;
   const d = findings(run).find((x) => x.id === q.finding);
   if (!d || (d.wanted && !d.byPolicy)) return; // what the user chose stays theirs
+  if (d.kind === 'security') return; // the lead's words must never settle one of these
   return q.options.find((o) => o !== LEAVE && said(o) === said(q.recommendation));
 }
 
