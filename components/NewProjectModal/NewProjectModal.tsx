@@ -26,13 +26,14 @@ import Button from '../ui/Button/Button';
 import TextInput from '../ui/TextInput/TextInput';
 import Segmented from '../ui/Segmented/Segmented';
 import { PROV } from '../ui/ProviderBadge/ProviderBadge';
+import ModelSelect from '../ModelSelect/ModelSelect';
 import styles from './NewProjectModal.module.scss';
 
 export type NewProjectModalProps = {
   providers: ProviderId[];
   // Parent dirs of the projects already in the rail — the datalist suggestions.
   suggestions: string[];
-  onCreate: (path: string, name: string, provider: ProviderId) => Promise<void>;
+  onCreate: (path: string, name: string, provider: ProviderId, model: string) => Promise<void>; // model '' = the CLI's default
   onClose: () => void;
 };
 
@@ -40,6 +41,7 @@ export default function NewProjectModal({ providers, suggestions, onCreate, onCl
   const [parent, setParent] = useState('');
   const [name, setName] = useState('');
   const [provider, setProvider] = useState<ProviderId>(providers[0] ?? 'claude');
+  const [model, setModel] = useState('');
   const [busy, setBusy] = useState(false);
   const [hasPicker, setHasPicker] = useState(false);
   // Set once the native dialog returned a path. That folder EXISTS on disk
@@ -89,7 +91,7 @@ export default function NewProjectModal({ providers, suggestions, onCreate, onCl
     setError(null);
     try {
       const { path } = await createProjectFolder(parent, name);
-      await onCreate(path, name.trim(), provider);
+      await onCreate(path, name.trim(), provider, model);
       onClose();
     } catch (e) {
       // Stay open with everything typed still there — the usual failure is a
@@ -139,10 +141,18 @@ export default function NewProjectModal({ providers, suggestions, onCreate, onCl
             <Segmented
               options={providers.map((p) => ({ id: p, label: `${PROV[p].glyph} ${PROV[p].name}` }))}
               value={provider}
-              onChange={(id) => setProvider(id as ProviderId)}
+              onChange={(id) => {
+                setProvider(id as ProviderId);
+                setModel(''); // the other agent has other models
+              }}
             />
           </div>
         ) : null}
+
+        <label className={styles.field}>
+          <span className={styles.label}>Model</span>
+          <ModelSelect provider={provider} value={model} onChange={setModel} />
+        </label>
 
         {/* Joined the way the location is written, so a Windows path previews as
             `C:\Users\Blake\Downloads\yes` rather than the half-and-half

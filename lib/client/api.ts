@@ -290,6 +290,7 @@ export function startSession(opts: {
   mode: SessionMode;
   resumeId?: string;
   firstPrompt?: string;
+  model?: string; // '' = the CLI's default
 }): Promise<{ ptyId: string; tabMeta: TabMeta }> {
   return req('/api/sessions/start', { method: 'POST', body: JSON.stringify(opts) });
 }
@@ -515,8 +516,9 @@ export function createWorkspace(
   projectId: string,
   provider?: ProviderId,
   mode?: SessionMode,
+  model?: string,
 ): Promise<{ ptyId: string; tabMeta: TabMeta; workspace: { dir: string; branch: string; project: string } }> {
-  return req('/api/workspaces', { method: 'POST', body: JSON.stringify({ projectId, provider, mode }) });
+  return req('/api/workspaces', { method: 'POST', body: JSON.stringify({ projectId, provider, mode, model }) });
 }
 
 // ── Saved tasks ──────────────────────────────────────────────────────────────

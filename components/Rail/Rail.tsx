@@ -261,12 +261,12 @@ export default function Rail({ jumpTo, onJumped, onOpenCustomizations, onOpenGlo
   // Per-session agent label: only tells you something when there are two agents.
   const showProvider = showsProviderIdentity(availableProviders);
 
-  async function handleStartSession(provider: ProviderId, mode: SessionMode) {
+  async function handleStartSession(provider: ProviderId, mode: SessionMode, model?: string) {
     const project = modalProject;
     setModalProject(null);
     if (!project) return;
     try {
-      const { tabMeta } = await startSession({ projectPath: project.path, provider, mode });
+      const { tabMeta } = await startSession({ projectPath: project.path, provider, mode, model });
       dispatch({
         type: 'openTerm',
         ptyId: tabMeta.ptyId,
@@ -284,8 +284,8 @@ export default function Rail({ jumpTo, onJumped, onOpenCustomizations, onOpenGlo
   // in a cwd that usually has none yet. No project id
   // exists until the agent writes its first jsonl, so the tab is keyed on the
   // path — exactly what the rehydrate path does for an unmatched cwd.
-  async function handleStartInFolder(path: string, name: string, provider: ProviderId) {
-    const { tabMeta } = await startSession({ projectPath: path, provider, mode: 'new' });
+  async function handleStartInFolder(path: string, name: string, provider: ProviderId, model?: string) {
+    const { tabMeta } = await startSession({ projectPath: path, provider, mode: 'new', model });
     // tabMeta.projectId is what this cwd's project WILL be called once the
     // agent writes its first jsonl — key the tab on that, not the raw path, so
     // the session-new event binds to it and the rail lists it without a reload.
@@ -328,11 +328,11 @@ export default function Rail({ jumpTo, onJumped, onOpenCustomizations, onOpenGlo
   // same spawn defaults as "+"). Never couples worktree creation to ordinary
   // session spawn — this is its own explicit POST, still through the shared
   // startSession() server-side.
-  async function doCreateWorkspace(p: Project, provider?: ProviderId, mode?: SessionMode) {
+  async function doCreateWorkspace(p: Project, provider?: ProviderId, mode?: SessionMode, model?: string) {
     if (workspaceBusy) return;
     setWorkspaceBusy(p.id);
     try {
-      const { tabMeta, workspace } = await createWorkspace(p.id, provider, mode);
+      const { tabMeta, workspace } = await createWorkspace(p.id, provider, mode, model);
       dispatch({
         type: 'openTerm',
         ptyId: tabMeta.ptyId,
@@ -1284,10 +1284,10 @@ export default function Rail({ jumpTo, onJumped, onOpenCustomizations, onOpenGlo
             const sessionId = active?.projectId === project.id ? active.sessionId : undefined;
             dispatch({ type: 'openPlanoff', projectId: project.id, label: project.name, sessionId });
           }}
-          onStartWorkspace={(provider, mode) => {
+          onStartWorkspace={(provider, mode, model) => {
             const project = modalProject;
             setModalProject(null);
-            if (project) void doCreateWorkspace(project, provider, mode);
+            if (project) void doCreateWorkspace(project, provider, mode, model);
           }}
           onStartTeam={() => {
             const project = modalProject;

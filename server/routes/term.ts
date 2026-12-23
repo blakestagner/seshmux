@@ -14,7 +14,7 @@ import { stat } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import { DaemonConnection, dial, withTimeout } from '../daemon-client';
-import { getProviders, type ProviderId } from '../lib/providers/types';
+import { checkModel, getProviders, type ProviderId } from '../lib/providers/types';
 import { derivedWorkspaceParent, worktreeParent } from '../lib/store/scan';
 import { WrongAgentError } from '../lib/run-folder';
 import { startSession } from '../session-start';
@@ -108,6 +108,7 @@ interface StartBody {
   mode: Mode;
   resumeId?: string;
   firstPrompt?: string;
+  model?: string; // '' or absent = the CLI's default
 }
 
 // SECURITY (argv injection): projectPath + resumeId are client-supplied and end up as
@@ -159,9 +160,17 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
     const resumeId = typeof body.resumeId === 'string' ? body.resumeId : undefined;
     const firstPrompt = typeof body.firstPrompt === 'string' && body.firstPrompt.trim() ? body.firstPrompt : undefined;
 
+    // It becomes an argument of the agent's command, so only a name the agent's own list has.
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+    try {
+      if (model) await checkModel(providerId, model);
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+
     // Shared spawn path (argv-from-provider, tmux tier, monitor tracking).
     try {
-      return await startSession({ projectPath, provider: providerId, mode, resumeId, firstPrompt });
+      return await startSession({ projectPath, provider: providerId, mode, resumeId, firstPrompt, model });
     } catch (e) {
       const msg = (e as Error).message;
       if (e instanceof WrongAgentError) return reply.code(409).send({ error: msg });

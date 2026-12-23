@@ -14,6 +14,7 @@ import { getEnvCommands, type CommandPreview } from '../../lib/client/api';
 import Segmented from '../ui/Segmented/Segmented';
 import OptionRow from '../ui/OptionRow/OptionRow';
 import { PROV } from '../ui/ProviderBadge/ProviderBadge';
+import ModelSelect from '../ModelSelect/ModelSelect';
 import styles from './NewSessionModal.module.scss';
 
 export type SessionMode = 'new' | 'continue' | 'plan';
@@ -24,14 +25,14 @@ export type NewSessionModalProps = {
   projectName: string;
   // Providers available to start with (claude always; codex when detected).
   providers: ProviderId[];
-  onStart: (provider: ProviderId, mode: SessionMode) => void;
+  onStart: (provider: ProviderId, mode: SessionMode, model: string) => void; // model '' = the CLI's default
   // Fired when the user picks the "Both" → Plan-off option. Single-provider
   // modes keep going through onStart.
   onPlanoff?: () => void;
   // "New workspace" power path (Spec 1 Task 4): isolated git worktree +
   // branch, then a session spawned in it with the picked provider/mode.
   // Omitted -> the option doesn't render (e.g. project isn't a git repo).
-  onStartWorkspace?: (provider: ProviderId, mode: SessionMode) => void;
+  onStartWorkspace?: (provider: ProviderId, mode: SessionMode, model: string) => void;
   // Team entry point (Task 5) — claude-only. Omitted -> the option doesn't
   // render. When present, teamsGateOk decides disabled vs enabled (Task 5
   // Step 1b's teammateMode gate; the caller resolves it once for the app).
@@ -61,6 +62,7 @@ export default function NewSessionModal({
 }: NewSessionModalProps) {
   const [provider, setProvider] = useState<ModalProvider>(providers[0] ?? 'claude');
   const [previews, setPreviews] = useState<Record<string, CommandPreview>>({});
+  const [model, setModel] = useState('');
   const both = provider === 'both';
   const activeProvider: ProviderId = both ? (providers[0] ?? 'claude') : provider;
   const preview = previews[activeProvider];
@@ -105,9 +107,19 @@ export default function NewSessionModal({
             className={styles.provSeg}
             options={provOptions}
             value={provider}
-            onChange={(id) => setProvider(id as ModalProvider)}
+            onChange={(id) => {
+              setProvider(id as ModalProvider);
+              setModel(''); // the other agent has other models
+            }}
           />
         ) : null}
+
+        {both ? null : (
+          <label className={styles.model}>
+            <span>Model</span>
+            <ModelSelect provider={activeProvider} value={model} onChange={setModel} />
+          </label>
+        )}
 
         {both ? (
           <OptionRow
@@ -123,7 +135,7 @@ export default function NewSessionModal({
               icon={opt.icon}
               title={opt.title}
               desc={opt.desc}
-              onClick={() => onStart(provider, opt.mode)}
+              onClick={() => onStart(provider, opt.mode, model)}
             />
           ))
         )}
@@ -133,7 +145,7 @@ export default function NewSessionModal({
             icon="⑃"
             title="New workspace"
             desc={`${preview ? `${preview.fresh} — ` : ''}isolated git worktree + branch, own working tree`}
-            onClick={() => onStartWorkspace(provider, 'new')}
+            onClick={() => onStartWorkspace(provider, 'new', model)}
           />
         ) : null}
 

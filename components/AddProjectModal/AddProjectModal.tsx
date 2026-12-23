@@ -18,6 +18,7 @@ import Modal from '../ui/Modal/Modal';
 import Button from '../ui/Button/Button';
 import Segmented from '../ui/Segmented/Segmented';
 import { PROV } from '../ui/ProviderBadge/ProviderBadge';
+import ModelSelect from '../ModelSelect/ModelSelect';
 import styles from './AddProjectModal.module.scss';
 
 export type AddProjectModalProps = {
@@ -25,13 +26,14 @@ export type AddProjectModalProps = {
   // Parent dirs of the projects already in the rail — datalist suggestions and
   // where the folder chooser opens, since existing repos tend to live together.
   suggestions: string[];
-  onAdd: (path: string, name: string, provider: ProviderId) => Promise<void>;
+  onAdd: (path: string, name: string, provider: ProviderId, model: string) => Promise<void>; // model '' = the CLI's default
   onClose: () => void;
 };
 
 export default function AddProjectModal({ providers, suggestions, onAdd, onClose }: AddProjectModalProps) {
   const [folder, setFolder] = useState('');
   const [provider, setProvider] = useState<ProviderId>(providers[0] ?? 'claude');
+  const [model, setModel] = useState('');
   const [busy, setBusy] = useState(false);
   const [hasPicker, setHasPicker] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +55,7 @@ export default function AddProjectModal({ providers, suggestions, onAdd, onClose
     try {
       const { path } = await openProjectFolder(folder);
       // A drive root has no leaf name; label the tab with the path instead.
-      await onAdd(path, baseName(path) || path, provider);
+      await onAdd(path, baseName(path) || path, provider, model);
       onClose();
     } catch (e) {
       // Stay open with the path still typed — the usual failure is a typo.
@@ -88,10 +90,18 @@ export default function AddProjectModal({ providers, suggestions, onAdd, onClose
             <Segmented
               options={providers.map((p) => ({ id: p, label: `${PROV[p].glyph} ${PROV[p].name}` }))}
               value={provider}
-              onChange={(id) => setProvider(id as ProviderId)}
+              onChange={(id) => {
+                setProvider(id as ProviderId);
+                setModel(''); // the other agent has other models
+              }}
             />
           </div>
         ) : null}
+
+        <label className={styles.field}>
+          <span className={styles.label}>Model</span>
+          <ModelSelect provider={provider} value={model} onChange={setModel} />
+        </label>
 
         {error ? <div className={styles.error}>{error}</div> : null}
 

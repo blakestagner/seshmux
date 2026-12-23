@@ -6,7 +6,7 @@
 // file only creates the worktree, then hands its dir to startSession as cwd.
 
 import type { FastifyInstance } from 'fastify';
-import { getProviders } from '../lib/providers/types';
+import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
 import { defaultResolveRepo } from '../lib/resolve-repo';
 import * as workspaces from '../lib/workspaces';
@@ -72,10 +72,12 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
   // pick 'continue' or 'plan' same as an ordinary session start.
   // Never passes firstPrompt — a fresh worktree is untrusted by codex, and an
   // auto-typed prompt races its folder-trust dialog (inherited gotcha).
-  f.post<{ Body: { projectId?: string; provider?: ProviderId; mode?: SessionMode } }>(
+  f.post<{ Body: { projectId?: string; provider?: ProviderId; mode?: SessionMode; model?: string } }>(
     '/api/workspaces',
     async (req, reply) => {
       const { projectId, provider, mode } = req.body ?? {};
+      const wanted = req.body?.model;
+      const model = typeof wanted === 'string' && wanted.trim() ? wanted.trim() : undefined;
       if (typeof projectId !== 'string' || !projectId) {
         reply.code(400);
         return { error: 'projectId is required' };
@@ -85,6 +87,13 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
         reply.code(404);
         return { error: 'project not found' };
       }
+      const spawnProvider = provider ?? (await resolveDominantProvider(projectId));
+      try {
+        if (model) await checkModel(spawnProvider, model); // before a worktree exists for it
+      } catch (e) {
+        reply.code(400);
+        return { error: (e as Error).message };
+      }
       let dir: string;
       let branch: string;
       try {
@@ -93,8 +102,7 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
         reply.code(500);
         return { error: (e as Error).message };
       }
-      const spawnProvider = provider ?? (await resolveDominantProvider(projectId));
-      const result = await doStart({ projectPath: dir, provider: spawnProvider, mode: mode ?? 'new' });
+      const result = await doStart({ projectPath: dir, provider: spawnProvider, mode: mode ?? 'new', model });
       return { ...result, workspace: { dir, branch, project: repo } };
     },
   );

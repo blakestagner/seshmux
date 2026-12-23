@@ -382,3 +382,17 @@ it('places a worktree agent in its parent project on the very first lookup', asy
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+describe('POST /api/sessions/start with a model', () => {
+  it('refuses a name that could be read as a flag, before anything starts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'smx-start-'));
+    try {
+      const f = makeApp({});
+      const res = await f.inject({ method: 'POST', url: '/api/sessions/start', payload: { projectPath: dir, provider: 'claude', mode: 'new', model: '--dangerously-skip-permissions' } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(/not a valid model name/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
