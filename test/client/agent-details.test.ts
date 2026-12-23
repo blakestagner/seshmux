@@ -110,5 +110,7 @@ describe('board totals', () => {
   it('adds the numbers of the tasks shown, each once', () => {
     const numbers = { a: { toolCalls: 3, sentBack: 1 }, b: { toolCalls: 4, sentBack: 0 }, c: { toolCalls: 100, sentBack: 9 } };
     expect(boardTotals(['a', 'a', 'b', 'none'], numbers)).toEqual({ toolCalls: 7, sentBack: 1 });
+    const uncounted = { toolCalls: 5, sentBack: 2, uncounted: true as const };
+    expect(boardTotals(['a', 'x'], { ...numbers, x: uncounted })).toEqual({ toolCalls: 3, sentBack: 3 });
   });
 });

@@ -605,7 +605,8 @@ export function getAgentDetails(taskId: string): Promise<AgentDetails> {
   return req(`/api/tasks/${encodeURIComponent(taskId)}/details`);
 }
 /** The numbers shown on every card, for all tasks at once. A task without a transcript is left out. */
-export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number; files?: number }>;
+// uncounted = its transcript can't be counted, so toolCalls is only a placeholder.
+export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number; files?: number; uncounted?: true }>;
 export function getAgentNumbers(): Promise<AgentNumbers> {
   return req('/api/tasks/numbers');
 }

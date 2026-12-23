@@ -84,7 +84,7 @@ export function openQuestions(taskId: string, needs: Need[], runs: Run[]): strin
 export function boardTotals(taskIds: string[], numbers: AgentNumbers): { toolCalls: number; sentBack: number } {
   const total = { toolCalls: 0, sentBack: 0 };
   for (const id of new Set(taskIds)) {
-    total.toolCalls += numbers[id]?.toolCalls ?? 0;
+    if (!numbers[id]?.uncounted) total.toolCalls += numbers[id]?.toolCalls ?? 0;
     total.sentBack += numbers[id]?.sentBack ?? 0;
   }
   return total;

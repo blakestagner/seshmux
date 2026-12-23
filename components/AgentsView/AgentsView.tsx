@@ -799,7 +799,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           <span className={styles.cardMeta}>
             {placed === 'queued' && agent?.bucket === 'idle' && line !== 'idle' ? <span>idle</span> : null}
             {model ? <span>{model}</span> : null}
-            {n ? <span title={toolCallsLabel(n.toolCalls)}>{n.toolCalls} tools</span> : null}
+            {n && !n.uncounted ? <span title={toolCallsLabel(n.toolCalls)}>{n.toolCalls} tools</span> : null}
             {n?.files ? <span>{filesLabel(n.files)}</span> : null}
             {agent && dur(agent, now) ? <span>{dur(agent, now)}</span> : null}
             {n && n.sentBack > 0 ? <span className={styles.sentBack}>sent back {n.sentBack}×</span> : null}
@@ -895,7 +895,15 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           ? done.map(({ id, task }) => (
               <div key={id} className={styles.doneRow}>
                 {titleButton(task!, task!.goal, styles.doneGoal)}
-                {numbers[id] ? <span className={styles.owns}>{toolCallsLabel(numbers[id].toolCalls)}{numbers[id].sentBack > 0 ? `, sent back ${numbers[id].sentBack}×` : ''}</span> : null}
+                {numbers[id] ? (
+                  <span className={styles.owns}>
+                    {[
+                      numbers[id].uncounted ? null : toolCallsLabel(numbers[id].toolCalls),
+                      numbers[id].files ? filesLabel(numbers[id].files) : null,
+                      numbers[id].sentBack > 0 ? `sent back ${numbers[id].sentBack}×` : null,
+                    ].filter(Boolean).join(', ')}
+                  </span>
+                ) : null}
                 {task!.merged ? <span className={styles.owns}>in {task!.base}</span> : null}
                 {renderDoneActions(task!)}
               </div>
