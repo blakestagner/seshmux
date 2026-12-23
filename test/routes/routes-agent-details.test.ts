@@ -220,6 +220,8 @@ describe('secrets in recent tool calls', () => {
     ['echo sk-ant-abc123def456 ghp_abcdefgh1234', 'echo ••• •••'],
     ['echo github_pat_11ABCDE_xyz xoxb-1234-abcd AKIAABCDEFGHIJKLMNOP', 'echo ••• ••• •••'],
     ['NODE_ENV=test npm run task-runner --grep auth', 'NODE_ENV=test npm run task-runner --grep auth'],
+    ['git log --author x GIT_AUTHOR_NAME=x OAUTH_CALLBACK_URL=x --authors=x', 'git log --author x GIT_AUTHOR_NAME=x OAUTH_CALLBACK_URL=x --authors=x'],
+    ['AUTH_TOKEN=x PGPASSWORD=x cli --auth x --authToken=x', 'AUTH_TOKEN=••• PGPASSWORD=••• cli --auth ••• --authToken=•••'],
   ])('masks %s', async (command, shown) => {
     expect(await summary(command)).toBe(shown);
   });

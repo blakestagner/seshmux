@@ -19,7 +19,9 @@ const SCAN_MAX = 4000; // of one tool input: far more than is shown, so masking 
 const SUMMARY_KEYS = ['command', 'file_path', 'notebook_path', 'pattern', 'path', 'url', 'query', 'skill', 'description'];
 
 const MASK = '•••';
-const SECRET_NAME = /token|secret|password|passwd|api[_-]?key|auth|credential/i;
+// Matched on the segments of a name joined by "_". auth and credential must be a whole segment, so
+// "author" and "oauth_url" are not hit. The others may end one, as in PGPASSWORD.
+const SECRET_NAME = /(?:token|secrets?|password|passwd|api_?key)(?:_|$)|(?:^|_)(?:auth|authorization|credentials?)(?:_|$)/;
 // A quoted value (the closing quote may be cut off) or everything up to the next separator.
 const VALUE = `"[^"]*"?|'[^']*'?|[^\\s"'&;|]+`;
 const BEARER = /\b(Bearer\s+)[^\s"']+/gi;
@@ -27,9 +29,21 @@ const ASSIGNED = new RegExp(`(?<![\\w-])(-{0,2}[A-Za-z_][\\w-]*=)(${VALUE})`, 'g
 const FLAGGED = new RegExp(`(?<![\\w-])(--[\\w-]+\\s+)(?!-)(${VALUE})`, 'g');
 const KEY_SHAPES = /\b(?:sk-[\w-]{8,}|ghp_\w{8,}|github_pat_\w{8,}|xox[abp]-[\w-]{8,}|AKIA[0-9A-Z]{16})/g;
 
+/** "--clientSecret=" -> "client_secret" */
+function segmentsOf(name: string): string {
+  return name
+    .replace(/OAuth/g, 'Oauth')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .join('_');
+}
+
 /** A command shown on the board must not show the secrets typed into it. */
 function maskSecrets(text: string): string {
-  const named = (all: string, name: string) => (SECRET_NAME.test(name) ? `${name}${MASK}` : all);
+  const named = (all: string, name: string) => (SECRET_NAME.test(segmentsOf(name)) ? `${name}${MASK}` : all);
   return text.replace(BEARER, `$1${MASK}`).replace(ASSIGNED, named).replace(FLAGGED, named).replace(KEY_SHAPES, MASK);
 }
 
