@@ -76,7 +76,8 @@ afterEach(() => {
   _resetPlansForTest();
   if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
   else process.env.SESHMUX_CONFIG_DIR = prev;
-  rmSync(dir, { recursive: true, force: true });
+  // Windows: a write that is still under way keeps the folder busy for a moment.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('/api/tasks', () => {

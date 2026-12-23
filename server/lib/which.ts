@@ -6,7 +6,8 @@
 // win-args.ts (cmdInvocation) — Node refuses to execFile a .cmd directly.
 
 import { execFile } from 'node:child_process';
-import { dirname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, win32 } from 'node:path';
 
 const WIN = process.platform === 'win32';
 const TIMEOUT_MS = 2_000;
@@ -44,6 +45,8 @@ export function pickBin(stdout: string): string | undefined {
 
 /** Absolute path of `bin` on PATH, or undefined. Never throws. */
 export async function whichBin(bin: string, run: Runner = defaultRun): Promise<string | undefined> {
+  // `where` searches names only and fails on a full path.
+  if (WIN && win32.isAbsolute(bin)) return /\.(exe|cmd|bat|com)$/i.test(bin) && existsSync(bin) ? bin : undefined;
   try {
     const { stdout } = await run(WIN ? 'where' : 'which', [bin]);
     return pickBin(stdout);

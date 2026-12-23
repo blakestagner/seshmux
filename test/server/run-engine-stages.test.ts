@@ -168,10 +168,10 @@ describe('integrate', () => {
     await engine.startRun('p');
     const end = await drive(engine, reaches('ready'));
     const repairs = rig.told.filter((t) => t.text.includes('Problems were found'));
-    expect(repairs).toHaveLength(2);
+    expect(repairs, JSON.stringify({ turns: rig.turns, told: rig.told })).toHaveLength(2);
     expect(repairs[0].text).not.toContain('did not work');
     expect(repairs[1].text).toContain('Your last fix for this did not work');
-    expect(rig.turns).toMatchObject({ a: 3, b: 1 });
+    expect(rig.turns, JSON.stringify(rig.told)).toMatchObject({ a: 3, b: 1 });
     expect(end).toMatchObject({ round: 2, defects: [] });
   }, 120_000);
 

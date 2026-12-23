@@ -222,9 +222,11 @@ describe('commandsHash', () => {
     const outside = join(root, 'outside');
     mkdirSync(outside);
     symlinkSync(outside, join(dir, 'checks', 'linked'), 'junction');
-    await expect(hashOf([check('ok')])).rejects.toThrow();
+    // Git for Windows walks into a junction instead of listing it, so an empty one shows nothing there.
+    if (process.platform !== 'win32') await expect(hashOf([check('ok')])).rejects.toThrow();
     writeFileSync(join(outside, 'x.js'), 'x');
-    await expect(commandsHash(dir, {} as RunSpec, [], ['checks/linked/x.js'])).rejects.toThrow(/lists no files/);
+    await expect(hashOf([check('ok')])).rejects.toThrow(/is a link/);
+    await expect(commandsHash(dir, {} as RunSpec, [], ['checks/linked/x.js'])).rejects.toThrow(/lists no files|is a link/);
     rmSync(join(dir, 'checks', 'linked'), { recursive: true });
     commit('.gitignore', 'local/');
     put('local/run.js', 'x');

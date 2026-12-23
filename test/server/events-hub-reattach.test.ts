@@ -47,7 +47,16 @@ async function silent(raw: string, { cols, rows } = { cols: 100, rows: 40 }): Pr
   writeFileSync(file, raw);
   const script = `process.stdout.write(require('fs').readFileSync(${JSON.stringify(file)}));setInterval(()=>{},1e6)`;
   const { ptyId } = await conn.spawn({ cwd: dir, args: [process.execPath, '-e', script], cols, rows });
-  await until(async () => (await conn.history(ptyId)).data.length > raw.length / 2);
+  // Windows redraws a screen in its own, shorter way, so wait there until nothing more comes.
+  let seen = 0;
+  await until(async () => {
+    const { length } = (await conn.history(ptyId)).data;
+    if (process.platform !== 'win32') return length > raw.length / 2;
+    const still = length > 200 && length === seen;
+    seen = length;
+    if (!still) await new Promise((r) => setTimeout(r, 500));
+    return still;
+  });
   await new Promise((r) => setTimeout(r, 200));
   return ptyId;
 }
@@ -64,11 +73,13 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   for (const p of (await conn.list()).ptys) await conn.kill(p.ptyId).catch(() => {});
+  // Their folder is in use on Windows until they are gone.
+  await until(async () => (await conn.list()).ptys.every((p) => !p.alive), 3000).catch(() => {});
   conn.close();
   await daemon.close();
   if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
   else process.env.SESHMUX_CONFIG_DIR = prev;
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 it('sees a question that was open before the server started', async () => {

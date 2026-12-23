@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,10 +38,13 @@ describe.skipIf(IS_WIN)('what the script makes of a hook', () => {
   const script = join(dir, 'hook.sh');
   writeFileSync(script, CLAUDE_STATUS_HOOK_SCRIPT);
   const bin = join(dir, 'bin'); // the tools the script uses, without jq
-  mkdirSync(bin);
-  for (const tool of ['bash', 'cat', 'grep', 'sed', 'mkdir', 'date', 'mv', 'rm']) {
-    symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), join(bin, tool));
-  }
+  // Not in the body of the suite: that runs on Windows too, where there is no /bin/sh.
+  beforeAll(() => {
+    mkdirSync(bin);
+    for (const tool of ['bash', 'cat', 'grep', 'sed', 'mkdir', 'date', 'mv', 'rm']) {
+      symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), join(bin, tool));
+    }
+  });
   let n = 0;
   /** The status after a Stop and then this hook. */
   const after = (payload: object, PATH = process.env.PATH) => {

@@ -43,6 +43,7 @@ interface Rig {
   lead: ((run: Run) => Partial<StageDecision> | null) | null;
   pending: Promise<unknown>[];
   limit: number;
+  stops: (() => Promise<unknown>)[];
 }
 export const rig = {} as Rig;
 let prev: string | undefined;
@@ -112,6 +113,7 @@ export function build(over: Partial<Parameters<typeof createRunEngine>[0]> = {})
       return { ptyId, promptSent: true };
     }) as never,
   });
+  let over_ = false; // set when the test is over, so that nothing new starts in its folders
   const engine = createRunEngine({
     resolveRepo: async () => rig.repo,
     listLivePtys,
@@ -148,6 +150,11 @@ export function build(over: Partial<Parameters<typeof createRunEngine>[0]> = {})
     graceMs: 0,
     enterMs: 0,
     ...over,
+    whyNot: () => (over_ ? 'the test is over' : (over.whyNot?.() ?? null)),
+  });
+  rig.stops.push(async () => {
+    over_ = true;
+    await engine.settled();
   });
   return { engine, starter };
 }
@@ -194,16 +201,21 @@ beforeEach(() => {
   [rig.live, rig.started, rig.launches, rig.told, rig.asked, rig.pending] = [[], [], [], [], [], []];
   rig.status = {};
   rig.turns = {};
+  rig.stops = [];
   rig.acts = { a: writes('src/a/x'), b: writes('src/b/x') };
   rig.reply = () => undefined;
   rig.lead = () => ({});
   rig.limit = 8;
 });
-afterEach(() => {
+afterEach(async () => {
+  // A tick or a job that still runs writes into the folder that is removed next, and on Windows
+  // its git processes keep that folder busy.
+  await Promise.all(rig.stops.map((stop) => stop()));
+  await Promise.all(rig.pending);
   for (const reset of [_resetPlansForTest, _resetTasksForTest, _resetRunsForTest]) reset();
   if (prev === undefined) delete process.env.SESHMUX_CONFIG_DIR;
   else process.env.SESHMUX_CONFIG_DIR = prev;
-  rmSync(rig.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(rig.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 export const decision = (over: Partial<StageDecision> = {}): StageDecision => ({ proceed: true, answers: [], accept: [], forUser: [], instructions: '', ...over });

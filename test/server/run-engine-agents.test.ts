@@ -269,7 +269,7 @@ describe('agents', () => {
     }, 120_000);
 
     it('a file name that could mislead the user is not offered', async () => {
-      const { q } = await blockedOn('May I?', done('src/a/x'), 'lib/a\u202egpj.<b>');
+      const { q } = await blockedOn('May I?', done('src/a/x'), process.platform === 'win32' ? 'lib/a\u202egpj.b' : 'lib/a\u202egpj.<b>'); // no <> in a Windows name
       expect(q).toMatchObject({ options: [], choices: [] });
     }, 60_000);
 

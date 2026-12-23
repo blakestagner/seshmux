@@ -2,9 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ipcPath } from '../../server/lib/ipc';
 import { requestLead } from '../../server/lib/bridge/lead-socket';
 import { _resetPlansForTest, approvePlan } from '../../server/lib/plans';
 import type { PlanAgent } from '../../server/lib/run-spec';
@@ -69,7 +71,11 @@ describe('the server that may act', () => {
       socketPath: sock, onRequest: async () => 'one', onOwned: () => void owned++, settleMs: 10, ready: new Promise<void>((r) => (done = r)),
     });
     open.push(one);
-    await until(() => existsSync(sock));
+    // Listening. A named pipe on Windows is not a file, so connect to it.
+    await until(() => new Promise((r) => {
+      const probe = net.connect(ipcPath(sock), () => (probe.destroy(), r(true)));
+      probe.on('error', () => r(false));
+    }));
     const answer = ask(); // a lead that asks now waits for the answer
     await new Promise((r) => setTimeout(r, 200));
     expect([one.whyNot(), owned]).toEqual([expect.stringMatching(/still starting/), 0]);
