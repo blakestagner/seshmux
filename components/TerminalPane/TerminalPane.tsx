@@ -338,14 +338,25 @@ export default function TerminalPane({
       );
       term.open(mountRef.current);
       // The agent's TUI or tmux copies by OSC 52 when it draws the selection itself: without this, text
-      // that shows as selected was never copied. Only right after the user did something in this pane, so
-      // that text merely printed in a terminal can't fill the clipboard by itself.
-      let lastGesture = 0;
-      const gesture = () => void (lastGesture = Date.now());
-      mountRef.current.addEventListener('mouseup', gesture, true);
-      mountRef.current.addEventListener('keydown', gesture, true);
+      // that shows as selected was never copied. Text merely printed in a terminal must not fill the
+      // clipboard, so one write is taken, and only just after the user selected with the mouse (a drag, or
+      // a double click) or pressed Ctrl+C in this pane.
+      let armedAt = 0;
+      let downAt: [number, number] | null = null;
+      const arm = () => void (armedAt = Date.now());
+      mountRef.current.addEventListener('mousedown', (e) => void (downAt = [e.clientX, e.clientY]), true);
+      mountRef.current.addEventListener(
+        'mouseup',
+        (e) => {
+          const dragged = downAt && Math.abs(e.clientX - downAt[0]) + Math.abs(e.clientY - downAt[1]) > 3;
+          if (dragged || e.detail >= 2) arm();
+        },
+        true,
+      );
+      mountRef.current.addEventListener('keydown', (e) => e.ctrlKey && e.key.toLowerCase() === 'c' && arm(), true);
       term.parser.registerOscHandler(52, (data) => {
-        const text = Date.now() - lastGesture < 5000 ? osc52Text(data) : null;
+        const text = Date.now() - armedAt < 1500 ? osc52Text(data) : null;
+        armedAt = 0;
         if (text) void navigator.clipboard?.writeText(text).catch(() => {});
         return true;
       });
