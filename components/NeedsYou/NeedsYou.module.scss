@@ -4,7 +4,6 @@
 .needs {
   flex-shrink: 0;
   max-width: 900px;
-  --card-title: var(--text-dim);
   container-type: inline-size; // the rows go by the list's width, not the window's
 }
 

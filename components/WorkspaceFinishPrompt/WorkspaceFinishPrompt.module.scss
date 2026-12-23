@@ -50,3 +50,8 @@
   @include t-row;
   margin-bottom: 12px;
 }
+
+.result {
+  margin-bottom: 14px;
+  user-select: text; // it may name what to run by hand
+}

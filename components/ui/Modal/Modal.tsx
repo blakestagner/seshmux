@@ -60,6 +60,11 @@ function Dialog({ onClose, title, wide, children }: Omit<ModalProps, 'open'>) {
     };
   }, [opener]);
 
+  // A dialog that changed into another view may have removed the button that had the focus.
+  useEffect(() => {
+    if (!panelRef.current!.contains(document.activeElement)) panelRef.current!.focus();
+  }, [title]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();

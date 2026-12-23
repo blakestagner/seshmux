@@ -23,6 +23,8 @@
   flex-direction: column;
   overflow: hidden;
   outline: none; // it has the focus only until the first Tab
+  // Labels and notes here are read, not decoration: the faint grey is under 4.5:1.
+  --text-faint: var(--text-dim);
 }
 
 .wide { width: 900px; }
@@ -38,7 +40,9 @@
 
 .title {
   @include t-heading;
-  margin-right: auto;
+  margin: 0 auto 0 0; // no browser margins around a heading
+  min-width: 0;
+  overflow-wrap: anywhere; // a file path
 }
 
 .body {

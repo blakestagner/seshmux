@@ -142,10 +142,10 @@
   --text: #1d1d21;
   --text-dim: #66666e; // 4.5:1 also on --bg
   --text-faint: #9a9aa1;
-  --live: #2f9e63; // design --ok
+  --live: #1b6c40; // design --ok, darker for 4.5:1 as small text
   --waiting: #b45309; // amber kept as-is (no design waiting sample)
   --done: #9a9aa1; // design idle dot uses --faint
-  --hot: #ae4a3d; // design --bad, darker for 4.5:1 as small text
+  --hot: #a34337; // design --bad, darker for 4.5:1 as small text
   // Diff view row tints — slightly stronger than dark: pale tints wash out on white.
   --diff-add-bg: rgba(47, 158, 99, 0.14);
   --diff-del-bg: rgba(193, 88, 74, 0.14);

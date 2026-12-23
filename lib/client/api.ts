@@ -731,7 +731,8 @@ export type WorkspaceFinishMode = 'merge' | 'keep' | 'discard';
 
 // force is discard-only — set true after the caller's own typed "discard"
 // confirm. The server independently refuses a dirty discard without it.
-export function finishWorkspace(dir: string, mode: WorkspaceFinishMode, force = false): Promise<{ ok: boolean }> {
+// hooksNote = something about git hooks that did not run, for the user to read.
+export function finishWorkspace(dir: string, mode: WorkspaceFinishMode, force = false): Promise<{ ok: boolean; hooksNote?: string }> {
   return req('/api/workspaces', { method: 'DELETE', body: JSON.stringify({ dir, mode, force }) });
 }
 

@@ -6,6 +6,7 @@
 import { useState } from 'react';
 import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
+import Notice from '../ui/Notice/Notice';
 import TextInput from '../ui/TextInput/TextInput';
 import OptionRow from '../ui/OptionRow/OptionRow';
 import ReviewResult from '../ReviewResult/ReviewResult';
@@ -21,6 +22,8 @@ export type WorkspaceFinishPromptProps = {
   task?: Task; // the saved task this workspace belongs to
   blocked?: string; // why it can't be finished now; then nothing is offered
   note?: string; // something to know before choosing
+  // Set once it is finished and there is something to read about it: only that shows, until closed.
+  result?: string;
   // force is true only for a discard past the typed-confirm gate (dirty tree) —
   // the caller passes it straight through to the server's own dirty guard.
   onFinish: (mode: WorkspaceFinishMode, force: boolean) => void;
@@ -38,6 +41,7 @@ export default function WorkspaceFinishPrompt({
   task,
   blocked,
   note,
+  result,
   onFinish,
   onClose,
 }: WorkspaceFinishPromptProps) {
@@ -47,6 +51,20 @@ export default function WorkspaceFinishPrompt({
   if (!open) return null;
 
   const discardReady = !dirty || confirmText.trim().toLowerCase() === CONFIRM_WORD;
+
+  if (result) {
+    return (
+      <Modal open title="Workspace finished" onClose={onClose}>
+        <div className={styles.meta}>{branch}</div>
+        <Notice tone="warning" className={styles.result}>
+          {result}
+        </Notice>
+        <div className={styles.foot}>
+          <Button onClick={onClose}>Close</Button>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal open title="Finish workspace" onClose={() => !busy && onClose()}>

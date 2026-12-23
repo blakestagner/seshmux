@@ -15,7 +15,7 @@ export type ButtonProps = {
   onClick?: MouseEventHandler<HTMLButtonElement>;
   children?: ReactNode;
   // aria-disabled looks off but can still be reached, to read why. The caller ignores the click.
-} & Pick<AriaAttributes, 'aria-controls' | 'aria-current' | 'aria-describedby' | 'aria-disabled' | 'aria-expanded'>;
+} & Pick<AriaAttributes, 'aria-label' | 'aria-controls' | 'aria-current' | 'aria-describedby' | 'aria-disabled' | 'aria-expanded'>;
 
 export default function Button({ variant = 'default', disabled, title, className, onClick, children, ...aria }: ButtonProps) {
   return (

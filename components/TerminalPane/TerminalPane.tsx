@@ -850,22 +850,31 @@ export default function TerminalPane({
     setFinishOpen(true);
   }
 
+  // What to read about a finished one. Its tab stays until that is closed.
+  const [finishResult, setFinishResult] = useState<string>();
+
   async function handleFinish(mode: WorkspaceFinishMode, force: boolean) {
     if (!wsRecord || finishBusy) return;
     setFinishBusy(true);
     setFinishError(null);
     try {
-      await finishWorkspace(wsRecord.dir, mode, force);
+      const { hooksNote } = await finishWorkspace(wsRecord.dir, mode, force);
       // You merged it, so it is done. Its worktree is gone, so it has no other way forward.
       if (mode === 'merge' && finishTask) await updateTask(finishTask.id, { state: 'done' }).catch(() => {});
-      setFinishOpen(false);
-      dispatch({ type: 'closeTab', id: 'term-' + ptyId });
+      if (hooksNote) setFinishResult(hooksNote);
+      else closeFinished();
     } catch (e) {
       // merge conflict etc — surfaced in the prompt, worktree/branch/record survive.
       setFinishError((e as Error).message || 'finish failed');
     } finally {
       setFinishBusy(false);
     }
+  }
+
+  function closeFinished() {
+    setFinishOpen(false);
+    setFinishResult(undefined);
+    dispatch({ type: 'closeTab', id: 'term-' + ptyId });
   }
 
   async function runBridge(start: (p: string, s: string) => Promise<BridgeStart>) {
@@ -1149,6 +1158,7 @@ export default function TerminalPane({
             <Button
               variant="chip"
               className={styles.finishBtn}
+              aria-label="Finish workspace" // its text is only a sign
               disabled={wsRecord.external}
               title={
                 wsRecord.external
@@ -1162,13 +1172,14 @@ export default function TerminalPane({
           </span>
         ) : null}
       </div>
-      {wsRecord && !wsRecord.external ? (
+      {finishResult || (wsRecord && !wsRecord.external) ? (
         <WorkspaceFinishPrompt
           open={finishOpen}
           branch={branch ?? ''}
           filesChanged={wsRecord?.filesChanged ?? 0}
           busy={finishBusy}
           error={finishError}
+          result={finishResult}
           task={finishTask}
           blocked={finishBlocked}
           note={
@@ -1180,6 +1191,7 @@ export default function TerminalPane({
           }
           onFinish={handleFinish}
           onClose={() => {
+            if (finishResult) return closeFinished();
             setFinishOpen(false);
             setFinishError(null);
           }}

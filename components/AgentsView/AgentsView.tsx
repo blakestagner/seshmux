@@ -297,7 +297,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const [newLeadFor, setNewLeadFor] = useState<{ id: string; name: string } | null>(null);
   const [planFor, setPlanFor] = useState<{ id: string; name: string } | null>(null);
   // Finishing a shared branch: the same prompt and route as any other workspace.
-  const [finish, setFinish] = useState<{ plan: Plan; filesChanged: number; busy?: boolean; error?: string } | null>(null);
+  const [finish, setFinish] = useState<{ plan: Plan; filesChanged: number; busy?: boolean; error?: string; result?: string } | null>(null);
   async function openFinish(plan: Plan) {
     // Fresh count: it decides whether discarding needs a typed confirmation.
     const ws = (await listWorkspaces(plan.projectId)).find((w) => w.dir === plan.dir);
@@ -308,9 +308,9 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     if (!finish || finish.busy) return;
     setFinish({ ...finish, busy: true, error: undefined });
     try {
-      await finishWorkspace(finish.plan.dir!, mode, force);
+      const { hooksNote } = await finishWorkspace(finish.plan.dir!, mode, force);
       setPlans((cur) => cur.map((p) => (p === finish.plan ? { ...p, branch: undefined, dir: undefined } : p)));
-      setFinish(null);
+      setFinish(hooksNote ? { ...finish, busy: false, error: undefined, result: hooksNote } : null);
     } catch (e) {
       setFinish({ ...finish, busy: false, error: e instanceof Error ? e.message : 'could not finish it' });
     }
@@ -398,6 +398,23 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
 
   const projects = visibleProjects(state.projects);
   const taskModal = modal ? <TaskModal projects={projects} tasks={tasks ?? []} {...modal} onStart={startNew} onClose={() => setModal(null)} /> : null;
+  const finishModal = finish ? (
+    <WorkspaceFinishPrompt
+      open
+      branch={finish.plan.branch!}
+      filesChanged={finish.filesChanged}
+      busy={finish.busy}
+      error={finish.error}
+      result={finish.result}
+      note={
+        tasks?.some((t) => t.base === finish.plan.branch && t.state === 'started')
+          ? 'Some tasks are not merged into this branch yet. They would be left out.'
+          : undefined
+      }
+      onFinish={(mode, force) => void doFinish(mode, force)}
+      onClose={() => setFinish(null)}
+    />
+  ) : null;
   const notice = (
     <>
       {offline ? <Notice tone="warning">The connection to seshmux is lost. Trying again… What you see here may be out of date.</Notice> : null}
@@ -516,6 +533,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         ) : null}
         {tasks ? leadPicker : null}
         {taskModal}
+        {finishModal}
       </div>
     );
   }
@@ -1028,22 +1046,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           onClose={() => setAsk(null)}
         />
       ) : null}
-      {finish ? (
-        <WorkspaceFinishPrompt
-          open
-          branch={finish.plan.branch!}
-          filesChanged={finish.filesChanged}
-          busy={finish.busy}
-          error={finish.error}
-          note={
-            tasks?.some((t) => t.base === finish.plan.branch && t.state === 'started')
-              ? 'Some tasks are not merged into this branch yet. They would be left out.'
-              : undefined
-          }
-          onFinish={(mode, force) => void doFinish(mode, force)}
-          onClose={() => setFinish(null)}
-        />
-      ) : null}
+      {finishModal}
       {notice}
       <div className={styles.toolbar}>
         <Button variant="primary" disabled={!projects.length} onClick={newTask}>
