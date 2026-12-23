@@ -236,6 +236,15 @@ export function stagesOf(run: Run): StageView[] {
   });
 }
 
+/** The columns of the Stages layout: where the lead plans, the stages this plan uses, and the end. */
+export function stageColumns(run: Run): { stage: Stage | 'plan'; label: string }[] {
+  return [
+    { stage: 'plan', label: 'Plan' },
+    ...stagesOf(run).map(({ stage, label }) => ({ stage, label })),
+    { stage: 'ready', label: LABEL.ready },
+  ];
+}
+
 export interface CheckRow {
   check: PlanCheck;
   state: 'passed' | 'failed' | 'accepted' | 'not run';

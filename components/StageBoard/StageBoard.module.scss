@@ -1,0 +1,124 @@
+@use '../../styles/typography' as *;
+
+.stages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.matrix {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(140px, 1fr); // a narrow screen scrolls sideways
+  overflow-x: auto;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.now {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+
+  .head {
+    color: var(--accent);
+  }
+}
+
+.head {
+  @include t-section;
+  padding: 0 2px;
+}
+
+.note {
+  @include t-meta;
+  padding: 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.single {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 6px;
+}
+
+.singles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+
+  > * {
+    width: 220px;
+    max-width: 100%;
+  }
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  > svg {
+    flex: 0 0 auto;
+  }
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--accent);
+  }
+}
+
+.name {
+  @include t-row;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.back {
+  @include t-meta;
+  color: var(--hot);
+}
+
+.badge {
+  @include t-badge-count;
+  min-width: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--hot);
+  color: var(--accent-contrast);
+  text-align: center;
+}
+
+.legend {
+  @include t-meta;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 0 6px;
+}
+
+.key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

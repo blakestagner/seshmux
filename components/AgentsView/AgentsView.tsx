@@ -56,6 +56,9 @@ import NeedsYou from '../NeedsYou/NeedsYou';
 import ReviewResult from '../ReviewResult/ReviewResult';
 import RunDialog, { type RunAsk } from '../RunStrip/RunDialog';
 import RunStrip from '../RunStrip/RunStrip';
+import StageBoard from '../StageBoard/StageBoard';
+import Segmented from '../ui/Segmented/Segmented';
+import { LAYOUT_KEY, toLayout } from '../../lib/client/board-stages';
 import { replacesLead } from '../../lib/client/promote';
 import AgentDetails from '../AgentDetails/AgentDetails';
 import LessonsModal from '../AgentDetails/LessonsModal';
@@ -100,7 +103,7 @@ const RETRY_MS = 2000;
 const QUIET_MS = 3 * 60_000;
 
 const PROJECT_KEY = 'seshmux-agents-project';
-
+const LAYOUTS = [{ id: 'board', label: 'Board' }, { id: 'stages', label: 'Stages' }];
 
 function ago(ts: number | null, now: number): string | null {
   if (!ts) return null;
@@ -418,6 +421,12 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     </span>
   ) : null;
   const newTask = () => setModal({ projectId: suggestProject(filter, items, projects) });
+
+  const [layout, setLayout] = useState(() => toLayout(localStorage.getItem(LAYOUT_KEY)));
+  const pickLayout = (id: string) => {
+    setLayout(toLayout(id));
+    localStorage.setItem(LAYOUT_KEY, id);
+  };
 
   const pickProject = (id: string) => {
     setSavedProject(id);
@@ -751,6 +760,26 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     );
   };
 
+  const renderStages = (projectId: string, cards: BoardItem[]) => {
+    const run = runs.find((r) => r.projectId === projectId);
+    const inStages = (i: BoardItem) => !!run && !!i.task && isManaged([run], i.task);
+    return (
+      <>
+        {/* A closed lead has buttons of its own, so it stays a full card. */}
+        <div className={styles.lead}>{cards.filter((c) => c.closedLead).map(renderItem)}</div>
+        <StageBoard
+          items={cards.filter((c) => !c.closedLead)}
+          run={run}
+          colors={colors}
+          sentBack={(id) => numbers[id]?.sentBack ?? 0}
+          needs={(i) => needs.some((n) => (i.task ? n.taskId === i.task.id : n.id === i.id))}
+          onSelect={(i) => (i.task ? setDetailsFor({ task: i.task, ptyId: i.agent?.ptyId }) : openCard(i.agent!.ptyId))}
+        />
+        {renderDone(projectId, cards.filter((c) => c.column === 'done' && !inStages(c)))}
+      </>
+    );
+  };
+
   const renderAgent = (id: string, card: AgentCardData, column: BoardColumn, task?: Task) => {
     const items = (card.sessionId && activity[card.sessionId]) || [];
     const thought = items.filter((i) => i.kind !== 'tool').pop();
@@ -922,6 +951,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           New task
         </Button>
         {leadPicker}
+        <Segmented className={styles.layout} options={LAYOUTS} value={layout} onChange={pickLayout} />
         <label className={styles.filter}>
           <span>Project</span>
           <Select
@@ -971,6 +1001,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             </Button>
           </div>
           {runs.filter((r) => r.projectId === board.id).map(renderRun)}
+          {layout === 'stages' ? renderStages(board.id, board.cards) : <>
           <div className={styles.lead}>{board.cards.filter((c) => c.column === 'lead').map(renderItem)}</div>
           <div className={styles.board}>
             {COLUMNS.map((col) => {
@@ -989,6 +1020,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             })}
           </div>
           {renderDone(board.id, board.cards.filter((c) => c.column === 'done'))}
+          </>}
         </section>
       ))}
     </div>
