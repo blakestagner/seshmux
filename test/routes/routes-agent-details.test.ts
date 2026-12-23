@@ -1,13 +1,14 @@
 // /api/tasks/:id/details, /api/tasks/numbers, /api/lessons. Hermetic: tmp config dir, tmp transcript.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import Fastify from 'fastify';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import taskRoutes, { type TaskRouteDeps } from '../../server/routes/tasks';
 import { _resetTasksForTest, addTask, updateTask } from '../../server/lib/tasks';
 import { _resetRunsForTest } from '../../server/lib/runs';
-import { _resetSessionStatsForTest, claudeSessionStats } from '../../server/lib/store/session-stats';
+import { sessionResolver, type ResolverDeps } from '../../server/lib/agent-details';
+import { _resetSessionStatsForTest, claudeSessionStats } from '../../server/lib/providers/claude-session-stats';
 
 let dir: string;
 let prev: string | undefined;
@@ -156,7 +157,134 @@ describe('recent tool calls', () => {
   });
 });
 
+describe('a growing transcript', () => {
+  const call = (i: number, name = 'Read') =>
+    line({ type: 'assistant', message: { id: `m${i}`, role: 'assistant', usage: { output_tokens: 10 }, content: [{ type: 'tool_use', id: `t${i}`, name, input: { file_path: `/é${i}` } }] } });
+
+  it('is read once by calls that overlap', async () => {
+    const first = claudeSessionStats(transcript);
+    expect(claudeSessionStats(transcript)).toBe(first);
+    await first;
+    const later = claudeSessionStats(transcript);
+    expect(later).not.toBe(first);
+    await later;
+  });
+
+  it('is read only where it grew', async () => {
+    writeFileSync(transcript, `${call(1)}\n`);
+    expect((await claudeSessionStats(transcript)).toolCalls).toBe(1);
+    const fd = openSync(transcript, 'r+'); // spoils what was counted: a second read of it would show
+    writeSync(fd, 'x'.repeat(20), 0);
+    closeSync(fd);
+    appendFileSync(transcript, `${call(2)}\n`);
+    expect(await claudeSessionStats(transcript)).toMatchObject({ toolCalls: 2, turns: 2, tokens: 20 });
+  });
+
+  it('counts a line split across reads once, even inside a character', async () => {
+    const bytes = Buffer.from(call(2));
+    const cutAt = bytes.indexOf(Buffer.from('é')) + 1;
+    writeFileSync(transcript, `${call(1)}\n`);
+    appendFileSync(transcript, bytes.subarray(0, cutAt));
+    expect((await claudeSessionStats(transcript)).toolCalls).toBe(1);
+    appendFileSync(transcript, bytes.subarray(cutAt)); // whole, but no newline yet
+    expect((await claudeSessionStats(transcript)).recent[0].summary).toBe('/é2');
+    appendFileSync(transcript, `\n${call(3)}`);
+    expect(await claudeSessionStats(transcript)).toMatchObject({ toolCalls: 3, turns: 3 });
+  });
+
+  it('starts over when the file shrank or is another file', async () => {
+    writeFileSync(transcript, `${call(1)}\n${call(2)}\n`);
+    expect((await claudeSessionStats(transcript)).toolCalls).toBe(2);
+    writeFileSync(transcript, `${call(3, 'Edit')}\n`);
+    expect((await claudeSessionStats(transcript)).byTool).toEqual([{ name: 'Edit', count: 1 }]);
+    const next = `${transcript}.new`;
+    writeFileSync(next, `${call(4, 'Bash')}\n${call(5, 'Bash')}\n${call(6, 'Bash')}\n`);
+    renameSync(next, transcript);
+    expect((await claudeSessionStats(transcript)).byTool).toEqual([{ name: 'Bash', count: 3 }]);
+  });
+});
+
+describe('secrets in recent tool calls', () => {
+  const summary = async (command: string) => {
+    _resetSessionStatsForTest();
+    writeFileSync(transcript, line({ type: 'assistant', message: { id: 'm', role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command } }] } }));
+    return (await claudeSessionStats(transcript)).recent[0].summary;
+  };
+
+  it.each([
+    ['TOKEN=abc123 curl x', 'TOKEN=••• curl x'],
+    ['DB_PASSWORD="two words" API_KEY=\'k k\' run', 'DB_PASSWORD=••• API_KEY=••• run'],
+    ['cli --api-key=abc --client-secret abc --passwd "a b" -v', 'cli --api-key=••• --client-secret ••• --passwd ••• -v'],
+    ['curl -H "Authorization: Bearer xyz.123" u', 'curl -H "Authorization: Bearer •••" u'],
+    ['curl "https://x.test/?access_token=abc&page=2"', 'curl "https://x.test/?access_token=•••&page=2"'],
+    ['echo sk-ant-abc123def456 ghp_abcdefgh1234', 'echo ••• •••'],
+    ['echo github_pat_11ABCDE_xyz xoxb-1234-abcd AKIAABCDEFGHIJKLMNOP', 'echo ••• ••• •••'],
+    ['NODE_ENV=test npm run task-runner --grep auth', 'NODE_ENV=test npm run task-runner --grep auth'],
+  ])('masks %s', async (command, shown) => {
+    expect(await summary(command)).toBe(shown);
+  });
+
+  it('masks before cutting', async () => {
+    expect(await summary(`${'a'.repeat(100)} sk-${'z'.repeat(60)}`)).toBe(`${'a'.repeat(100)} •••`);
+  });
+});
+
+describe('finding the session of a task', () => {
+  const task = { id: 't', dir: '/wt/x', provider: 'claude' } as Parameters<ReturnType<typeof sessionResolver>>[0];
+  const entry = (over: object = {}) => ({ ptyId: 'pty-1', tmuxName: null, provider: 'claude' as const, cwd: '/wt/x', startedAt: 1, ...over });
+
+  function setup() {
+    const state = { entries: [] as ReturnType<typeof entry>[], found: {} as { projectId?: string; sessionId?: string }, now: 0, scans: 0 };
+    const providers = async () => [{ id: 'claude', sessionStats: async () => null, scanProjects: async () => [{ id: 'proj', path: '/wt/x' }] }];
+    const resolve = sessionResolver({
+      entries: async () => state.entries,
+      providers: providers as unknown as ResolverDeps['providers'],
+      byCwd: async () => (state.scans++, state.found),
+      now: () => state.now,
+    });
+    return { state, resolve };
+  }
+
+  it('takes the session of the ledger without listing the repo', async () => {
+    const { state, resolve } = setup();
+    state.entries = [entry({ sessionId: 's1' })];
+    expect(await resolve(task)).toEqual({ projectId: 'proj', sessionId: 's1' });
+    expect(state.scans).toBe(0);
+  });
+
+  it('remembers an answer until the agent or the folder changes', async () => {
+    const { state, resolve } = setup();
+    state.entries = [entry()];
+    state.found = { projectId: 'proj', sessionId: 'old' };
+    await resolve(task);
+    state.now = 60_000;
+    expect(await resolve(task)).toEqual({ projectId: 'proj', sessionId: 'old' });
+    expect(state.scans).toBe(1);
+    state.entries = [entry({ ptyId: 'pty-2', startedAt: 2 })];
+    await resolve(task);
+    await resolve({ ...task, dir: '/wt/y' });
+    expect(state.scans).toBe(3);
+  });
+
+  it('remembers a miss only briefly', async () => {
+    const { state, resolve } = setup();
+    expect(await resolve(task)).toBeNull();
+    state.found = { projectId: 'proj', sessionId: 's' };
+    state.now = 9_000;
+    expect(await resolve(task)).toBeNull();
+    state.now = 10_000;
+    expect(await resolve(task)).toEqual({ projectId: 'proj', sessionId: 's' });
+    expect(state.scans).toBe(2);
+  });
+});
+
 describe('GET /api/tasks/numbers', () => {
+  it('keeps the reviews of a task whose agent has no transcript counts', async () => {
+    const t = await make({ provider: 'codex' });
+    await updateTask(t.id, { dir: '/wt/codex', review: review({ earlier: [{ commit: 'c1', problems: ['a'] }] }) });
+    expect((await app()('/api/tasks/numbers')).body).toEqual({ [t.id]: { toolCalls: 0, sentBack: 2, uncounted: true } });
+  });
+
   it('has the numbers of tasks with a transcript only, and is not taken for a task id', async () => {
     const a = await make();
     const b = await make();

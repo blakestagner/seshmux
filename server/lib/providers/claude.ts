@@ -24,7 +24,7 @@ import {
   readForward,
 } from '../store/transcript';
 import { listSubagentNodes, parseSubagentDetail } from '../store/subagents';
-import { claudeSessionStats, type SessionStats } from '../store/session-stats';
+import { claudeSessionStats } from './claude-session-stats';
 import { readActivity, toolLabel, type ActivityItem } from '../store/activity';
 import { teamRoster, teamByLeadSession } from '../store/teams-store';
 import { loadNeedsInputPatterns } from './manifest';
@@ -61,6 +61,7 @@ import type {
   StatusHookSupport,
   SubagentSupport,
   TeamSupport,
+  SessionStats,
 } from './types';
 
 const CLAUDE_BIN = 'claude';

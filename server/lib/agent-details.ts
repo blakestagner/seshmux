@@ -6,6 +6,7 @@ import { readEntries } from './live-ledger';
 import { getProviders, type ProviderId, type SessionStats } from './providers/types';
 import { readHead } from './review';
 import { readReport } from './run-report';
+import { derivedWorkspaceParent, worktreeParent } from './store/scan';
 import type { Run } from './runs';
 import type { Task } from './tasks';
 import { defaultResolveSessionForCwd } from '../routes/term';
@@ -27,7 +28,8 @@ export type AgentDetails = {
   };
   work?: AgentWork; // what its branch changed; unset for a task that never had one
 };
-export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number; files?: number }>;
+// uncounted = no transcript counts for this agent (Codex): toolCalls is only a placeholder 0.
+export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number; files?: number; uncounted?: true }>;
 
 export interface DetailDeps {
   /** The session of a task's agent: where its transcript is. null = none is known. */
@@ -78,18 +80,57 @@ export function runPart(task: Task, run: Run | undefined): AgentDetails['run'] {
   };
 }
 
-export const defaultDetailDeps: DetailDeps = {
-  readHead,
-  async resolveSession(task) {
+type Session = { projectId: string; sessionId: string };
+const MISS_MS = 10_000; // a new agent's session shows up a little after it starts
+const MEMO_MAX = 2000;
+
+export interface ResolverDeps {
+  entries: typeof readEntries;
+  providers: typeof getProviders;
+  byCwd: (cwd: string) => Promise<{ projectId?: string; sessionId?: string }>; // scans the whole repo
+  now: () => number;
+}
+
+/** Where a task's transcript is, remembered per task: the board asks every few seconds. */
+export function sessionResolver(over: Partial<ResolverDeps> = {}): DetailDeps['resolveSession'] {
+  const d: ResolverDeps = { entries: readEntries, providers: getProviders, byCwd: defaultResolveSessionForCwd, now: Date.now, ...over };
+  const memo = new Map<string, { key: string; value: Session | null; until: number }>();
+
+  /** The ledger names the session, so only its project is left to find: no sessions are listed. */
+  async function projectOf(task: Task, sessionId: string): Promise<Session | null> {
+    const p = (await d.providers()).find((x) => x.id === task.provider);
+    if (!p?.sessionStats) return null;
+    const path = derivedWorkspaceParent(task.dir!) ?? (await worktreeParent(task.dir!)) ?? task.dir;
+    const project = (await p.scanProjects().catch(() => [])).find((x) => x.path === path);
+    return project ? { projectId: project.id, sessionId } : null;
+  }
+
+  return async (task) => {
     if (!task.dir) return null;
     // The ledger knows the exact session of the agent that ran in this folder; the newest wins.
-    const mine = (await readEntries().catch(() => []))
-      .filter((e) => e.cwd === task.dir && e.sessionId && e.provider === task.provider)
-      .sort((a, b) => b.startedAt - a.startedAt)[0];
-    const found = await defaultResolveSessionForCwd(task.dir);
-    const sessionId = mine?.sessionId ?? found.sessionId;
-    return found.projectId && sessionId ? { projectId: found.projectId, sessionId } : null;
-  },
+    const ran = (await d.entries().catch(() => []))
+      .filter((e) => e.cwd === task.dir && e.provider === task.provider)
+      .sort((a, b) => b.startedAt - a.startedAt);
+    const sessionId = ran.find((e) => e.sessionId)?.sessionId;
+    // A new agent, a newly bound session or another folder makes the remembered answer out of date.
+    const key = [task.provider, task.dir, ran[0]?.ptyId, ran[0]?.startedAt, sessionId].join('\0');
+    const hit = memo.get(task.id);
+    if (hit && hit.key === key && (hit.value || d.now() < hit.until)) return hit.value;
+    let value: Session | null;
+    if (sessionId) value = await projectOf(task, sessionId);
+    else {
+      const found = await d.byCwd(task.dir);
+      value = found.projectId && found.sessionId ? { projectId: found.projectId, sessionId: found.sessionId } : null;
+    }
+    if (memo.size >= MEMO_MAX) memo.clear();
+    memo.set(task.id, { key, value, until: d.now() + MISS_MS });
+    return value;
+  };
+}
+
+export const defaultDetailDeps: DetailDeps = {
+  readHead,
+  resolveSession: sessionResolver(),
   async statsOf(provider, projectId, sessionId) {
     const p = (await getProviders()).find((x) => x.id === provider);
     return (await p?.sessionStats?.(projectId, sessionId)) ?? null;
@@ -128,7 +169,7 @@ export async function agentDetails(task: Task, run: Run | undefined, deps: Detai
   return out;
 }
 
-/** For every task with a transcript. One broken task is left out, never an error. */
+/** For every task with something to count. One broken task is left out, never an error. */
 export async function agentNumbers(tasks: Task[], deps: DetailDeps, limit = 4): Promise<AgentNumbers> {
   const out: AgentNumbers = {};
   const todo = tasks.filter((t) => t.dir);
@@ -136,11 +177,18 @@ export async function agentNumbers(tasks: Task[], deps: DetailDeps, limit = 4): 
   const worker = async () => {
     for (let t = todo[next++]; t; t = todo[next++]) {
       try {
-        const stats = await statsFor(t, deps);
-        if (!stats) continue;
+        const stats = await statsFor(t, deps).catch(() => null);
         // Asked in its own folder: a worktree that is gone simply has no count.
         const files = await changedCount(t.dir!, t).catch(() => undefined);
-        out[t.id] = { toolCalls: stats.toolCalls, sentBack: reviewsOf(t).sentBack, ...(files === undefined ? {} : { files }) };
+        // Reviews and changed files do not come from the transcript, so they show without one.
+        const { sentBack } = reviewsOf(t);
+        if (!stats && !sentBack && !files) continue;
+        out[t.id] = {
+          toolCalls: stats?.toolCalls ?? 0,
+          sentBack,
+          ...(files === undefined ? {} : { files }),
+          ...(stats ? {} : { uncounted: true as const }),
+        };
       } catch {
         /* this task has no numbers */
       }

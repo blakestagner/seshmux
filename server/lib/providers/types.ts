@@ -9,16 +9,25 @@ import type { UsageSummary } from '../store/usage';
 import type { CustomizationScanners, CustomizationScope } from './customizations';
 import type { TeamInfo } from '../store/teams-store';
 import type { ActivityItem } from '../store/activity';
-import type { SessionStats } from '../store/session-stats';
 
 export type { ActivityItem } from '../store/activity';
-export type { SessionStats } from '../store/session-stats';
 export type { Ctx, Msg } from '../store/transcript';
 export type { Project, ProviderId, SessionMeta } from '../store/scan';
 export type { SearchHit, SearchOpts } from '../store/search';
 export type { UsageSummary } from '../store/usage';
 export type { CustomizationItem, CustomizationScanners, CustomizationScope } from './customizations';
 export type { TeamInfo, TeamMemberInfo } from '../store/teams-store';
+
+/** What one agent session did, for the Agents board. */
+export interface SessionStats {
+  toolCalls: number;
+  turns: number;
+  tokens: number | null;
+  byTool: { name: string; count: number }[]; // most used first, at most 8
+  startedAt: number | null;
+  lastAt: number | null;
+  recent: { at: number | null; name: string; summary: string }[]; // the last tool calls, newest first
+}
 
 export interface DetectResult {
   found: boolean;
