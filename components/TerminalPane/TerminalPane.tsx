@@ -340,20 +340,33 @@ export default function TerminalPane({
       // The agent's TUI or tmux copies by OSC 52 when it draws the selection itself: without this, text
       // that shows as selected was never copied. Text merely printed in a terminal must not fill the
       // clipboard, so one write is taken, and only just after the user selected with the mouse (a drag, or
-      // a double click) or pressed Ctrl+C in this pane.
+      // a double click), or pressed Ctrl+C on that selection, while the program has the mouse.
       let armedAt = 0;
+      let selected = false; // the user selected with the mouse and pressed no other key since
       let downAt: [number, number] | null = null;
+      // Only while the program has the mouse: otherwise xterm holds the selection and copies it itself.
+      const theirs = () => term?.modes.mouseTrackingMode !== 'none';
       const arm = () => void (armedAt = Date.now());
       mountRef.current.addEventListener('mousedown', (e) => void (downAt = [e.clientX, e.clientY]), true);
       mountRef.current.addEventListener(
         'mouseup',
         (e) => {
           const dragged = downAt && Math.abs(e.clientX - downAt[0]) + Math.abs(e.clientY - downAt[1]) > 3;
-          if (dragged || e.detail >= 2) arm();
+          selected = theirs() && (!!dragged || e.detail >= 2);
+          if (selected) arm();
         },
         true,
       );
-      mountRef.current.addEventListener('keydown', (e) => e.ctrlKey && e.key.toLowerCase() === 'c' && arm(), true);
+      mountRef.current.addEventListener(
+        'keydown',
+        (e) => {
+          if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+          // Ctrl+C copies such a selection. Without one it is an interrupt, and arms nothing.
+          if (selected && theirs() && e.ctrlKey && e.key.toLowerCase() === 'c') arm();
+          selected = false;
+        },
+        true,
+      );
       term.parser.registerOscHandler(52, (data) => {
         const text = Date.now() - armedAt < 1500 ? osc52Text(data) : null;
         armedAt = 0;
