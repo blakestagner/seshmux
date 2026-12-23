@@ -78,7 +78,8 @@ export function lessonsOf(run: Run, tasks: Task[], extra: { notChecked?: string[
     failures.set(id, (failures.get(id) ?? 0) + 1);
   }
   const asked = (by: string) =>
-    run.decisions.filter((d) => d.by === by).map((d) => `${short(d.question)} Answer: ${short(d.answer)}${d.why ? ` Why: ${short(d.why)}` : ''}`);
+    // Newest first: when the section runs out of room, the oldest questions are the ones to lose.
+    run.decisions.filter((d) => d.by === by).reverse().map((d) => `${short(d.question)} Answer: ${short(d.answer)}${d.why ? ` Why: ${short(d.why)}` : ''}`);
   const reviews = Object.entries(run.taskIds).flatMap(([key, id]) => {
     const earlier = tasks.find((t) => t.id === id)?.review?.earlier;
     return earlier?.length ? `${nameOf(run, key)} ${earlier.length + 1}` : [];
