@@ -1,9 +1,9 @@
 // Durable JSON store: atomic temp+rename write, serialized in-process update
-// queue, parse-failure-tolerant read. Shared by live-ledger.ts (this plan) and
+// queue, parse-failure-tolerant read. An update never replaces what it could not read. Shared by live-ledger.ts (this plan) and
 // scratch-store.ts (scratch-terminal plan). NOT multi-process safe — each file
 // must have exactly one owning server process (both consumers qualify).
 
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
@@ -13,6 +13,7 @@ export interface JsonStore<T> {
   /**
    * Serialized read-modify-write; the returned value is what is on disk afterwards.
    * A result identical to what is already stored skips the write (no file churn).
+   * Rejects when the file is there but can't be read. A corrupt one is first copied to <path>.corrupt.
    */
   update(fn: (cur: T) => T | Promise<T>): Promise<T>;
   /** Serialized atomic write of a value the caller already computed (no read) —
@@ -31,12 +32,15 @@ export function createJsonStore<T>(filePath: string, empty: () => T): JsonStore<
 
   // The parsed value plus the exact file text it came from (null when there is no
   // readable file) — update() compares against the text to skip no-op writes.
-  async function readWithRaw(): Promise<{ value: T; raw: string | null }> {
+  // `strict` = for update(): "too many open files" must not look like an empty store, or the
+  // write after it would replace everything.
+  async function readWithRaw(strict = false): Promise<{ value: T; raw: string | null }> {
     let raw: string;
     try {
       raw = await readFile(filePath, 'utf8');
-    } catch {
-      return { value: empty(), raw: null }; // ENOENT (and any read error): startup path never throws.
+    } catch (e) {
+      if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      return { value: empty(), raw: null }; // ENOENT (and for read() any error): startup path never throws.
     }
     try {
       return { value: JSON.parse(raw) as T, raw };
@@ -45,6 +49,7 @@ export function createJsonStore<T>(filePath: string, empty: () => T): JsonStore<
       // on the next update() rather than crashing the startup path. (Self-heals even
       // on a no-op update: empty() serializes differently from the corrupt text.)
       console.error('[seshmux] json-store: corrupt file, treating as empty:', filePath, e);
+      if (strict && raw.trim()) await copyFile(filePath, `${filePath}.corrupt`);
       return { value: empty(), raw };
     }
   }
@@ -94,7 +99,7 @@ export function createJsonStore<T>(filePath: string, empty: () => T): JsonStore<
 
   function update(fn: (cur: T) => T | Promise<T>): Promise<T> {
     const run = tail.then(async () => {
-      const { value: cur, raw } = await readWithRaw();
+      const { value: cur, raw } = await readWithRaw(true);
       const next = await fn(cur);
       // Skip the temp+rename (the EPERM/EBUSY-prone path on win32) when the write
       // would reproduce the file byte-for-byte — or, with no file, when the result

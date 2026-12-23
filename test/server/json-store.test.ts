@@ -2,7 +2,7 @@
 // update queue, parse-failure-tolerant read. Each case runs against a fresh tmp
 // dir so the on-disk atomicity/torn-file mechanics are exercised for real.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createJsonStore } from '../../server/lib/json-store';
@@ -83,6 +83,30 @@ describe('createJsonStore', () => {
     await store.update((cur) => ({ items: [...cur.items, 'recovered'] }));
     expect(await store.read()).toEqual({ items: ['recovered'] });
     expect(() => JSON.parse(readFileSync(file, 'utf8'))).not.toThrow();
+  });
+
+  it('update() rejects when the file is there but cannot be read, and read() stays empty', async () => {
+    mkdirSync(file); // reading a folder fails on every platform, with another code than ENOENT
+    const store = createJsonStore<Bag>(file, empty);
+    expect(await store.read()).toEqual({ items: [] });
+    let called = false;
+    await expect(store.update((cur) => ((called = true), cur))).rejects.toThrow(/EISDIR|EPERM|EACCES/);
+    expect(called).toBe(false);
+    rmSync(file, { recursive: true });
+    expect(await store.update(() => ({ items: ['later'] }))).toEqual({ items: ['later'] }); // the queue goes on
+  });
+
+  it('keeps a copy of a corrupt file that an update replaces, and none of an empty one', async () => {
+    const store = createJsonStore<Bag>(file, empty);
+    writeFileSync(file, '');
+    await store.update(() => ({ items: ['a'] }));
+    expect(existsSync(`${file}.corrupt`)).toBe(false);
+    writeFileSync(file, '{"items": ["precious"');
+    await store.read();
+    expect(existsSync(`${file}.corrupt`)).toBe(false);
+    await store.update(() => ({ items: ['b'] }));
+    expect(readFileSync(`${file}.corrupt`, 'utf8')).toBe('{"items": ["precious"');
+    expect(await store.read()).toEqual({ items: ['b'] });
   });
 
   it('A2: 50 interleaved un-awaited updates all land (no lost update)', async () => {
