@@ -48,6 +48,8 @@ export default function PlanSpec({ spec, onChange }: PlanSpecProps) {
     set({ agents: spec.agents.map((a) => (a.key === key ? { ...a, ...patch } : a)) });
   const setCheck = (id: string, patch: Partial<PlanCheck>) =>
     set({ checks: spec.checks.map((c) => (c.id === id ? { ...c, ...patch } : c)) });
+  const setPolicy = (patch: Partial<NonNullable<RunSpec['policy']>>) =>
+    set({ policy: { autoFix: false, autoRounds: 0, ...spec.policy, ...patch } });
   const setModel = (role: ModelRole, provider: ProviderId, model: string) =>
     set({ models: { ...spec.models, [role]: { provider, model } } });
   const nameOf = (key: string) => spec.agents.find((a) => a.key === key)?.name ?? key;
@@ -270,6 +272,26 @@ export default function PlanSpec({ spec, onChange }: PlanSpecProps) {
           <span>Repair rounds before it asks you</span>
           <Select options={count(0, 5)} value={String(spec.repairRounds)} onChange={(n) => set({ repairRounds: Number(n) })} />
         </label>
+        <label className={styles.modelRow}>
+          <span>Times the run may go on by itself instead of asking you</span>
+          <Select
+            options={count(0, 5)}
+            value={String(spec.policy?.autoRounds ?? 0)}
+            onChange={(n) => setPolicy({ autoRounds: Number(n) })}
+          />
+        </label>
+        <div className={styles.dim}>When it is out of repair rounds, it takes one more without asking, this many times in all.</div>
+        <label className={styles.option}>
+          <Checkbox
+            checked={!!spec.policy?.autoFix}
+            label="Repair findings without asking"
+            onChange={(autoFix) => setPolicy({ autoFix })}
+          />
+          <span>Repair findings without asking</span>
+        </label>
+        <div className={styles.dim}>
+          When the lead recommends a repair of a finding, the run does it. This counts against the number above, so at 0 you are still asked.
+        </div>
       </section>
     </>
   );

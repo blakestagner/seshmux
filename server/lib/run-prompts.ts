@@ -34,7 +34,7 @@ function decisionLine(run: Run, d: Decision): string {
       ? `- The user sent earlier check commands back, because: ${quoted(d.why)} ${past}`
       : `- The user sent the check commands back to the harness agent. What must change, final: ${quoted(d.why)}`;
   }
-  const who = d.by === 'lead' ? 'The lead decided' : past ? 'The user answered then' : 'The user answered, final';
+  const who = d.by === 'lead' ? 'The lead decided' : d.by === 'policy' ? "The plan's policy decided" : past ? 'The user answered then' : 'The user answered, final';
   return `- Asked: ${quoted(d.question)} ${who}: ${quoted(d.answer)}${d.why && ` Why: ${quoted(d.why)}`}${past && ` ${past}`}`;
 }
 
@@ -100,7 +100,7 @@ export function repairPrompt(run: Run, defects: Defect[]): string {
     const again = d.repeat
       ? ' Your last fix for this did not work. Reproduce the failure first and change your approach, or say in your report that you cannot fix it.'
       : '';
-    return `- ${d.location} (${run.commands.find((c) => c.id === d.check)?.name ?? d.check}): expected ${d.expected}; actual ${d.actual}.${d.wanted ? ` It follows from this answer of the user, which is final: ${quoted(cut(d.wanted, 1000))}.` : ''}${again}`;
+    return `- ${d.location} (${run.commands.find((c) => c.id === d.check)?.name ?? d.check}): expected ${d.expected}; actual ${d.actual}.${d.wanted ? ` ${d.byPolicy ? "The plan's policy chose this way to fix it" : 'It follows from this answer of the user, which is final'}: ${quoted(cut(d.wanted, 1000))}.` : ''}${again}`;
   });
   return (
     `Problems were found in the combined work on ${run.branch}, and these are yours:\n\n${lines.join('\n')}\n\n` +
@@ -222,7 +222,7 @@ ${DEFECT_JSON}`;
 }
 
 export function recheckPrompt(run: Run, contract: string, findings: Defect[], from: string, commit: string): string {
-  const list = findings.map((d) => `- ${d.check}, ${d.location}, owner ${d.owner}: expected ${d.expected}; actual ${d.actual}${d.wanted ? ` (it follows from this final answer of the user, so only the change itself solves it: ${quoted(cut(d.wanted, 1000))})` : ''}`);
+  const list = findings.map((d) => `- ${d.check}, ${d.location}, owner ${d.owner}: expected ${d.expected}; actual ${d.actual}${d.wanted ? ` (${d.byPolicy ? "the plan's policy chose this repair" : 'it follows from this final answer of the user'}, so only the change itself solves it: ${quoted(cut(d.wanted, 1000))})` : ''}`);
   const left = run.defects.filter((d) => d.accepted && !d.failedCheck).map((d) => `- ${d.location}: ${quoted(cut(d.actual, 300))}`);
   return `Problems were found in this git worktree and then repaired. Look only at the repairs: \`git diff ${from} ${commit}\`. ${READ_ONLY}
 
@@ -292,6 +292,18 @@ export interface LeadFacts {
   waiting: string[];
 }
 
+/** What the run decides without the user, as far as its budget goes. */
+function policyText(run: Run): string {
+  const { autoFix = false, autoRounds = 0 } = run.spec.policy ?? {};
+  const left = Math.max(autoRounds - (run.autoUsed ?? 0), 0);
+  if (!autoRounds) return '';
+  if (!left) return `The plan's policy has used its ${autoRounds} automatic rounds, so the user is asked again.`;
+  const fix = autoFix
+    ? ' A forUser question about a finding may be answered without the user: when its recommendation is word for word one of your options that fix it, the run takes that option at once. So recommend only what the user would want done, and leave recommendation as other words when the user must choose.'
+    : ' Questions about findings still go to the user.';
+  return `The plan's policy, which the user approved, has ${left} of ${autoRounds} automatic rounds left: when the run is out of repair rounds it takes one more by itself.${fix}`;
+}
+
 /** What the lead is told when the run waits for its decision. */
 export function leadPrompt(run: Run, findings: Defect[], known: string[] = [], { since, merged, waiting }: LeadFacts = { since: [], merged: [], waiting: [] }): string {
   const about = run.asking.length ? run.asking : Object.keys(run.taskIds);
@@ -359,6 +371,7 @@ export function leadPrompt(run: Run, findings: Defect[], known: string[] = [], {
     reports.length && cut(reports.join('\n'), 8000),
     findings.length &&
       `Findings that are still open:\n${cut(findings.map((d) => `- ${d.id} (${d.kind}, ${nameOf(run, d.owner)}) ${d.location}: ${d.actual}`).join('\n'), 5000)}\nTo go on, accept each one with a reason. You cannot accept one of kind data or security, or one that follows from an answer of the user. Ask the user about it in forUser, with its id in finding, and give only ways to fix it as options. seshmux adds the option to leave it and does what the user chooses, also when the rounds are used up.`,
+    !run.asking.length && policyText(run),
     !run.asking.length &&
       left.length > 0 &&
       `The user decided to leave these as they are. Do not ask about them again:\n${cut(left.map((d) => `- ${d.location}: ${d.actual}`).join('\n'), 3000)}`,

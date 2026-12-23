@@ -61,6 +61,20 @@ export function Defects({ run, tasks, defects }: { run: Run; tasks: Task[]; defe
   );
 }
 
+export function PolicyDecisions({ list }: { list: Decision[] }) {
+  return (
+    <ul className={styles.notes}>
+      {list.map((d, i) => (
+        <li key={i} className={styles.row}>
+          <div className={styles.prose}>{d.question}</div>
+          <div>Decided: {d.answer}</div>
+          {d.why ? <div className={styles.dim}>{d.why}</div> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Answers({ list }: { list: Decision[] }) {
   return (
     <ul className={styles.notes}>

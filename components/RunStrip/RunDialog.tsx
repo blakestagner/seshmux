@@ -13,7 +13,7 @@ import Button from '../ui/Button/Button';
 import Modal from '../ui/Modal/Modal';
 import Notice from '../ui/Notice/Notice';
 import TextInput from '../ui/TextInput/TextInput';
-import { Answers, CheckResults, Defects } from './RunResults';
+import { Answers, CheckResults, Defects, PolicyDecisions } from './RunResults';
 import styles from './RunStrip.module.scss';
 
 export type RunAsk = { runId: string; kind: 'commands' | 'question' | 'blocked' | 'exhausted' | 'ready' | 'stop'; questionId?: string };
@@ -87,6 +87,7 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
   const reasons = blockReasons(run, tasks);
   const leftovers = reviewLeftovers(run, tasks);
   const answers = userAnswers(run);
+  const byPolicy = (run.decisions ?? []).filter((d) => d.by === 'policy');
   const movedOn = ask.kind === 'ready' && run.status !== 'ready'; // such as when a change was asked for
   const untested = notTested(run, tasks);
   const agentName = question?.agent ? runAgents(run, tasks).find((a) => a.key === question.agent)?.name : undefined;
@@ -296,6 +297,12 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
             <div className={styles.prose}>
               The work is on {run.branch}. Your own branch was not changed. &quot;Finish branch&quot; lets you merge it or keep it for later.
             </div>
+            {byPolicy.length ? (
+              <>
+                <h4 className={styles.heading}>Decided without asking you</h4>
+                <PolicyDecisions list={byPolicy} />
+              </>
+            ) : null}
             <h4 className={styles.heading}>Checks</h4>
             <CheckResults rows={checkRows(run)} />
             <h4 className={styles.heading}>Open risks and accepted findings</h4>

@@ -410,6 +410,7 @@ export function createRunEngine(deps: RunEngineDeps) {
     const wants: Want[] = [];
     for (const run of runs) {
       const before = JSON.stringify(run);
+      const used = run.autoUsed;
       try {
         wants.push(...(await stepRun(run, await store.listTasks(), ptys)));
       } catch (e) {
@@ -417,6 +418,7 @@ export function createRunEngine(deps: RunEngineDeps) {
         if (run.status !== 'paused') block(run, errorText(e));
       }
       await save(run, before);
+      if (run.autoUsed !== used) await copyDecisions(run.projectId);
     }
     await dispatch(wants, await store.listTasks(), ptys);
   }

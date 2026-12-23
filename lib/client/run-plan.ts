@@ -36,6 +36,7 @@ export interface RunSpec {
   reviewers: ReviewerKind[];
   atOnce: number;
   repairRounds: number;
+  policy?: { autoFix: boolean; autoRounds: number }; // what the run may decide without the user
 }
 
 export const RUN_ROLES: RunRole[] = ['harness', 'foundation', 'builder'];
