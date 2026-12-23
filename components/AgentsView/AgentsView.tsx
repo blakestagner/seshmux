@@ -13,7 +13,18 @@ import { boardsByProject, mergeLive, rollup, type AgentCardData } from '../../li
 import { openLive } from '../../lib/client/dismissed';
 import { closedLeadActions, leadState, needsYou, splitNeeds, type Need } from '../../lib/client/needs-you';
 import type { NIStatus } from '../../lib/client/ws';
-import { agentLabel, boardItems, botColors, suggestProject, type BoardColumn, type BoardItem } from '../../lib/client/task-board';
+import {
+  agentLabel,
+  boardItems,
+  boardSummary,
+  botColors,
+  kanbanOf,
+  newestFirst,
+  suggestProject,
+  type BoardColumn,
+  type BoardItem,
+  type KanbanColumn,
+} from '../../lib/client/task-board';
 import {
   CONNECTION_LOST,
   ConnectionLost,
@@ -62,7 +73,7 @@ import { LAYOUT_KEY, toLayout } from '../../lib/client/board-stages';
 import { replacesLead } from '../../lib/client/promote';
 import AgentDetails from '../AgentDetails/AgentDetails';
 import LessonsModal from '../AgentDetails/LessonsModal';
-import { boardTotals, formatCount, openQuestions, toolCallsLabel } from '../../lib/client/agent-details';
+import { boardTotals, formatCount, formatSpan, openQuestions, toolCallsLabel } from '../../lib/client/agent-details';
 import ConfirmModal from '../ui/ConfirmModal/ConfirmModal';
 import NewLeadModal from '../NewLeadModal/NewLeadModal';
 import PlanModal from '../PlanModal/PlanModal';
@@ -78,13 +89,15 @@ import StatusDot from '../ui/StatusDot/StatusDot';
 import BranchLabel from '../ui/BranchLabel/BranchLabel';
 import styles from './AgentsView.module.scss';
 
-const COLUMNS: { id: BoardColumn; label: string; empty: string }[] = [
-  { id: 'todo', label: 'To do', empty: 'no saved tasks' },
-  { id: 'idle', label: 'Idle', empty: 'nothing idle' },
-  { id: 'working', label: 'Working', empty: 'nothing running' },
-  { id: 'waiting', label: 'Waiting', empty: 'nothing waiting' },
-  { id: 'review', label: 'Review', empty: 'nothing to review' },
+const COLUMNS: { id: KanbanColumn; label: string }[] = [
+  { id: 'queued', label: 'Queued' },
+  { id: 'working', label: 'Working' },
+  { id: 'checks', label: 'Checks' },
+  { id: 'review', label: 'Review' },
+  { id: 'needs', label: 'Needs you' },
+  { id: 'merged', label: 'Merged' },
 ];
+const MERGED_SHOWN = 5;
 
 const DOT: Record<BoardColumn, 'live' | 'waiting' | 'unviewed' | 'neutral'> = {
   todo: 'neutral',
@@ -252,18 +265,6 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       <span className={cls}>{text}</span>
     </button>
   );
-  const renderNumbers = (task: Task) => {
-    const n = numbers[task.id];
-    if (!n) return null;
-    return (
-      <>
-        <span>{toolCallsLabel(n.toolCalls)}</span>
-        {n.sentBack > 0 ? <span className={styles.sentBack}>sent back {n.sentBack}×</span> : null}
-      </>
-    );
-  };
-
-
   const [ask, setAsk] = useState<RunAsk | null>(null);
   const [newLeadFor, setNewLeadFor] = useState<{ id: string; name: string } | null>(null);
   const [planFor, setPlanFor] = useState<{ id: string; name: string } | null>(null);
@@ -638,9 +639,6 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         </Button>
         {plan.dir ? (
           <>
-            <span className={styles.shared} title="Reviewed work is merged into this branch">
-              <BranchLabel branch={plan.branch!} />
-            </span>
             {left ? <span className={styles.owns}>{left} unmerged</span> : null}
             {heldByRun(plan.dir, { runs, plans, tasks: [] }) ? null : (
               <Button variant="link" disabled={busy.has(project.id)} onClick={() => void act(project, () => openFinish(plan))}>
@@ -653,79 +651,191 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     );
   };
 
+  // What only a closed lead's card offers.
   const renderClosedLead = (lead: ClosedLead) => {
     const project = { id: lead.projectId, name: projectName(lead.projectId) };
     const { reopen, forget } = closedLeadActions(project.id, needs, runs);
     return (
-      <>
-        <div className={styles.cardMain}>
-          <span className={styles.cardTop}>
-            {lead.provider ? <AgentBot provider={lead.provider} color={colors.get(`lead-${project.id}`)!} /> : null}
-            <span className={styles.leadTag}>Lead</span>
-            <span className={styles.cardTitle}>Closed</span>
-          </span>
-          {lead.model ? (
-            <span className={styles.cardMeta}>{modelLabel(lead.provider && models[lead.provider], lead.model)}</span>
+      <div className={styles.task}>
+        <span className={styles.owns}>
+          {reopen ? 'Reopen it to go on with the same conversation.' : 'The run waits for it: reopen it under Needs you.'}
+          {forget ? ' If you forget it, only this card goes away: the conversation stays in the session list.' : ''}
+        </span>
+        <div className={styles.actions}>
+          {reopen ? (
+            <Button
+              variant="chip"
+              disabled={busy.has(project.id)}
+              onClick={() => void act(project, async () => showLead(project, await reopenLead(project.id)))}
+            >
+              Reopen lead
+            </Button>
           ) : null}
-          <span className={styles.owns}>
-            {reopen ? 'Reopen it to go on with the same conversation.' : 'The run waits for it: reopen it under Needs you.'}
-            {forget ? ' If you forget it, only this card goes away: the conversation stays in the session list.' : ''}
-          </span>
+          {forget ? (
+            <Button
+              variant="link"
+              disabled={busy.has(project.id)}
+              onClick={() =>
+                void act(project, async () => {
+                  await forgetLead(project.id);
+                  setClosedLeads((cur) => cur.filter((l) => l.projectId !== project.id));
+                })
+              }
+            >
+              Forget lead
+            </Button>
+          ) : null}
         </div>
-        {reopen || forget ? (
-          <div className={styles.agentActions}>
-            {reopen ? (
-              <Button
-                variant="chip"
-                disabled={busy.has(project.id)}
-                onClick={() => void act(project, async () => showLead(project, await reopenLead(project.id)))}
-              >
-                Reopen lead
-              </Button>
-            ) : null}
-            {forget ? (
-              <Button
-                variant="link"
-                disabled={busy.has(project.id)}
-                onClick={() =>
-                  void act(project, async () => {
-                    await forgetLead(project.id);
-                    setClosedLeads((cur) => cur.filter((l) => l.projectId !== project.id));
-                  })
-                }
-              >
-                Forget lead
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </>
+      </div>
     );
   };
 
-  const renderItem = ({ id, task, agent, closedLead, column }: BoardItem) => (
-    <div key={id} data-flip-id={id} tabIndex={-1} className={`${styles.card} ${task && task.id === detailsFor?.id ? styles.selected : ''}`}>
-      {agent ? renderAgent(id, agent, column, task) : null}
-      {closedLead ? renderClosedLead(closedLead) : null}
-      {task && !agent ? (
-        <div className={styles.cardMain}>
+  // What a finished task offers. A run goes by its tasks: without one, or with one opened
+  // again, it would wait forever.
+  const renderDoneActions = (task: Task) =>
+    inRun(runs, task) ? null : (
+      <>
+        <Button variant="link" disabled={busy.has(task.id)} onClick={() => void act(task, () => updateTask(task.id, { state: 'open' }))}>
+          Reopen
+        </Button>
+        {renderDelete(task)}
+      </>
+    );
+
+  // One card: bot and name, the last thing it did, and its numbers. Everything else is in `more`,
+  // which shows while the card is pointed at or has the focus, and always on touch screens.
+  const renderItem = (item: BoardItem) => {
+    const { id, task, agent, closedLead, column } = item;
+    const lead = column === 'lead' && !closedLead;
+    const provider = agent?.provider ?? task?.provider ?? closedLead?.provider ?? leads.find((l) => l.ptyId === agent?.ptyId)?.provider;
+    const acts = (agent?.sessionId && activity[agent.sessionId]) || [];
+    const last = acts[acts.length - 1];
+    const open = !!agent && expanded.has(agent.ptyId);
+    const leadOf = agent && leads.find((l) => l.ptyId === agent.ptyId);
+    const quietMs = agent?.bucket === 'working' && last ? now - last.ts : 0;
+    const n = task && numbers[task.id];
+    const { questions } = kanbanOf(item, needs, runs);
+    const model = task?.model
+      ? modelLabel(models[task.provider], task.model)
+      : lead && leadOf?.model
+        ? modelLabel(leadOf.provider && models[leadOf.provider], leadOf.model)
+        : closedLead?.model
+          ? modelLabel(closedLead.provider && models[closedLead.provider], closedLead.model)
+          : null;
+    const unmet = task?.state === 'todo' ? unmetTasks(task.after, tasks ?? []) : [];
+    const line = closedLead
+      ? 'closed'
+      : task?.state === 'done'
+        ? task.merged ? `merged into ${task.base}` : 'done'
+        : last
+          ? plainText(last.text)
+          : unmet.length
+            ? `waits for ${unmet.length} task${unmet.length === 1 ? '' : 's'}`
+            : task?.fromLead && task.state === 'todo'
+              ? 'suggested by the lead agent'
+              : task?.state === 'todo' ? 'not started' : lead && agent ? LEAD_STATUS[agent.bucket] : null;
+    const name = column === 'lead' ? 'Lead' : task ? taskName(task) : agent!.title;
+    return (
+      <div key={id} data-flip-id={id} tabIndex={-1} className={`${styles.card} ${task && task.id === detailsFor?.id ? styles.selected : ''}`}>
+        {/* Not a button: its title is one, and a button holds no button. "Open terminal" is the keyboard's way. */}
+        <div
+          className={`${styles.cardMain} ${agent ? styles.clickable : ''}`}
+          title={agent ? 'Open terminal' : undefined}
+          onClick={agent ? () => openCard(agent.ptyId) : undefined}
+        >
           <span className={styles.cardTop}>
-            <AgentBot provider={task.provider} color={colors.get(id)!} />
-            {titleButton(task, task.name ?? task.goal, styles.goal)}
+            {provider ? (
+              <AgentBot
+                provider={provider}
+                color={colors.get(closedLead ? `lead-${closedLead.projectId}` : id)!}
+                mood={!agent ? 'idle' : agent.bucket === 'working' ? 'working' : agent.bucket === 'waiting' ? 'waiting' : 'idle'}
+              />
+            ) : (
+              <StatusDot status={DOT[column]} size={7} />
+            )}
+            {task ? titleButton(task, name, styles.name) : <span className={styles.name} title={agent?.title}>{name}</span>}
           </span>
-          {task.branch || task.model || task.role || numbers[task.id] ? (
-            <span className={styles.cardMeta}>
-              {task.branch ? <BranchLabel branch={task.branch} /> : null}
-              {task.role ? <span>{task.role}</span> : null}
-              {task.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
-              {renderNumbers(task)}
+          {line ? <span className={styles.line}>{line}</span> : null}
+          <span className={styles.cardMeta}>
+            {model ? <span>{model}</span> : null}
+            {n ? <span title={toolCallsLabel(n.toolCalls)}>{n.toolCalls} tools</span> : null}
+            {agent && dur(agent, now) ? <span>{dur(agent, now)}</span> : null}
+            {n && n.sentBack > 0 ? <span className={styles.sentBack}>sent back {n.sentBack}×</span> : null}
+            {quietMs >= QUIET_MS ? (
+              <span className={styles.quiet} title="It says it is working, but has written nothing lately">
+                quiet {Math.floor(quietMs / 60_000)}m
+              </span>
+            ) : null}
+            {questions ? (
+              <span className={styles.badge} title={`${questions} open for you`}>
+                {questions}
+              </span>
+            ) : null}
+          </span>
+        </div>
+        <div className={`${styles.more} ${open ? styles.open : ''}`}>
+          {agent || task?.branch || task?.role ? (
+            <span className={`${styles.cardMeta} ${styles.moreMeta}`}>
+              {(agent?.branch ?? task?.branch) ? (
+                <span className={styles.branch}>
+                  {agent?.isWorkspace ? <span className={styles.workspaceMark} title="Workspace session">⑃</span> : null}
+                  <BranchLabel branch={(agent?.branch ?? task?.branch)!} />
+                </span>
+              ) : null}
+              {task?.role ? <span>{task.role}</span> : null}
+              {lead && agent ? <span>{LEAD_STATUS[agent.bucket]}</span> : null}
+              {agent && ago(agent.lastActivityTs, now) ? <span>{ago(agent.lastActivityTs, now)}</span> : null}
             </span>
           ) : null}
+          {open ? (
+            <div id={`activity-${id}`} className={styles.activity}>
+              {acts.map((a, i) => (
+                <span key={i} className={styles[a.kind]}>
+                  {a.kind === 'tool' ? a.text : plainText(a.text)}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {agent ? (
+            <div className={styles.agentActions}>
+              <Button variant="chip" onClick={() => openCard(agent.ptyId)}>
+                Open terminal
+              </Button>
+              {acts.length > 0 ? (
+                <Button
+                  variant="link"
+                  aria-expanded={open}
+                  aria-controls={`activity-${id}`}
+                  onClick={() =>
+                    setExpanded((cur) => {
+                      const next = new Set(cur);
+                      if (!next.delete(agent.ptyId)) next.add(agent.ptyId);
+                      return next;
+                    })
+                  }
+                >
+                  {open ? 'Show less' : 'Show more'}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {closedLead ? renderClosedLead(closedLead) : null}
+          {task?.state === 'done' ? (
+            <div className={styles.agentActions}>{renderDoneActions(task)}</div>
+          ) : task ? (
+            renderTask(task, column)
+          ) : null}
         </div>
-      ) : null}
-      {task ? renderTask(task, column) : null}
-    </div>
-  );
+      </div>
+    );
+  };
+
+  const toggleDone = (projectId: string) =>
+    setShowDone((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(projectId)) next.add(projectId);
+      return next;
+    });
 
   const renderDone = (projectId: string, done: BoardItem[]) => {
     if (!done.length) return null;
@@ -734,13 +844,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       <div className={styles.done}>
         <Button
           variant="link"
-          onClick={() =>
-            setShowDone((cur) => {
-              const next = new Set(cur);
-              if (!next.delete(projectId)) next.add(projectId);
-              return next;
-            })
-          }
+          onClick={() => toggleDone(projectId)}
         >
           {open ? 'Hide' : 'Show'} {done.length} done
         </Button>
@@ -750,19 +854,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                 {titleButton(task!, task!.goal, styles.doneGoal)}
                 {numbers[id] ? <span className={styles.owns}>{toolCallsLabel(numbers[id].toolCalls)}{numbers[id].sentBack > 0 ? `, sent back ${numbers[id].sentBack}×` : ''}</span> : null}
                 {task!.merged ? <span className={styles.owns}>in {task!.base}</span> : null}
-                {/* A run goes by its tasks: without one, or with one opened again, it would wait forever. */}
-                {inRun(runs, task!) ? null : (
-                  <>
-                    <Button
-                      variant="link"
-                      disabled={busy.has(id)}
-                      onClick={() => void act(task!, () => updateTask(id, { state: 'open' }))}
-                    >
-                      Reopen
-                    </Button>
-                    {renderDelete(task!)}
-                  </>
-                )}
+                {renderDoneActions(task!)}
               </div>
             ))
           : null}
@@ -787,101 +879,6 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           onSelect={(i) => (i.task ? setDetailsFor(i.task) : openCard(i.agent!.ptyId))}
         />
         {renderDone(projectId, cards.filter((c) => c.column === 'done' && !inStages(c)))}
-      </>
-    );
-  };
-
-  const renderAgent = (id: string, card: AgentCardData, column: BoardColumn, task?: Task) => {
-    const items = (card.sessionId && activity[card.sessionId]) || [];
-    const thought = items.filter((i) => i.kind !== 'tool').pop();
-    const last = items[items.length - 1];
-    const open = expanded.has(card.ptyId);
-    const leadOf = leads.find((l) => l.ptyId === card.ptyId);
-    const quietMs = card.bucket === 'working' && last ? now - last.ts : 0;
-    return (
-      <>
-        {/* Not a button: its title is one, and a button holds no button. "Open terminal" below is the keyboard's way. */}
-        <div className={`${styles.cardMain} ${styles.clickable}`} title="Open terminal" onClick={() => openCard(card.ptyId)}>
-          <span className={styles.cardTop}>
-            {card.provider ? (
-              <AgentBot
-                provider={card.provider}
-                color={colors.get(id)!}
-                mood={column === 'waiting' ? 'waiting' : card.bucket === 'done' ? 'idle' : card.bucket}
-              />
-            ) : (
-              <StatusDot status={DOT[column]} size={7} />
-            )}
-            {column === 'lead' ? <span className={styles.leadTag}>Lead</span> : null}
-            {task ? titleButton(task, task.name ?? task.goal, styles.goal) : <span className={styles.cardTitle}>{card.title}</span>}
-          </span>
-          <span className={styles.cardMeta}>
-            {card.branch ? (
-              <span className={styles.branch}>
-                {card.isWorkspace ? <span className={styles.workspaceMark} title="Workspace session">⑃</span> : null}
-                <BranchLabel branch={card.branch} />
-              </span>
-            ) : null}
-            {task?.role ? <span>{task.role}</span> : null}
-            {task?.model ? <span>{modelLabel(models[task.provider], task.model)}</span> : null}
-            {task ? renderNumbers(task) : null}
-            {column === 'lead' && leadOf?.model ? (
-              <span>{modelLabel(leadOf.provider && models[leadOf.provider], leadOf.model)}</span>
-            ) : null}
-            {column === 'lead' ? <span>{LEAD_STATUS[card.bucket]}</span> : null}
-            {ago(card.lastActivityTs, now) ? <span>{ago(card.lastActivityTs, now)}</span> : null}
-            {dur(card, now) ? <span>{dur(card, now)}</span> : null}
-            {quietMs >= QUIET_MS ? (
-              <span className={styles.quiet} title="It says it is working, but has written nothing lately">
-                quiet {Math.floor(quietMs / 60_000)}m
-              </span>
-            ) : null}
-          </span>
-        </div>
-        {items.length > 0 ? (
-          // The preview opens the terminal like the title does. Opened up, it is text to read and select.
-          <div
-            id={`activity-${id}`}
-            className={`${styles.activity} ${open ? '' : styles.preview}`}
-            onClick={open ? undefined : () => openCard(card.ptyId)}
-          >
-            {open ? (
-              items.map((item, i) => (
-                <span key={i} className={styles[item.kind]}>
-                  {item.kind === 'tool' ? item.text : plainText(item.text)}
-                </span>
-              ))
-            ) : (
-              <>
-                {/* Not a state: its last words stay here for as long as it says nothing new. */}
-                {thought && card.bucket !== 'working' ? <span className={styles.tool}>Last message, {ago(thought.ts, now) === 'now' ? 'just now' : ago(thought.ts, now)}</span> : null}
-                {thought ? <span className={`${styles[thought.kind]} ${styles.clamp}`}>{plainText(thought.text)}</span> : null}
-                {last.kind === 'tool' ? <span className={`${styles.tool} ${styles.oneLine}`}>{last.text}</span> : null}
-              </>
-            )}
-          </div>
-        ) : null}
-        <div className={styles.agentActions}>
-          <Button variant="chip" onClick={() => openCard(card.ptyId)}>
-            Open terminal
-          </Button>
-          {items.length > 0 ? (
-            <Button
-              variant="link"
-              aria-expanded={open}
-              aria-controls={`activity-${id}`}
-              onClick={() =>
-                setExpanded((cur) => {
-                  const next = new Set(cur);
-                  if (!next.delete(card.ptyId)) next.add(card.ptyId);
-                  return next;
-                })
-              }
-            >
-              {open ? 'Show less' : 'Show more'}
-            </Button>
-          ) : null}
-        </div>
       </>
     );
   };
@@ -1020,43 +1017,66 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         onShowAll={() => pickProject('')}
       />
       {lessonsFor ? <LessonsModal project={lessonsFor} onClose={() => setLessonsFor(null)} /> : null}
-      {boards.map((board) => (
-        <section key={board.id} className={styles.project} aria-label={board.name}>
-          <div className={styles.projectHead}>
-            <h2 className={styles.projectName}>{board.name}</h2>
-            {projects.some((p) => p.id === board.id) ? (
-              <Button variant="link" title={`New task in ${board.name}`} onClick={() => setModal({ projectId: board.id })}>
-                + Task
-              </Button>
-            ) : null}
-            {projects.some((p) => p.id === board.id) ? renderPlan(board) : null}
-            <Button variant="link" title="What earlier runs recorded in this project" onClick={() => setLessonsFor(board)}>
-              Lessons
-            </Button>
-          </div>
-          {runs.filter((r) => r.projectId === board.id).map(renderRun)}
-          {layout === 'stages' ? renderStages(board.id, board.cards) : <>
-          <div className={styles.lead}>{board.cards.filter((c) => c.column === 'lead').map(renderItem)}</div>
-          <div className={styles.board}>
-            {COLUMNS.map((col) => {
-              const inColumn = board.cards.filter((c) => c.column === col.id);
-              return (
-                <div key={col.id} className={styles.column}>
-                  <div className={styles.colHead}>
-                    <StatusDot status={DOT[col.id]} size={7} />
-                    <span className={styles.colLabel}>{col.label}</span>
-                    <span className={styles.colCount}>{inColumn.length}</span>
-                  </div>
-                  {inColumn.map(renderItem)}
-                  {inColumn.length === 0 ? <div className={styles.colEmpty}>{col.empty}</div> : null}
-                </div>
-              );
-            })}
-          </div>
-          {renderDone(board.id, board.cards.filter((c) => c.column === 'done'))}
-          </>}
-        </section>
-      ))}
+      {boards.map((board) => {
+        const run = runs.find((r) => r.projectId === board.id);
+        const branch = plans.find((p) => p.projectId === board.id)?.branch ?? run?.branch;
+        const placed = board.cards.map((item) => ({ item, ...kanbanOf(item, needs, runs) }));
+        // A finished run has no end time, so it shows none.
+        const ran = run && run.status !== 'ready' ? formatSpan(run.startedAt, now) : null;
+        const all = showDone.has(board.id);
+        return (
+          <section key={board.id} className={styles.project} aria-label={board.name}>
+            <div className={styles.projectHead}>
+              <h2 className={styles.projectName}>{board.name}</h2>
+              {branch ? (
+                <span className={styles.shared} title="Reviewed work is merged into this branch">
+                  <BranchLabel branch={branch} />
+                </span>
+              ) : null}
+              <span className={styles.summary}>{boardSummary(placed.filter((c) => !c.item.closedLead).map((c) => c.column))}</span>
+              <span className={styles.headActions}>
+                {projects.some((p) => p.id === board.id) ? (
+                  <Button variant="link" title={`New task in ${board.name}`} onClick={() => setModal({ projectId: board.id })}>
+                    + Task
+                  </Button>
+                ) : null}
+                {projects.some((p) => p.id === board.id) ? renderPlan(board) : null}
+                <Button variant="link" title="What earlier runs recorded in this project" onClick={() => setLessonsFor(board)}>
+                  Lessons
+                </Button>
+              </span>
+              {ran ? <span className={styles.ran} title="Since the run started">{ran}</span> : null}
+            </div>
+            {runs.filter((r) => r.projectId === board.id).map(renderRun)}
+            {layout === 'stages' ? (
+              <div className={styles.stagesBody}>{renderStages(board.id, board.cards)}</div>
+            ) : (
+              <div className={styles.board}>
+                {COLUMNS.map((col) => {
+                  const here = placed.filter((c) => c.column === col.id).map((c) => c.item);
+                  const merged = col.id === 'merged';
+                  const shown = !merged ? here : all ? newestFirst(here) : newestFirst(here).slice(0, MERGED_SHOWN);
+                  return (
+                    <div key={col.id} className={styles.column} role="group" aria-label={col.label}>
+                      <div className={styles.colHead}>
+                        <span>{col.label}</span>
+                        <span className={styles.colCount}>{here.length}</span>
+                      </div>
+                      {shown.map(renderItem)}
+                      {here.length === 0 ? <div className={styles.colEmpty}>nobody here</div> : null}
+                      {merged && here.length > MERGED_SHOWN ? (
+                        <Button variant="link" aria-expanded={all} onClick={() => toggleDone(board.id)}>
+                          {all ? 'show newest' : `show all ${here.length}`}
+                        </Button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })}
     </div>
     {details}
     </div>

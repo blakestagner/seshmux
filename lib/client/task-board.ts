@@ -1,6 +1,8 @@
 // Where each piece of work sits on a project's board. Pure: no store or react imports.
 
 import type { ClosedLead, Lead, Task } from './api';
+import type { Need } from './needs-you';
+import type { Run } from './runs';
 import type { AgentCardData } from './status-rollup';
 
 // 'lead' and 'done' have no column of their own: the board shows the project's lead agent above
@@ -100,4 +102,54 @@ export function botColors(ids: string[], count: number): Map<string, number> {
     colors.set(id, slot);
   }
   return colors;
+}
+
+// The columns of the Board layout. `column` above says what an item is; this says where it shows.
+export type KanbanColumn = 'queued' | 'working' | 'checks' | 'review' | 'needs' | 'merged';
+
+/** Where an item shows, and how many things about it wait for the user. A task the lead only
+ *  suggests stays queued. */
+export function kanbanOf(item: BoardItem, needs: Need[], runs: Run[]): { column: KanbanColumn; questions: number } {
+  const { task, agent, column, projectId, closedLead } = item;
+  const lead = column === 'lead';
+  const run = runs.find((r) =>
+    task ? Object.values(r.taskIds).includes(task.id) : lead && r.projectId === projectId,
+  );
+  const key = task && run ? Object.keys(run.taskIds).find((k) => run.taskIds[k] === task.id) : undefined;
+  const state = key ? run!.agents[key] : undefined;
+  const own = needs.filter(
+    (n) =>
+      n.kind !== 'start' &&
+      ((task && n.taskId === task.id) ||
+        (agent && n.ptyId === agent.ptyId) ||
+        (lead && n.kind === 'lead' && n.projectId === projectId)),
+  ).length;
+  const asked =
+    run?.status === 'user' ? run.questions.filter((q) => (task ? key && q.agent === key : lead && !q.agent)).length : 0;
+  const questions = own + asked;
+  const at = (c: KanbanColumn) => ({ column: c, questions });
+  if (questions || column === 'waiting' || agent?.bucket === 'waiting') return at('needs');
+  if (column === 'done' || state?.phase === 'merged') return at('merged');
+  if (state?.stuck) return at('needs');
+  if (closedLead) return at('queued');
+  if (lead) return at('working');
+  if (task?.queued) return at('queued');
+  if (task?.reviewing === 'reviewing' || state?.phase === 'review') return at('review');
+  // Its checks are running, or the lead has it.
+  if (state?.phase === 'merging' || state?.phase === 'blocked') return at('checks');
+  if (column === 'working' || task?.reviewing === 'fixing') return at('working');
+  return at(column === 'review' ? 'review' : 'queued');
+}
+
+/** Finished work, the newest first. */
+export function newestFirst(items: BoardItem[]): BoardItem[] {
+  const at = ({ task }: BoardItem) => task?.review?.at ?? task?.createdAt ?? 0;
+  return [...items].sort((a, b) => at(b) - at(a));
+}
+
+/** "12 agents: 3 merged, 7 active, 2 need you" */
+export function boardSummary(columns: KanbanColumn[]): string {
+  const n = (...of: KanbanColumn[]) => columns.filter((c) => of.includes(c)).length;
+  const need = n('needs');
+  return `${columns.length} agent${columns.length === 1 ? '' : 's'}: ${n('merged')} merged, ${n('working', 'checks', 'review')} active, ${need} need${need === 1 ? 's' : ''} you`;
 }

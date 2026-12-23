@@ -19,34 +19,63 @@
   background: var(--bg);
 }
 
+.project {
+  flex: 0 0 auto;
+  container-type: inline-size; // the columns scroll by the panel's width, not the window's
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+}
+
 .projectHead {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin: 0 4px 8px;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
 }
 
 .projectName {
   @include t-heading;
+  margin: 0;
+}
+
+.summary {
+  @include t-body;
+  color: var(--text-dim);
+}
+
+.headActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.ran {
+  @include t-mono-data;
 }
 
 .board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(170px, 1fr)); // readable; a narrower screen scrolls sideways
-  gap: 12px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
   align-items: start;
+  padding: 12px 14px;
+}
 
-  // Only the columns scroll there, so the lead and the run above them stay in view. Not on wide
-  // screens: a card that slides in from outside the columns would be cut off.
-  @media (max-width: 640px) {
+// Only when they would be too narrow: a scrolling box cuts off a card that slides in from outside.
+@container (max-width: 940px) {
+  .board {
+    grid-template-columns: repeat(6, 150px);
     overflow: auto hidden;
   }
 }
 
-.selected {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
+.stagesBody {
+  padding: 12px 14px;
 }
 
 .column {
@@ -57,63 +86,81 @@
 }
 
 .colHead {
+  @include t-row;
   display: flex;
-  align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  padding: 2px 4px;
-}
-
-.colLabel {
-  @include t-section;
+  color: var(--text-dim);
 }
 
 .colCount {
-  @include t-meta;
-  margin-left: auto;
+  @include t-mono-data;
 }
 
 .colEmpty {
-  @include t-meta;
-  padding: 8px 4px;
-  opacity: 0.55;
+  @include t-sub;
+  padding: 4px 2px;
 }
 
 .card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-panel);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
   min-width: 0;
   transition: border-color 0.15s;
 
-  &:hover,
+  &:hover {
+    border-color: var(--border-bright);
+  }
+
   &:focus { // Needs you puts the focus here
     border-color: var(--accent);
   }
 }
 
-.cardMain,
-.activity {
+.cardMain {
   display: flex;
   flex-direction: column;
   gap: 5px;
   width: 100%;
   min-width: 0;
-  padding: 9px 11px;
-  border: 0;
-  background: none;
-  text-align: left;
+  padding: 9px 10px;
 }
 
-button.cardMain,
-.clickable,
-.preview {
+.clickable {
   cursor: pointer;
 }
 
+// What a card does not show at rest.
+.more {
+  display: none;
+}
+
+.card:hover .more,
+.card:focus-within .more,
+.selected .more,
+.more.open {
+  display: block;
+}
+
+@media (hover: none) {
+  .more {
+    display: block;
+  }
+}
+
+.moreMeta {
+  padding: 0 10px 8px;
+}
+
 .activity {
-  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   max-height: 320px;
   overflow-y: auto;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
 }
 
 .agentActions {
@@ -121,7 +168,7 @@ button.cardMain,
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  padding: 0 11px 9px;
+  padding: 0 10px 9px;
 }
 
 .thinking,
@@ -145,20 +192,6 @@ button.cardMain,
   @include t-meta;
 }
 
-.clamp {
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.oneLine {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .cardTop {
   display: flex;
   align-items: center;
@@ -166,20 +199,11 @@ button.cardMain,
   min-width: 0;
 }
 
-.cardTitle {
-  @include t-item-title;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-  min-width: 0;
-}
-
-.goal {
+.name {
   @include t-item-title;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
@@ -187,11 +211,19 @@ button.cardMain,
   min-width: 0;
 }
 
+.line {
+  @include t-mono-micro;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 9px 11px;
+  padding: 9px 10px;
   border-top: 1px solid var(--border);
 
   &:not(:has(> :not(:empty))) { // nothing in it but an empty row of buttons
@@ -237,7 +269,8 @@ button.cardMain,
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
-  @include t-meta;
+  @include t-mono-micro;
+  color: var(--text-dim);
   min-width: 0;
 
   > * { // wraps between its parts, never inside one
@@ -332,11 +365,6 @@ button.cardMain,
   }
 }
 
-.leadTag {
-  @include t-section;
-  color: var(--accent);
-}
-
 .suggested {
   @include t-meta;
   color: var(--accent);
@@ -374,4 +402,16 @@ button.cardMain,
 
 .sentBack {
   color: var(--hot);
+}
+
+.badge {
+  @include t-badge-count;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--hot);
+  color: var(--accent-contrast);
 }

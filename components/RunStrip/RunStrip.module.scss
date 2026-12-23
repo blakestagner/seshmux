@@ -4,18 +4,54 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 0 4px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
 }
 
 .stages {
   display: flex;
   flex-wrap: wrap;
+  align-items: stretch;
+  gap: 4px;
+}
+
+// Two classes: they have to win over the button's own look.
+.stages > .stage {
+  flex: 1 1 0;
+  display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-width: 92px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-bright);
+  border-radius: var(--radius-xs);
+  color: var(--text-faint);
+
+  &:hover,
+  &[aria-expanded='true'] {
+    border-color: var(--accent);
+  }
+}
+
+.stages > .done {
+  border-style: solid;
+  color: var(--text-dim);
+}
+
+.stages > .now {
+  border: 1px solid var(--text);
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.state {
+  @include t-sub;
 }
 
 .controls {
   display: inline-flex;
+  align-items: center;
   gap: 6px;
   margin-left: 6px;
 }
@@ -28,7 +64,7 @@
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--bg-panel);
+  background: var(--bg-raised);
 }
 
 .list {

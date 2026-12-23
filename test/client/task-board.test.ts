@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { agentLabel, boardItems, botColors, suggestProject } from '../../lib/client/task-board';
+import { agentLabel, boardItems, boardSummary, botColors, kanbanOf, newestFirst, suggestProject } from '../../lib/client/task-board';
+import type { Need } from '../../lib/client/needs-you';
+import type { Run } from '../../lib/client/runs';
 import type { Task } from '../../lib/client/api';
 import { mergeLive, rollup, type AgentCardData } from '../../lib/client/status-rollup';
 
@@ -95,4 +97,41 @@ it('titles an agent tab from what the server knows, so a reload changes nothing'
   expect(label('a', null)).toBe('app · agent/parser'); // its session is not known yet
   expect(label('w', 'agent/other')).toBe('app · agent/other'); // started without a task
   expect(label('chat')).toBe('app');
+});
+
+describe('the columns of the Board layout', () => {
+  const run = (phase: string, over: object = {}) =>
+    ({ projectId: 'p', status: 'running', taskIds: { a: 't' }, agents: { a: { phase, attempts: 0, ...over } }, questions: [] }) as unknown as Run;
+  const where = (agents: AgentCardData[], tasks: Task[], runs: Run[] = [], needs: Need[] = [], leads: { projectId: string; ptyId: string }[] = []) =>
+    kanbanOf(boardItems(agents, tasks, leads)[0], needs, runs);
+
+  it('maps a task and its agent', () => {
+    expect(where([], [task('t', { state: 'todo' })]).column).toBe('queued');
+    expect(where([agent('a', 'idle')], []).column).toBe('queued');
+    expect(where([agent('a', 'working')], [task('t', { ptyId: 'a' })]).column).toBe('working');
+    expect(where([agent('a', 'idle')], [task('t', { ptyId: 'a' })]).column).toBe('review');
+    expect(where([], [task('t', { state: 'done' })]).column).toBe('merged');
+    expect(where([], [task('t')], [run('merged')]).column).toBe('merged');
+    expect(where([], [task('t')], [run('merging')]).column).toBe('checks');
+    expect(where([], [task('t')], [run('blocked')]).column).toBe('checks');
+    expect(where([agent('a', 'idle')], [task('t', { ptyId: 'a' })], [run('review')]).column).toBe('review');
+  });
+  it('puts what waits for the user in Needs you, with a count', () => {
+    expect(where([agent('a', 'waiting')], [task('t', { ptyId: 'a' })]).column).toBe('needs');
+    expect(where([], [task('t')], [run('blocked', { stuck: 'needs a file' })]).column).toBe('needs');
+    const asking = { ...run('working'), status: 'user', questions: [{ id: 'q', agent: 'a' }, { id: 'r', agent: 'a' }] } as unknown as Run;
+    expect(where([], [task('t')], [asking])).toEqual({ column: 'needs', questions: 2 });
+    const suggestion: Need = { id: 't', projectId: 'p', kind: 'start', taskId: 't', text: 'x' };
+    expect(where([], [task('t', { state: 'todo' })], [], [suggestion]).column).toBe('queued');
+  });
+  it('keeps the lead in Working, or Needs you when it waits', () => {
+    const leads = [{ projectId: 'p', ptyId: 'a' }];
+    expect(where([agent('a', 'idle')], [], [], [], leads).column).toBe('working');
+    expect(where([agent('a', 'waiting')], [], [], [], leads).column).toBe('needs');
+  });
+  it('sorts finished work and sums a project up', () => {
+    const items = boardItems([], [task('old', { state: 'done' }), task('new', { state: 'done', createdAt: 9 })]);
+    expect(newestFirst(items).map((i) => i.id)).toEqual(['new', 'old']);
+    expect(boardSummary(['merged', 'working', 'checks', 'needs', 'queued'])).toBe('5 agents: 1 merged, 2 active, 1 needs you');
+  });
 });
