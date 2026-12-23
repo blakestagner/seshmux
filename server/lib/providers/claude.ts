@@ -245,7 +245,7 @@ export class ClaudeProvider implements AgentProvider {
     ],
     withModel: ([bin, ...rest], model) => [bin, `--model=${model}`, NO_ADVISOR_FLAG, ...rest],
     withoutSubagents: (argv) => withoutTools(argv, 'Agent,Task,Workflow'),
-    withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit,MultiEdit'),
+    withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit') // no MultiEdit: the CLI has none now, and warns about a rule that matches no tool,
     // One --settings only: the scope's file carries what withModel's did.
     withFileScope: ([bin, ...rest], scopeFile) => [bin, `--settings=${writeScopeHook(scopeFile)}`, ...rest.filter((a) => a !== NO_ADVISOR_FLAG)],
     continue: () => [CLAUDE_BIN, '--continue'],

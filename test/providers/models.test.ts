@@ -37,7 +37,7 @@ describe('withModel and withoutSubagents', () => {
 
   it('claude: a lead loses the editing tools too, in one flag, and a prompt is never taken for that flag', () => {
     const lead = (argv: string[]) => claude.withoutSubagents(claude.withoutEditing!(argv));
-    const flag = '--disallowedTools=Edit,Write,NotebookEdit,MultiEdit,Agent,Task,Workflow';
+    const flag = '--disallowedTools=Edit,Write,NotebookEdit,Agent,Task,Workflow';
     expect(lead(claude.resume('/r', 'id'))).toEqual(['claude', flag, '--resume=id']);
     expect(lead(claude.freshPrompt!('/r', '--disallowedTools=x'))).toEqual(['claude', flag, '--', '--disallowedTools=x']);
   });
