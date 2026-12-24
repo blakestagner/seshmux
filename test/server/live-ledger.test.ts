@@ -54,6 +54,16 @@ describe('ledger path', () => {
 });
 
 describe('add / read / remove', () => {
+  it('keeps the model and subagent limit through a reload, a bind and a ptyId refresh', async () => {
+    await addEntry(entry({ model: 'haiku', noSubagents: true }));
+    _resetLedgerForTest();
+    await bindSessionId('claude', '/repo/a', 's1', canon);
+    await updateEntry('pty-1', { ptyId: 'pty-2' });
+    expect(await readEntries()).toEqual([
+      entry({ ptyId: 'pty-2', sessionId: 's1', model: 'haiku', noSubagents: true }),
+    ]);
+  });
+
   it('add → read round-trip; remove by ptyId; remove of unknown ptyId is a no-op', async () => {
     await addEntry(entry({ ptyId: 'pty-1' }));
     await addEntry(entry({ ptyId: 'pty-2' }));

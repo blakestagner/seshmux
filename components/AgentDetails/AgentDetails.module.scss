@@ -1,0 +1,195 @@
+@use '../../styles/typography' as *;
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  @include t-row;
+  overflow-wrap: anywhere;
+
+  section { display: flex; flex-direction: column; gap: 5px; }
+  p { margin: 0; }
+}
+
+.goal {
+  @include t-item-title;
+  margin: 0;
+}
+
+// Sentences: the faint colour of t-sub is too weak to read on these backgrounds.
+.sub {
+  @include t-sub;
+  color: var(--text-dim);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 12px;
+  margin: 0;
+
+  dt { @include t-sub; }
+  dd { margin: 0; }
+}
+
+.mono { @include t-mono-data; }
+
+.numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.number {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 84px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.value { @include t-stat; }
+.label { @include t-sub; }
+
+.head {
+  @include t-section;
+  margin: 0;
+}
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list {
+  margin: 3px 0 0;
+  padding-left: 18px;
+}
+
+.stuck { color: var(--hot); }
+.quiet {
+  @include t-sub;
+  color: var(--text-dim);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.panel {
+  flex: 0 0 380px;
+  min-width: 0; // its one-line rows must be cut, not widen it
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.panelTitle {
+  @include t-section;
+  margin: 0;
+}
+
+.panelBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+}
+
+.asks {
+  padding: 10px 12px;
+  border-left: 3px solid var(--hot);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--bg-raised);
+  white-space: pre-wrap;
+}
+
+.step {
+  position: relative;
+  padding-left: 18px;
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0.4em;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--border-bright);
+  }
+
+  &:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    left: 4px;
+    top: calc(0.4em + 11px);
+    bottom: -6px;
+    width: 1px;
+    background: var(--border);
+  }
+}
+
+.plain::before { background: var(--border-bright); }
+.now::before { background: var(--accent); }
+.back::before { background: var(--hot); }
+.passed::before { background: var(--live); }
+.back .stepLabel { color: var(--hot); }
+.passed .stepLabel { color: var(--live); }
+
+.calls {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+.callTime {
+  @include t-mono-micro;
+  flex: 0 0 auto;
+  min-width: 36px;
+  color: var(--text-faint);
+}
+
+.callName {
+  @include t-mono-data;
+  flex: 0 0 auto;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.callText {
+  @include t-meta;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

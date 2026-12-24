@@ -1,11 +1,9 @@
 // Local security boundary. This app spawns shells, so localhost binding alone is NOT a
 // boundary (DNS-rebinding + cross-site POST can reach 127.0.0.1). Two mandatory layers:
 //   1. Origin/Referer check on every mutating request (non-GET) and every WS upgrade.
-//   2. Per-process random token: `x-seshmux-token` header on /api/* requests,
-//      `?token=` query param on WS upgrades.
-// Both are enforced by a single Fastify onRequest hook (server/index.ts) via requireAuth.
-
-import { timingSafeEqual } from 'node:crypto';
+//   2. A signed-in browser: its cookie, plus its page key (web-login.ts) in the
+//      `x-seshmux-token` header on /api/* requests, or `?token=` on WS upgrades.
+// Both are enforced by a single Fastify onRequest hook (web-guard.ts) via requireAuth.
 
 export class AuthError extends Error {
   statusCode: number;
@@ -17,7 +15,7 @@ export class AuthError extends Error {
 }
 
 export interface AuthCtx {
-  token: string;
+  signedIn: (cookieHeader: string | undefined, key: string | undefined) => boolean;
   port: number;
   isWebSocket?: boolean;
   // The configured bind host (see bin/lib/host.js). When it names a specific
@@ -85,18 +83,8 @@ export function checkOrigin(
   return allowed.some((a) => source === a || source.startsWith(a + '/'));
 }
 
-// Constant-time token comparison; false on any length/format mismatch.
-export function checkToken(provided: string | undefined, expected: string): boolean {
-  if (!provided || provided.length !== expected.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
-  } catch {
-    return false;
-  }
-}
-
-// Throws AuthError (403 origin / 401 token) or returns void. Applied to every /api/*
-// request and WS upgrade. Order: Origin first (cheap, blocks cross-site), then token.
+// Throws AuthError (403 origin / 401 not signed in) or returns void. Applied to every /api/*
+// request and WS upgrade. Order: Origin first (cheap, blocks cross-site), then the sign-in.
 export function requireAuth(req: ReqLike, ctx: AuthCtx): void {
   const isMutating = req.method !== 'GET' && req.method !== 'HEAD';
 
@@ -116,12 +104,12 @@ export function requireAuth(req: ReqLike, ctx: AuthCtx): void {
     }
   }
 
-  // Layer 2 — per-process token. Header on /api/*, query param on WS upgrades.
+  // Layer 2 — signed in: the cookie and the page key. Key in a header on /api/*, query param on WS upgrades.
   const provided = ctx.isWebSocket
     ? (typeof req.query?.token === 'string' ? (req.query.token as string) : undefined)
     : header(req.headers, 'x-seshmux-token');
 
-  if (!checkToken(provided, ctx.token)) {
-    throw new AuthError(401, 'invalid or missing token');
+  if (!ctx.signedIn(header(req.headers, 'cookie'), provided)) {
+    throw new AuthError(401, 'not signed in');
   }
 }

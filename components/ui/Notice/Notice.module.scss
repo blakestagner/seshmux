@@ -26,6 +26,16 @@
   color: var(--hot);
 }
 
+// Sits in the flow and is meant to be read in full: row text, flat.
+.warning {
+  @include t-row;
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  border-color: var(--border);
+  border-left: 3px solid var(--waiting);
+  box-shadow: none;
+}
+
 // A dismissable notice is something to act on (copy a path from). Callers
 // placing it in a non-interactive overlay must keep pointer events on for it.
 .dismissable {

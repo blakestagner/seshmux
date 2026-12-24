@@ -1,6 +1,17 @@
 @use '../../styles/typography' as *;
+@use '../../styles/helpers' as *;
+
+.shell {
+  // Labels and notes here are read, not decoration: the faint grey is under 4.5:1.
+  --text-faint: var(--text-dim);
+  display: flex;
+  height: 100%;
+  min-width: 0;
+}
 
 .boards {
+  flex: 1;
+  min-width: 0;
   position: relative; // offsetParent for the card-move animation (use-flip.ts)
   display: flex;
   flex-direction: column;
@@ -12,25 +23,62 @@
 }
 
 .project {
-  min-width: 900px; // five readable columns; narrower screens scroll sideways
+  flex: 0 0 auto;
+  container-type: inline-size; // the columns scroll by the panel's width, not the window's
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
 }
 
 .projectHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin: 0 4px 8px;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
 }
 
 .projectName {
   @include t-heading;
+  margin: 0;
+}
+
+.summary {
+  @include t-body;
+  color: var(--text-dim);
+}
+
+.headActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.ran {
+  @include t-mono-data;
 }
 
 .board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
   align-items: start;
+  padding: 12px 14px;
+}
+
+// Only when they would be too narrow: a scrolling box cuts off a card that slides in from outside.
+@container (max-width: 940px) {
+  .board {
+    grid-template-columns: repeat(6, 150px);
+    overflow: auto hidden;
+  }
+}
+
+.stagesBody {
+  padding: 12px 14px;
 }
 
 .column {
@@ -41,61 +89,90 @@
 }
 
 .colHead {
+  @include t-row;
   display: flex;
-  align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  padding: 2px 4px;
-}
-
-.colLabel {
-  @include t-section;
+  color: var(--text-dim);
 }
 
 .colCount {
-  @include t-meta;
-  margin-left: auto;
+  @include t-mono-data;
 }
 
 .colEmpty {
-  @include t-meta;
-  padding: 8px 4px;
-  opacity: 0.55;
+  @include t-sub;
+  color: var(--text-dim);
+  padding: 4px 2px;
 }
 
 .card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-panel);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
   min-width: 0;
   transition: border-color 0.15s;
 
   &:hover {
+    border-color: var(--border-bright);
+  }
+
+  &:focus { // Needs you puts the focus here
     border-color: var(--accent);
   }
 }
 
-.cardMain,
-.activity {
+.cardMain {
   display: flex;
   flex-direction: column;
   gap: 5px;
   width: 100%;
   min-width: 0;
-  padding: 9px 11px;
-  border: 0;
-  background: none;
-  text-align: left;
+  padding: 9px 10px;
 }
 
-button.cardMain,
-.activity {
+.clickable {
   cursor: pointer;
 }
 
+// What a card does not show at rest.
+.more {
+  display: none;
+}
+
+.card:hover .more,
+.card:focus-within .more,
+.selected .more,
+.more.open {
+  display: block;
+}
+
+@media (hover: none) {
+  .more {
+    display: block;
+  }
+}
+
+.moreMeta {
+  padding: 0 10px 8px;
+}
+
 .activity {
-  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   max-height: 320px;
   overflow-y: auto;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+}
+
+.agentActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px 9px;
 }
 
 .thinking,
@@ -119,20 +196,6 @@ button.cardMain,
   @include t-meta;
 }
 
-.clamp {
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.oneLine {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .cardTop {
   display: flex;
   align-items: center;
@@ -140,20 +203,11 @@ button.cardMain,
   min-width: 0;
 }
 
-.cardTitle {
-  @include t-item-title;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-  min-width: 0;
-}
-
-.goal {
+.name {
   @include t-item-title;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
@@ -161,12 +215,24 @@ button.cardMain,
   min-width: 0;
 }
 
+.line {
+  @include t-mono-micro;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 9px 11px;
+  padding: 9px 10px;
   border-top: 1px solid var(--border);
+
+  &:not(:has(> :not(:empty))) { // nothing in it but an empty row of buttons
+    display: none;
+  }
 }
 
 .check {
@@ -204,10 +270,17 @@ button.cardMain,
 
 .cardMeta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  @include t-meta;
+  gap: 2px 8px;
+  @include t-mono-micro;
+  color: var(--text-dim);
   min-width: 0;
+
+  > * { // wraps between its parts, never inside one
+    max-width: 100%;
+    white-space: nowrap;
+  }
 }
 
 .branch {
@@ -215,6 +288,11 @@ button.cardMain,
   align-items: center;
   gap: 4px;
   min-width: 0;
+
+  // As in the project header: the label alone cuts off with no ellipsis.
+  > span:last-child {
+    display: block;
+  }
 }
 
 .workspaceMark {
@@ -222,6 +300,8 @@ button.cardMain,
 }
 
 .empty {
+  // Labels and notes here are read, not decoration: the faint grey is under 4.5:1.
+  --text-faint: var(--text-dim);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -239,4 +319,125 @@ button.cardMain,
   transform: scale(2.5);
   transform-origin: center;
   color: var(--border-bright);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.pick,
+.filter {
+  @include t-sub;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+  min-width: 0;
+  max-width: 100%;
+
+  select {
+    min-width: 0; // a long project name must not widen a narrow screen
+  }
+}
+
+.totals {
+  display: flex;
+  gap: 16px;
+  margin: 0 0 0 auto;
+}
+
+.meter {
+  display: flex;
+  flex-direction: column;
+  min-width: 60px;
+
+  dt {
+    @include t-sub;
+    color: var(--text-dim);
+  }
+
+  dd {
+    @include t-mono-data;
+    margin: 0;
+  }
+}
+
+.leadPicker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+
+  select {
+    min-width: 0; // a long project name must not widen a narrow screen
+  }
+}
+
+.lead {
+  max-width: 560px;
+  margin-bottom: 12px;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.suggested {
+  @include t-meta;
+  color: var(--accent);
+}
+
+.owns {
+  @include t-meta;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.quiet {
+  color: var(--waiting);
+}
+
+.shared {
+  @include t-meta;
+  display: inline-flex;
+  min-width: 0;
+
+  // The label is a flex box, which cuts its text off with no ellipsis. Here it has a whole row's room.
+  > span {
+    display: block;
+    max-width: 220px;
+  }
+}
+
+.titleBtn {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover > span { text-decoration: underline; }
+  &:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+}
+
+.sentBack {
+  color: var(--hot);
+}
+
+.badge {
+  @include count-badge;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
 }

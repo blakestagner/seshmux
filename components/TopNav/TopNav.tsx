@@ -8,10 +8,11 @@ import IconButton from '../ui/IconButton/IconButton';
 import Button from '../ui/Button/Button';
 import SearchDropdown from '../SearchDropdown/SearchDropdown';
 import UsageMeters from '../UsageMeters/UsageMeters';
-import { search, type SearchHit } from '../../lib/client/api';
+import { search, type LiveSession, type SearchHit } from '../../lib/client/api';
 import { toggleTheme } from '../../lib/client/theme';
 import { useAppState } from '../../lib/client/store';
-import { rollup, type AgentBucket } from '../../lib/client/status-rollup';
+import { countBuckets, mergeLive, rollup, type AgentBucket } from '../../lib/client/status-rollup';
+import type { NIStatus } from '../../lib/client/ws';
 import styles from './TopNav.module.scss';
 
 const COLLAPSE_KEY = 'seshmux-topnav-collapsed';
@@ -23,13 +24,15 @@ const VIEW_OPTIONS = [
 ];
 
 export type TopNavProps = {
+  live: LiveSession[]; // every running terminal, with or without a tab here
+  statuses: Record<string, NIStatus>; // by ptyId, from the events feed
   onPickHit: (hit: SearchHit) => void;
   onOpenCustomizations: () => void;
   // Mobile only: opens the projects drawer. Desktop hides the trigger.
   onOpenMenu?: () => void;
 };
 
-export default function TopNav({ onPickHit, onOpenCustomizations, onOpenMenu }: TopNavProps) {
+export default function TopNav({ live, statuses, onPickHit, onOpenCustomizations, onOpenMenu }: TopNavProps) {
   const { state, dispatch } = useAppState();
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -94,8 +97,8 @@ export default function TopNav({ onPickHit, onOpenCustomizations, onOpenMenu }: 
     onPickHit(hit);
   }
 
-  // Four-state rollup (shared selector — same buckets the Agents view renders).
-  const { counts } = rollup(state.tabs);
+  // The same merged cards the Agents view renders.
+  const counts = countBuckets(mergeLive(rollup(state.tabs).cards, live, statuses));
   const SEGMENTS: { key: AgentBucket; dot: 'live' | 'waiting' | 'unviewed' | 'neutral' }[] = [
     { key: 'working', dot: 'live' },
     { key: 'waiting', dot: 'waiting' },

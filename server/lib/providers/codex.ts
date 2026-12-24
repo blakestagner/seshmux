@@ -56,6 +56,7 @@ import type {
   AgentProvider,
   DetectResult,
   ListSessionOpts,
+  ModelOption,
   Project,
   ProviderCommands,
   SessionMeta,
@@ -69,6 +70,12 @@ const MODEL_WINDOWS: Record<string, number> = {
   'gpt-5.4-mini': 258_400,
 };
 const LIVE_WINDOW_MS = 60_000;
+
+// Options go after the subcommand, where `exec` and `resume` document them, and before any `--`.
+function withOptions(argv: string[], ...options: string[]): string[] {
+  const at = argv[1] === 'exec' || argv[1] === 'resume' ? 2 : 1;
+  return [...argv.slice(0, at), ...options, ...argv.slice(at)];
+}
 
 function codexStoreRoot(): string {
   return join(homedir(), '.codex', 'sessions');
@@ -758,6 +765,18 @@ export class CodexProvider implements AgentProvider {
     };
   }
 
+  // The CLI's own cached list (checked against codex-cli 0.155.1). `hide` marks internal models.
+  async models(): Promise<ModelOption[]> {
+    try {
+      const { models } = JSON.parse(await readFile(join(this.homeDir, '.codex', 'models_cache.json'), 'utf8'));
+      return (models as any[])
+        .filter((m) => typeof m?.slug === 'string' && m.visibility !== 'hide')
+        .map((m) => ({ id: m.slug, label: typeof m.display_name === 'string' ? m.display_name : m.slug }));
+    } catch {
+      return [];
+    }
+  }
+
   commands: ProviderCommands = {
     fresh: () => [CODEX_BIN],
     continue: () => [CODEX_BIN, 'resume', '--last'],
@@ -765,6 +784,9 @@ export class CodexProvider implements AgentProvider {
     // positional [SESSION_ID], never a flag, even if it starts with `-`. Verified: the CLI
     // treats `resume -- --evil` as a positional (reaches runtime, not an arg-parse error).
     resume: (_cwd, id) => [CODEX_BIN, 'resume', '--', id],
+    withModel: (argv, model) => withOptions(argv, `--model=${model}`),
+    // v2 is a separate switch, off unless the user turned it on.
+    withoutSubagents: (argv) => withOptions(argv, '--disable=multi_agent', '--disable=multi_agent_v2'),
     // no interactive plan mode — omitted intentionally.
     // Headless read-only exec: `-s read-only` sandbox refuses writes (verified). `-C` sets
     // the working root; `--` shields the task. Same argv for plan-off and ask (codex has no
@@ -778,6 +800,7 @@ export class CodexProvider implements AgentProvider {
   // Matched against ANSI-stripped, whitespace-collapsed output (see needs-input.ts).
   // Patterns live in manifests/codex.json (Spec 4) — user-overridable, no inline regex here.
   needsInputPatterns: RegExp[] = loadNeedsInputPatterns('codex');
+  compactCommand = '/compact';
 
   // Read-only customizations scanning (customizations browser v1), per Task 1's real-store
   // discovery (docs/plans/2026-07-10-codex-customizations-discovery.md): no `agents` or

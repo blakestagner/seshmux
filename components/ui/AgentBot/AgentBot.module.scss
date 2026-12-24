@@ -1,0 +1,85 @@
+// Motion is the status: it blinks at rest, walks while working and hops when it needs you.
+// Every move is whole pixels in steps, so it stays pixel art.
+
+@keyframes blink {
+  0%,
+  94% {
+    opacity: 0;
+  }
+  95%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes breathe {
+  50%,
+  100% {
+    transform: translateY(1px);
+  }
+}
+
+@keyframes bob {
+  50%,
+  100% {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes step {
+  50%,
+  100% {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes hop {
+  0%,
+  60%,
+  100% {
+    transform: none;
+  }
+  70%,
+  85% {
+    transform: translateY(-4px);
+  }
+}
+
+.bot {
+  flex: 0 0 auto;
+  overflow: visible;
+  fill: currentColor;
+}
+
+.eye {
+  opacity: 0;
+  animation: blink 4s step-end infinite;
+}
+
+.idle {
+  animation: breathe 2.4s step-end infinite;
+}
+
+.working {
+  animation: bob 0.5s step-end infinite;
+
+  .legA,
+  .legB {
+    animation: step 0.5s step-end infinite;
+  }
+
+  .legB {
+    animation-delay: -0.25s;
+  }
+}
+
+.waiting {
+  animation: hop 1.2s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot,
+  .bot * {
+    animation: none !important;
+  }
+}

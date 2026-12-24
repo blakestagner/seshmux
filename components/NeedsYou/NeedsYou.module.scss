@@ -1,0 +1,61 @@
+@use '../../styles/typography' as *;
+@use '../../styles/helpers' as *;
+
+.needs {
+  flex-shrink: 0;
+  max-width: 900px;
+  container-type: inline-size; // the rows go by the list's width, not the window's
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 40vh; // a long list must not push the boards off the screen
+  overflow-y: auto;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.project {
+  @include t-meta;
+  color: var(--text-dim);
+  width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text {
+  @include t-row;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.more {
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.srOnly {
+  @include sr-only;
+}
+
+@container (max-width: 899px) {
+  .project {
+    width: 100%; // its own line, so the text keeps the full width
+  }
+}

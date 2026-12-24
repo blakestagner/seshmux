@@ -146,6 +146,21 @@
   display: none;
 }
 
+// Between the mobile layout and this, the whole bar is wider than the window.
+@media (max-width: 760px) {
+  .nav {
+    gap: 10px;
+    padding: 0 12px;
+  }
+  .right {
+    gap: 8px;
+  }
+  .wordmark,
+  .liveBadge {
+    display: none;
+  }
+}
+
 // Mobile: bottom nav owns view switching, so drop the segmented + live badge
 // and tighten the bar so logo · search · icons fit a 390px width.
 @media (max-width: 640px) {
@@ -167,6 +182,11 @@
   }
   .viewToggle,
   .liveBadge {
+    display: none;
+  }
+  // Without these the search field has no width left, and its input then lies on top of the
+  // theme button and takes its clicks. A bar collapsed on desktop can still be opened here.
+  .nav:not(.collapsed) .collapseBtn {
     display: none;
   }
   // Search fills whatever the logo and icons leave, rather than holding a 340px basis

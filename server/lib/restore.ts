@@ -8,13 +8,16 @@
 // where projects live) comes ONLY through the generic provider surfaces
 // (scanProjects/listSessions); no store paths or binary names appear here.
 
-import { stat, readFile } from 'node:fs/promises';
+import { stat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { configDir, dial } from '../daemon-client';
 import { startSession } from '../session-start';
 import { getProviders } from './providers/types';
 import { derivedWorkspaceParent } from './store/scan';
 import { readEntries, removeByPtyId, updateEntry, type LedgerEntry } from './live-ledger';
+import { scratchPtyIds } from './scratch-store';
+import { StoreReadError } from './json-store';
+import { listTasks } from './tasks';
 
 export interface LivePty {
   ptyId: string;
@@ -95,6 +98,7 @@ function defaultPidAlive(pid: number): boolean {
 
 const log = (msg: string) => console.error(`[seshmux] restore: ${msg}`);
 const canon = (cwd: string) => derivedWorkspaceParent(cwd) ?? cwd;
+const real = (dir: string) => realpath(dir).catch(() => dir);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 // Once-per-process guard (B2). Reset only after a failed run so a later retry is
@@ -169,8 +173,16 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
   const seenSessionIds = new Set<string>(
     plan.keepLive.map(({ entry }) => entry.sessionId).filter((id): id is string => !!id),
   );
-  const survivors: LedgerEntry[] = [];
-  for (const entry of plan.candidates) {
+  // Only one agent may work in a task's worktree, whoever opened it. Elsewhere several are normal.
+  // Unknown when the tasks can't be read: then no folder gets a second agent, and nothing is forgotten.
+  const tasks = await listTasks().catch((e) => (log(String(e)), null));
+  const taskDirs = new Set(await Promise.all((tasks ?? []).flatMap((t) => (t.dir ? [real(t.dir)] : []))));
+  const scratch = await scratchPtyIds();
+  const occupied = new Set(await Promise.all(list2.filter((p) => p.alive && !scratch.has(p.ptyId)).map((p) => real(p.cwd))));
+
+  const resumable: LedgerEntry[] = [];
+  // Newest first: that one wins where only some can be restored.
+  for (const entry of [...plan.candidates].sort((a, b) => b.startedAt - a.startedAt)) {
     // a. B3 — nothing durable to resume.
     if (!entry.sessionId) {
       await removeByPtyId(entry.ptyId, entry.startedAt);
@@ -204,6 +216,7 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
     // d. Edge E — a wedged holder still owns this PTY; don't double-spawn, keep
     //    the entry so a later re-adoption can recover it.
     if (entry.tmuxName === null && (await holderAlive(holdersDir, entry.ptyId, pidAlive))) {
+      occupied.add(await real(entry.cwd));
       log(`skipping ${entry.ptyId}: holder json reports a live pid — keeping`);
       continue;
     }
@@ -215,12 +228,27 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
       continue;
     }
     seenSessionIds.add(entry.sessionId);
+    resumable.push(entry);
+  }
+
+  const survivors: LedgerEntry[] = [];
+  for (const entry of resumable) {
+    const dir = await real(entry.cwd);
+    if (!tasks && occupied.has(dir)) {
+      log(`skipping ${entry.ptyId}: another agent is in its folder, which may be a task's (${entry.cwd})`);
+      continue;
+    }
+    if (taskDirs.has(dir) && occupied.has(dir)) {
+      await removeByPtyId(entry.ptyId, entry.startedAt);
+      log(`dropping ${entry.ptyId}: another agent is in its worktree (${entry.cwd})`);
+      continue;
+    }
+    occupied.add(dir);
     survivors.push(entry);
   }
 
   // f. Volume cap — newest startedAt first; excess kept in the ledger for a
   //    later boot (still within recency).
-  survivors.sort((a, b) => b.startedAt - a.startedAt);
   const toRestore = survivors.slice(0, maxRestores);
   for (const entry of survivors.slice(maxRestores)) {
     log(`skipping ${entry.ptyId}: over the ${maxRestores}-restore cap — keeping for next boot`);
@@ -231,10 +259,20 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
   let restored = 0;
   for (const entry of toRestore) {
     try {
-      await startSessionFn({ projectPath: entry.cwd, provider: entry.provider, resumeId: entry.sessionId });
+      await startSessionFn({
+        projectPath: entry.cwd,
+        provider: entry.provider,
+        resumeId: entry.sessionId,
+        model: entry.model,
+        noSubagents: entry.noSubagents,
+      });
       await removeByPtyId(entry.ptyId, entry.startedAt); // the spawn's addEntry stands under the new ptyId
       restored++;
     } catch (e) {
+      if (e instanceof StoreReadError) {
+        log(`skipping ${entry.ptyId}: ${e.message} Keeping it for the next start`); // not a failing spawn
+        continue;
+      }
       await removeByPtyId(entry.ptyId, entry.startedAt); // never loop-retry a failing spawn every boot
       log(`spawn failed for ${entry.ptyId} (${entry.sessionId}): ${e instanceof Error ? e.message : e}`);
     }

@@ -14,10 +14,12 @@ import { stat } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import { DaemonConnection, dial, withTimeout } from '../daemon-client';
-import { getProviders, type ProviderId } from '../lib/providers/types';
+import { checkModel, getProviders, type ProviderId } from '../lib/providers/types';
 import { derivedWorkspaceParent, worktreeParent } from '../lib/store/scan';
+import { codeFor } from '../lib/route-errors';
+import { WrongAgentError } from '../lib/run-folder';
 import { startSession } from '../session-start';
-import { readEntries, removeByPtyId, type LedgerEntry } from '../lib/live-ledger';
+import { readEntries, removeByPtyId, runningEntry, type LedgerEntry } from '../lib/live-ledger';
 import { readScratchMap } from '../lib/scratch-store';
 import type { StatusExplain } from '../events-hub';
 
@@ -72,18 +74,21 @@ export async function defaultResolveSessionForCwd(
       // Carry the picked session's branch too — the sessions are already loaded
       // here, so the rail/terminal branch label costs no extra work.
       let best: { id: string; mtime: number; branch?: string | null } | null = null;
-      let bestOwn: { id: string; mtime: number; branch?: string | null } | null = null;
+      let bestOwn: { id: string; mtime: number; startedAt: number | null; branch?: string | null } | null = null;
       for (const s of sessions) {
         if (!best || s.mtime > best.mtime) best = { id: s.id, mtime: s.mtime, branch: s.branch };
-        if (s.cwd === cwd && (!bestOwn || s.mtime > bestOwn.mtime)) bestOwn = { id: s.id, mtime: s.mtime, branch: s.branch };
+        if (s.cwd === cwd && (!bestOwn || s.mtime > bestOwn.mtime)) bestOwn = { id: s.id, mtime: s.mtime, startedAt: s.startedAt, branch: s.branch };
       }
       let pick = bestOwn ?? best;
       if (spawn) {
         const { sessionId, startedAt } = spawn.entry;
         const bound = sessions.find((s) => s.id === sessionId);
-        // Alone in its folder, the newest session there is this agent's even when the id
-        // moved on (/clear starts a new one).
-        if (bound) pick = (!spawn.shared && bestOwn) || { id: bound.id, mtime: bound.mtime, branch: bound.branch };
+        // The id can move on: /clear starts a new session once the old one has gone quiet.
+        // One that was already running beside it belongs to someone else, such as a plain
+        // terminal in the same folder.
+        const movedOn = bound && !spawn.shared && (bestOwn?.startedAt ?? 0) >= bound.mtime;
+        if (movedOn) pick = bestOwn;
+        else if (bound) pick = { id: bound.id, mtime: bound.mtime, branch: bound.branch };
         else pick = !sessionId && !spawn.shared && bestOwn && bestOwn.mtime >= startedAt ? bestOwn : null;
       }
       if (pick) return { projectId: proj.id, sessionId: pick.id, branch: pick.branch ?? null };
@@ -104,6 +109,7 @@ interface StartBody {
   mode: Mode;
   resumeId?: string;
   firstPrompt?: string;
+  model?: string; // '' or absent = the CLI's default
 }
 
 // SECURITY (argv injection): projectPath + resumeId are client-supplied and end up as
@@ -155,14 +161,23 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
     const resumeId = typeof body.resumeId === 'string' ? body.resumeId : undefined;
     const firstPrompt = typeof body.firstPrompt === 'string' && body.firstPrompt.trim() ? body.firstPrompt : undefined;
 
+    // It becomes an argument of the agent's command, so only a name the agent's own list has.
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+    try {
+      if (model) await checkModel(providerId, model);
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+
     // Shared spawn path (argv-from-provider, tmux tier, monitor tracking).
     try {
-      return await startSession({ projectPath, provider: providerId, mode, resumeId, firstPrompt });
+      return await startSession({ projectPath, provider: providerId, mode, resumeId, firstPrompt, model });
     } catch (e) {
       const msg = (e as Error).message;
+      if (e instanceof WrongAgentError) return reply.code(409).send({ error: msg });
       // provider/plan-mode errors are client faults; daemon errors are 500.
       const client = msg.startsWith('unknown provider') || msg.includes('no plan mode');
-      return reply.code(client ? 400 : 500).send({ error: msg });
+      return reply.code(client ? 400 : codeFor(e, 500)).send({ error: msg });
     }
   });
 
@@ -181,8 +196,7 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
       const scratch = await readScratchMap();
       const entries = await readEntries();
       // cwd too: ptyIds restart from pty-1 with a new daemon, so a stale row can share one.
-      const entryFor = (p: { ptyId: string; cwd: string }) =>
-        entries.find((e) => e.ptyId === p.ptyId && e.cwd === p.cwd);
+      const entryFor = (p: { ptyId: string; cwd: string }) => runningEntry(entries, p.ptyId, p.cwd);
       const liveEntries = alive.filter((p) => !scratch[p.ptyId]).map(entryFor);
       // PTYs the ledger doesn't know share one resolve per cwd. Known ones each need their
       // own answer; the provider scans behind it are memoized.
@@ -254,7 +268,7 @@ export default async function termRoutes(f: FastifyInstance, deps: TermRouteDeps
         await removeByPtyId(req.params.ptyId);
         return { ok: true, alreadyGone: true };
       }
-      return reply.code(500).send({ error: msg });
+      return reply.code(codeFor(e, 500)).send({ error: msg });
     } finally {
       conn?.close();
     }

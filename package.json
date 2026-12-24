@@ -13,6 +13,7 @@
         "postinstall": "node bin/postinstall.js",
         "predev": "node -e \"require('./daemon/ensure').ensureDaemon()\"",
         "dev": "node scripts/dev.js",
+        "login": "node bin/seshmux.js login --port 4800",
         "build": "bash scripts/build-standalone.sh",
         "start": "node bin/seshmux.js",
         "lint:styles": "bash scripts/lint-styles.sh",

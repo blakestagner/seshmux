@@ -13,8 +13,11 @@
 // reported as the new path (status R, the DETECTED line counts, so a pure
 // `git mv` counts ~0, not the whole file) plus the old path as a delete.
 
-import { mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { replaceFile } from './rename';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { StoreReadError } from './json-store';
 import { git } from './workspaces';
 
 export interface FileChange {
@@ -90,14 +93,14 @@ function parseNumstatZ(out: string): NumstatEntry[] {
 // merge-base wins: a stale local main (or a stale origin/main with unpushed
 // local commits) otherwise counts every commit between the stale tip and the
 // real fork point as "branch changes" — the +12k phantom-diff bug.
-export async function resolveMergeBase(dir: string, baseRef: string | null): Promise<string> {
+export async function resolveMergeBase(dir: string, baseRef: string | null, tip = 'HEAD'): Promise<string> {
   if (!baseRef) return 'HEAD';
   const candidates = baseRef.startsWith('origin/')
     ? [baseRef, baseRef.slice('origin/'.length)]
     : [baseRef, `origin/${baseRef}`];
   let best = '';
   for (const ref of candidates) {
-    const mb = await git(dir, ['merge-base', ref, 'HEAD']).then((s) => s.trim(), () => '');
+    const mb = await git(dir, ['merge-base', ref, tip]).then((s) => s.trim(), () => '');
     if (!mb || mb === best) continue;
     // keep whichever merge-base is the descendant (closest to the real fork)
     const newer = !best || (await git(dir, ['merge-base', '--is-ancestor', best, mb]).then(() => true, () => false));
@@ -324,6 +327,57 @@ export async function ensureSeshmuxIgnored(root: string): Promise<void> {
   await mkdir(dir, { recursive: true }).catch(() => {});
   const fh = await open(path.join(dir, '.gitignore'), 'wx').catch(() => null);
   if (fh) await fh.writeFile('*\n').finally(() => fh.close());
+}
+
+// Agents can write in .seshmux, so the project's own files there are never reached through a link.
+
+/** Throws when .seshmux is there but is not a real folder. */
+export async function checkSeshmuxFolder(repo: string): Promise<void> {
+  const dir = path.join(repo, '.seshmux');
+  const info = await lstat(dir).catch(() => null);
+  if (info && !info.isDirectory()) throw new Error(`${dir} is a link or a file, not a folder. Remove it, then try again.`);
+}
+
+const SESHMUX_FILE_MAX = 1024 * 1024;
+
+/** The text of a file directly in .seshmux, up to 1 MB. Empty when it is missing or reached through a link.
+ *  Throws a StoreReadError when too many files are open. */
+export async function readSeshmuxFile(repo: string, name: string): Promise<string> {
+  const file = path.join(repo, '.seshmux', name);
+  try {
+    await checkSeshmuxFolder(repo);
+    const info = await lstat(file);
+    if (!info.isFile()) return '';
+    const fh = await open(file, 'r');
+    try {
+      const buf = Buffer.alloc(Math.min(info.size, SESHMUX_FILE_MAX));
+      let size = 0;
+      for (let n = 1; n && size < buf.length; size += n) ({ bytesRead: n } = await fh.read(buf, size, buf.length - size));
+      return buf.toString('utf8', 0, size);
+    } finally {
+      await fh.close();
+    }
+  } catch (e) {
+    // Only what no agent can cause with the file itself, or one could take the whole board down.
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === 'EMFILE' || code === 'ENFILE') throw new StoreReadError(file, code);
+    return '';
+  }
+}
+
+/** Replaces a file directly in .seshmux. A link there is replaced too, and its target left alone. */
+export async function replaceSeshmuxFile(repo: string, name: string, text: string): Promise<void> {
+  await checkSeshmuxFolder(repo);
+  await ensureSeshmuxIgnored(repo);
+  const file = path.join(repo, '.seshmux', name);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, text, { flag: 'wx' });
+    await replaceFile(temp, file);
+  } catch (e) {
+    await rm(temp, { force: true });
+    throw e;
+  }
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { reducer, initialState, shouldMarkUnviewed, activeTeam, dismissalKey, type Tab } from '../../lib/client/store';
+import { reducer, initialState, shouldMarkUnviewed, activeTeam, dismissalKey, type AppState, type Tab } from '../../lib/client/store';
 
 function tab(overrides: Partial<Tab> & Pick<Tab, 'id' | 'kind' | 'label'>): Tab {
   return overrides;
@@ -439,5 +439,31 @@ describe('dismissalKey (survives daemon-restart ptyId reassignment)', () => {
     expect(dismissed.includes(dismissalKey(afterRestart))).toBe(true);
     // ...and the pre-fix, ptyId-keyed check would have missed it:
     expect(dismissed.includes(afterRestart.ptyId)).toBe(false);
+  });
+});
+
+describe('replaceTerm', () => {
+  const open = (state: AppState, ptyId: string) =>
+    reducer(state, { type: 'openTerm', ptyId, projectId: 'p', label: 'chat ' + ptyId, provider: 'claude', sessionId: 's-' + ptyId, tmuxName: 'smx-' + ptyId });
+  const three = () => ['a', 'b', 'c'].reduce(open, initialState());
+
+  it('puts the new terminal in the old place, with its name and session, and keeps it active', () => {
+    let s = reducer(three(), { type: 'activateTab', id: 'term-b' });
+    s = reducer(s, { type: 'setTermStatus', ptyId: 'b', status: 'live', ni: 'idle' });
+    s = reducer(s, { type: 'replaceTerm', ptyId: 'b', by: 'n' });
+    expect(s.tabs.map((t) => t.id)).toEqual(['term-a', 'term-n', 'term-c']);
+    expect(s.tabs[1]).toMatchObject({ ptyId: 'n', label: 'chat b', sessionId: 's-b', projectId: 'p', status: 'live' });
+    expect(s.tabs[1].ni).toBeUndefined(); // the old terminal's status and tmux name are not the new one's
+    expect(s.tabs[1].tmuxName).toBeNull();
+    expect(s.activeTab).toBe('term-n');
+    expect(reducer(s, { type: 'replaceTerm', ptyId: 'n', by: 'm', label: 'app · lead' }).tabs[1].label).toBe('app · lead');
+  });
+
+  it('leaves another active tab alone, never doubles a tab, and ignores an unknown terminal', () => {
+    expect(reducer(three(), { type: 'replaceTerm', ptyId: 'a', by: 'n' }).activeTab).toBe('term-c');
+    const s = reducer(open(three(), 'n'), { type: 'replaceTerm', ptyId: 'a', by: 'n' });
+    expect(s.tabs.map((t) => t.id)).toEqual(['term-n', 'term-b', 'term-c']);
+    const before = three();
+    expect(reducer(before, { type: 'replaceTerm', ptyId: 'zz', by: 'n' })).toBe(before);
   });
 });

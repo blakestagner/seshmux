@@ -28,9 +28,15 @@ export interface NIState {
   lastActivityTs: number;
   lastFrameWaiting: boolean; // did the most recent non-empty frame hold a prompt?
   now: () => number; // injectable clock (tests avoid Date.now)
+  silenceMs?: number; // how much silence makes it idle, when that is not SILENCE_MS
+  lastWorkTs?: number; // the last proof that it was working, and not just printing
+  spinner?: { since: number; last: number }; // its animation, while that goes on
 }
 
 const SILENCE_MS = 20_000;
+// For a screen that was read whole and shows no sign of work. A working Claude redraws its spinner
+// and timer all the time (at most 0.5 s apart in real captures), so this much silence is enough.
+const SETTLE_MS = 5_000;
 
 export function initState(startTs = 0): NIState {
   return { lastActivityTs: startTs, lastFrameWaiting: false, now: () => startTs };
@@ -72,10 +78,47 @@ export function stripAnsi(raw: string): string {
 // Working signals — a live agent turn. Matched on the stripped LATEST frame.
 const WORKING_PATTERNS: RegExp[] = [
   /esc to interrupt/i, // both claude + codex working footer
-  /\(\s*\d+s\b/, // "(4s · thinking …)" / "(0s · esc to interrupt)"
+  // The timer next to the spinner: "(0s thinking)", "(3m 6s · ↓ 1.2k tokens)". A time or the word
+  // "tokens" alone is also on finished screens, where each repaint would look like work.
+  /\((?:\d+[hm] )*\d+s\b[^)]*\b(?:tokens|thinking|thought|interrupt)\b/i,
+  /\b\d+s [\d.]+k? tokens\b/i, // the same, when only the end of it is drawn again
   /thinking with/i, // claude spinner subtitle
-  /\btokens\b/i, // live token counter ticking during a turn
 ];
+
+// Between full redraws a working Claude only sends the next spinner character and the digits that
+// changed, which no pattern can match. So its animation counts too: the character alone at the
+// start of a row, again and again. A finished turn has one as well ("✻ Worked for 1m"), but with
+// text behind it, and a repaint does not go on.
+/** The `matchedPattern` for it. */
+export const SPINNER = 'spinner';
+const SPINNER_CHAR = /[·✢✳✶✻✽]/;
+const SPINNER_ROW = /^[·✢✳✶✻✽](?:$|\t)/m;
+const SPINNER_GAP_MS = 2_000; // up to 1.7 s in real captures
+const SPINNER_PROOF_MS = 1_000;
+
+function isAnimating(chunk: string, state: NIState, now: number): boolean {
+  if (!SPINNER_CHAR.test(chunk)) return false;
+  const rows = chunk
+    .replace(/\x1b\[[0-?]*[ -/]*[ABEFHfd]|\r/g, '\n')
+    .replace(/\x1b\[(?:[2-9]|\d\d+)C/g, '\t') // one column is the space before a word
+    .replace(/\x1b\[1?C/g, ' ')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][0-9A-B]/g, '');
+  if (!SPINNER_ROW.test(rows)) return false;
+  const { spinner } = state;
+  state.spinner = { since: spinner && now - spinner.last <= SPINNER_GAP_MS ? spinner.since : now, last: now };
+  return now - state.spinner.since >= SPINNER_PROOF_MS;
+}
+
+/** After `classify` of a whole screen that was read at once, instead of output as it came. */
+export function settleScreen(state: NIState): void {
+  if (state.lastWorkTs !== state.lastActivityTs && !state.lastFrameWaiting) state.silenceMs = SETTLE_MS;
+}
+
+const HOOK_GRACE_MS = 2_000; // what was drawn while the hook ran
+
+/** A Stop hook says idle for a while, but not once the agent works again. No hook tells that. */
+export const isOutdated = (hook: { status: NIStatus | null; ageMs: number | null }, state: NIState): boolean =>
+  hook.status === 'idle' && hook.ageMs !== null && (state.lastWorkTs ?? 0) > state.now() - hook.ageMs + HOOK_GRACE_MS;
 
 // Only the tail of the stream matters — scrollback holds stale prompts. Look at the last
 // ~4KB of stripped text as "the latest frame".
@@ -133,11 +176,12 @@ export function classifyExplain(
   const now = state.now();
   const prevLastFrameWaiting = state.lastFrameWaiting;
   const msSinceLastOutput = now - state.lastActivityTs;
+  const silenceMs = state.silenceMs ?? SILENCE_MS;
 
   if (chunk.length > 0) {
     // Computed BEFORE any re-arm below, so the resurrection guard can tell "silence had
     // already elapsed when this chunk arrived" apart from "this chunk is what kept us busy".
-    const wasIdle = msSinceLastOutput > SILENCE_MS;
+    const wasIdle = msSinceLastOutput > silenceMs;
     const frame = stripAnsi(chunk).slice(-FRAME_TAIL);
 
     // Nothing visible was drawn, so the prompt is still on screen. Claude follows its
@@ -156,6 +200,8 @@ export function classifyExplain(
     // prompt drawn after the spinner stopped wins over the (now stale) working text above it.
     const wait = lastMatchDetail(frame, waitingPatterns);
     const work = lastMatchDetail(frame, WORKING_PATTERNS);
+    const animating = isAnimating(chunk, state, now);
+    const isWork = work.index >= 0 || animating;
 
     // STICKY WAITING: once we're waiting on a prompt, a later working signal must NOT demote
     // us back to working while the prompt chrome is STILL on screen. Claude redraws its
@@ -191,9 +237,9 @@ export function classifyExplain(
     // no prompt) must stay idle and must NOT re-arm the silence clock — otherwise the next
     // empty tick sees <20s silence and reports 'working' again (the "clicking a done agent
     // flips it to working" bug: TerminalPane's jiggle-resize triggers a SIGWINCH repaint of a
-    // finished screen). A genuine resumption always redraws the working footer, so work.index >= 0
-    // correctly falls through to re-arm and resurrect below.
-    if (wasIdle && work.index < 0) {
+    // finished screen). A genuine resumption draws the working footer or animates the spinner, so
+    // it falls through to re-arm and resurrect below.
+    if (wasIdle && !isWork) {
       state.lastFrameWaiting = false;
       return {
         status: 'idle',
@@ -205,12 +251,16 @@ export function classifyExplain(
     }
 
     // Working signal present, or non-prompt output still arriving.
+    if (isWork) {
+      state.lastWorkTs = now;
+      state.silenceMs = undefined;
+    }
     state.lastActivityTs = now;
     state.lastFrameWaiting = false;
     return {
       status: 'working',
       branch: 'working-activity',
-      matchedPattern: work.index >= 0 ? work.source : null,
+      matchedPattern: work.index >= 0 ? work.source : animating ? SPINNER : null,
       msSinceLastOutput,
       lastFrameWaiting: prevLastFrameWaiting,
     };
@@ -219,7 +269,7 @@ export function classifyExplain(
   // Empty tick: no new output. Decide by silence + whether a prompt is pending.
   const status: NIStatus = prevLastFrameWaiting
     ? 'waiting'
-    : msSinceLastOutput > SILENCE_MS
+    : msSinceLastOutput > silenceMs
       ? 'idle'
       : 'working';
   return {

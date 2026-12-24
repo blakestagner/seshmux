@@ -18,12 +18,22 @@
   // hue-matched + darker for contrast on near-white bg.
   --claude: #cf7a4b;
   --codex: #8a8a93;
+  // One colour per agent on the boards (ui/AgentBot). Mid tones that read on both themes.
+  // They only tell agents apart: status stays with --live / --waiting / --hot.
+  --bot-1: #d0673a;
+  --bot-2: #3b8fd6;
+  --bot-3: #a364d9;
+  --bot-4: #1f9d8a;
+  --bot-5: #d4568c;
+  --bot-6: #a8831c;
+  --bot-7: #6b74e0;
+  --bot-8: #5c9c3c;
   // Safety fallback: if data-accent is somehow unset (pre-paint script guarantees
   // it isn't), default to iris-dark so nothing renders unstyled. The four
   // [data-theme][data-accent] blocks below are the real source of --accent.
   --accent: #9090f8;
   --accent-contrast: #0a0a1a;
-  --accent-soft: rgba(144, 144, 248, 0.16);
+  --accent-soft: rgba(144, 144, 248, 0.15);
 }
 
 // Accent is orthogonal to theme: theme (dark|light) picks the neutral palette,
@@ -43,12 +53,12 @@
 :root[data-theme="dark"][data-accent="iris"] {
   --accent: #9090f8;
   --accent-contrast: #0a0a1a;
-  --accent-soft: rgba(144, 144, 248, 0.16);
+  --accent-soft: rgba(144, 144, 248, 0.15);
 }
 :root[data-theme="light"][data-accent="iris"] {
   --accent: #5656d6;
   --accent-contrast: #ffffff;
-  --accent-soft: rgba(86, 86, 214, 0.1);
+  --accent-soft: rgba(86, 86, 214, 0.09);
 }
 
 :root[data-theme="dark"] {
@@ -130,15 +140,15 @@
   --border: rgba(0, 0, 0, 0.08);
   --border-bright: rgba(0, 0, 0, 0.14);
   --text: #1d1d21;
-  --text-dim: #6b6b73;
+  --text-dim: #66666e; // 4.5:1 also on --bg
   --text-faint: #9a9aa1;
-  --live: #2f9e63; // design --ok
+  --live: #1b6c40; // design --ok, darker for 4.5:1 as small text
   --waiting: #b45309; // amber kept as-is (no design waiting sample)
   --done: #9a9aa1; // design idle dot uses --faint
-  --hot: #c1584a; // design --bad
+  --hot: #a34337; // design --bad, darker for 4.5:1 as small text
   // Diff view row tints — slightly stronger than dark: pale tints wash out on white.
-  --diff-add-bg: rgba(47, 158, 99, 0.14);
-  --diff-del-bg: rgba(193, 88, 74, 0.14);
+  --diff-add-bg: rgba(47, 158, 99, 0.1);
+  --diff-del-bg: rgba(193, 88, 74, 0.1);
   // Search highlights — see the dark block. Amber on white needs more alpha to
   // separate from the page than it does on #0f0f12.
   --search-hit-bg: rgba(230, 160, 20, 0.35);

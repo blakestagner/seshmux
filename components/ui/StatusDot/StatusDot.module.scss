@@ -57,7 +57,17 @@
   animation: af-pulse 2.4s infinite;
 }
 
+.hot {
+  background: var(--hot);
+}
+
 .neutral {
   background: var(--text-faint);
   opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot {
+    animation: none !important;
+  }
 }

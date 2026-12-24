@@ -12,21 +12,28 @@
   gap: 16px; // between providers — wider than the 8px between one provider's own meters
   flex: 0 1 auto;
   min-width: 0;
+  // One line high: a provider that does not fit wraps out of sight whole, instead of its
+  // numbers sliding over each other.
+  flex-wrap: wrap;
+  height: 24px;
+  overflow: hidden;
 }
 
 .group {
   display: flex;
   align-items: center;
   gap: 8px;
+  height: 24px;
   min-width: 0;
+  flex-wrap: wrap; // the same for one meter of a provider
 }
 
 .meter {
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 24px;
   cursor: default;
-  min-width: 0;
 }
 
 .label {
@@ -50,11 +57,9 @@
   text-align: right;
 }
 
-// The codebase's one established breakpoint, where the bar already sheds the view toggle
-// and the live badge. Reusing it rather than inventing a second number: any threshold
-// picked without rendering the four-meter case would be a guess, and this row now degrades
-// on its own above it.
-@media (max-width: 640px) {
+// Below this, not even one provider fits beside the search field and the view toggle
+// (seen at 900px).
+@media (max-width: 1000px) {
   .wrap {
     display: none;
   }

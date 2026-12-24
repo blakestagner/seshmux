@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import * as ws from '../../server/lib/workspaces';
@@ -479,6 +479,73 @@ describe('workspaces.remove', () => {
   });
 });
 
+describe('workspaces.remove while a run uses the worktree', () => {
+  const modes = [{ mode: 'merge' }, { mode: 'keep' }, { mode: 'discard', force: true }] as const;
+  const save = (name: string, content: unknown) =>
+    writeFileSync(join(configDir, `${name}.json`), typeof content === 'string' ? content : JSON.stringify({ v: 1, [name]: content }));
+  /** A worktree with committed work, an edit, a new file and an ignored one. */
+  async function worktree() {
+    const made = await ws.create(repo);
+    writeFileSync(join(made.dir, '.gitignore'), '.env\n');
+    writeFileSync(join(made.dir, `${path.basename(made.dir)}.txt`), 'work\n');
+    git(made.dir, ['add', '.']);
+    git(made.dir, ['commit', '-q', '-m', 'work']);
+    writeFileSync(join(made.dir, '.env'), 'SECRET=1');
+    writeFileSync(join(made.dir, 'new.txt'), 'new');
+    return made;
+  }
+  async function refusedUntouched({ dir, branch }: { dir: string; branch: string }, why: RegExp) {
+    const state = () => [
+      git(repo, ['rev-parse', 'HEAD', branch]),
+      git(dir, ['status', '--porcelain', '--ignored']),
+      readFileSync(join(configDir, 'workspaces.json'), 'utf8'),
+      existsSync(join(repo, '.seshmux', 'leftovers')),
+    ];
+    const before = state();
+    for (const opts of modes) await expect(ws.remove(dir, opts)).rejects.toThrow(why);
+    expect(state()).toEqual(before);
+  }
+
+  it('refuses an agent’s and the shared worktree in every mode, and allows both once it is ready or stopped', async () => {
+    const trees = [];
+    for (let i = 0; i < 5; i++) trees.push(await worktree());
+    const [agent, shared, ordinary, agent2, shared2] = trees;
+    const tasks = (dir: string) => save('tasks', [{ id: 't', runId: 'r', dir }, { id: 'u', dir: ordinary.dir }]);
+    tasks(agent.dir);
+    for (const status of ['running', 'lead', 'user', 'approve-commands', 'paused', 'blocked', 'exhausted']) {
+      save('runs', [{ id: 'r', status, dir: shared.dir }]);
+      await refusedUntouched(agent, /run is still using/);
+      await refusedUntouched(shared, /run is still using/);
+    }
+    await ws.remove(ordinary.dir, { mode: 'merge' }); // a task of its own, beside the run
+    expect(existsSync(ordinary.dir)).toBe(false);
+
+    save('runs', [{ id: 'r', status: 'ready', dir: shared.dir }]);
+    await ws.remove(shared.dir, { mode: 'merge' });
+    await ws.remove(agent.dir, { mode: 'discard', force: true });
+    tasks(agent2.dir);
+    save('runs', [{ id: 'r', status: 'stopped', dir: shared2.dir }]);
+    await ws.remove(shared2.dir, { mode: 'merge' });
+    await ws.remove(agent2.dir, { mode: 'discard', force: true });
+    for (const t of trees) expect(existsSync(t.dir)).toBe(false);
+  }, 60_000);
+
+  it('refuses when it can’t tell whether a run uses it', async () => {
+    const tree = await worktree();
+    for (const broken of ['{"v":1,"runs":[{"id"', 'null', '{}', '{"runs":[null]}']) {
+      save('runs', broken);
+      await refusedUntouched(tree, /can't tell whether a run uses.*runs\.json/);
+    }
+    save('runs', [{ id: 'r', status: 'running', dir: '/elsewhere' }]);
+    await refusedUntouched(tree, /can't find its saved tasks/);
+    save('tasks', '{');
+    await refusedUntouched(tree, /tasks\.json/);
+    save('tasks', []);
+    await ws.remove(tree.dir, { mode: 'discard', force: true });
+    expect(existsSync(tree.dir)).toBe(false);
+  }, 30_000);
+});
+
 describe('concurrent workspace create + orphan adoption (D5-2)', () => {
   // 4 concurrent writers, not 8: the lost-update/ENOENT bug reproduces with 2+, and each
   // create() is a real `git worktree add` — 8 of them under full-suite parallel load took
@@ -614,5 +681,64 @@ describe('workspaces.list — worktrees created outside seshmux', () => {
     expect(listed.find((r) => r.branch === 'hand-made-2')?.external).toBe(true);
 
     git(repo, ['worktree', 'remove', '--force', outside]);
+  });
+});
+
+describe('workspaces.remove merge runs no git hooks', () => {
+  const HOOK = (marker: string) => `#!/bin/sh\necho ran > "${marker}"\n`;
+  const marker = () => join(configDir, 'hook-ran').split(path.sep).join('/');
+
+  function put(root: string, file: string, text: string): void {
+    mkdirSync(path.dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text, { mode: 0o755 });
+  }
+  function commit(root: string, file: string, text: string): void {
+    put(root, file, text);
+    git(root, ['add', '-f', file]);
+    git(root, ['commit', '-q', '--no-verify', '-m', file]);
+  }
+  async function finish(file: string, text: string) {
+    const { dir } = await ws.create(repo);
+    commit(dir, file, text);
+    return ws.remove(dir, { mode: 'merge' });
+  }
+
+  it('does not run a hook the branch brings, and says so', async () => {
+    git(repo, ['config', 'core.hooksPath', '.githooks']);
+    const result = await finish('.githooks/pre-merge-commit', HOOK(marker()));
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toMatch(/Git hooks were not run/);
+    expect(existsSync(join(repo, '.githooks', 'pre-merge-commit'))).toBe(true); // still merged
+  });
+
+  it('knows that husky runs the files above its hooks folder', async () => {
+    git(repo, ['config', 'core.hooksPath', '.husky/_']);
+    put(repo, '.husky/_/.gitignore', '*\n');
+    put(repo, '.husky/_/pre-merge-commit', '#!/bin/sh\nsh .husky/pre-merge-commit\n');
+    commit(repo, '.husky/pre-merge-commit', 'exit 0\n');
+    const result = await finish('.husky/pre-merge-commit', HOOK(marker()));
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toBeTruthy();
+  });
+
+  it.skipIf(process.platform === 'win32')('follows a hook in .git/hooks that links to a tracked file', async () => {
+    commit(repo, 'scripts/hook.sh', '#!/bin/sh\nexit 0\n');
+    symlinkSync('../../scripts/hook.sh', join(repo, '.git', 'hooks', 'pre-merge-commit'));
+    const result = await finish('scripts/hook.sh', HOOK(marker()));
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toBeTruthy();
+  });
+
+  it('runs no hook that was there before either, and says so', async () => {
+    git(repo, ['config', 'core.hooksPath', '.githooks']);
+    commit(repo, '.githooks/pre-merge-commit', HOOK(marker()));
+    const result = await finish('feature.txt', 'x\n');
+    expect(existsSync(marker())).toBe(false);
+    expect(result.hooksNote).toMatch(/Git hooks were not run/);
+  });
+
+  it('says nothing in a project without hooks', async () => {
+    const result = await finish('feature.txt', 'x\n');
+    expect(result.hooksNote).toBeUndefined();
   });
 });

@@ -122,6 +122,25 @@ describe('GET /api/sessions/live', () => {
     expect(calls).toEqual(['/repo/b']);
   });
 
+  it('a crashed session never stands in for the running one that got its id', async () => {
+    const ledger = await import('../../server/lib/live-ledger');
+    ledger._resetLedgerForTest();
+    const row = { ptyId: 'pty-1', tmuxName: null, provider: 'claude' as const, cwd: '/repo/a' };
+    await ledger.addEntry({ ...row, sessionId: 'old', startedAt: 1, endedAt: 2 });
+    await ledger.addEntry({ ...row, sessionId: 'now', startedAt: 3 });
+    try {
+      const f = makeApp({
+        dialFn: (async () => fakeDaemon([{ ...row, alive: true }])) as never,
+        resolveSessionForCwd: async (_cwd, spawn) => ({ sessionId: spawn?.entry.sessionId }),
+      });
+      const res = await f.inject({ method: 'GET', url: '/api/sessions/live' });
+      expect(res.json().live[0].sessionId).toBe('now');
+    } finally {
+      await ledger.removeByPtyId('pty-1');
+      ledger._resetLedgerForTest();
+    }
+  });
+
   it('returns empty live list (not an error) when the daemon is unreachable', async () => {
     const f = makeApp({ dialFn: (async () => { throw new Error('ECONNREFUSED'); }) as never });
     const res = await f.inject({ method: 'GET', url: '/api/sessions/live' });
@@ -298,6 +317,7 @@ describe('defaultResolveSessionForCwd (worktree fold)', () => {
 
 // Two agents in one folder: each must get its own session or none, never the other's.
 describe('defaultResolveSessionForCwd (ledger hint)', () => {
+  let newerStart = 60; // after 'mine' was last written
   const cwd = '/repo/a';
   const providersFn = (async () => [
     {
@@ -305,7 +325,7 @@ describe('defaultResolveSessionForCwd (ledger hint)', () => {
       scanProjects: async () => [{ id: 'p', path: cwd }],
       listSessions: async () => [
         { id: 'mine', mtime: 50, cwd, branch: 'main' },
-        { id: 'newer', mtime: 100, cwd, branch: 'main' },
+        { id: 'newer', mtime: 100, startedAt: newerStart, cwd, branch: 'main' },
       ],
     },
     { id: 'codex', scanProjects: async () => [{ id: 'p', path: cwd }], listSessions: async () => [] },
@@ -327,6 +347,11 @@ describe('defaultResolveSessionForCwd (ledger hint)', () => {
   });
   it('follows a lone agent to its newest session (/clear starts a new id)', async () => {
     expect(await resolve('mine', false)).toBe('newer');
+  });
+  it('ignores a session that was already running beside it, such as one in a plain terminal', async () => {
+    newerStart = 20;
+    expect(await resolve('mine', false)).toBe('mine');
+    newerStart = 60;
   });
   it('never gives a codex PTY a claude session, but still places it in the project', async () => {
     const r = await defaultResolveSessionForCwd(cwd, providersFn, {
@@ -356,4 +381,18 @@ it('places a worktree agent in its parent project on the very first lookup', asy
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+describe('POST /api/sessions/start with a model', () => {
+  it('refuses a name that could be read as a flag, before anything starts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'smx-start-'));
+    try {
+      const f = makeApp({});
+      const res = await f.inject({ method: 'POST', url: '/api/sessions/start', payload: { projectPath: dir, provider: 'claude', mode: 'new', model: '--dangerously-skip-permissions' } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(/not a valid model name/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

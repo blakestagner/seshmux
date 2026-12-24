@@ -48,6 +48,7 @@ beforeEach(async () => {
   process.env.SESHMUX_CONFIG_DIR = dir;
   (await import('../../server/lib/scratch-store'))._resetScratchStoreForTest();
   (await import('../../server/lib/live-ledger'))._resetLedgerForTest();
+  await (await import('../../server/lib/live-ledger')).addEntry({ ptyId: 'owner-1', tmuxName: null, provider: 'claude', cwd: '/crashed', startedAt: 0, endedAt: 1 }); // its id was used again
   // The route resolves a PTY to its REAL cwd through the ledger (worktree-correct).
   await (await import('../../server/lib/live-ledger')).addEntry({
     ptyId: 'owner-1',

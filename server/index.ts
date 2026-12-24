@@ -1,12 +1,15 @@
-import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import Fastify from 'fastify';
 import next from 'next';
-import { AuthError, requireAuth } from './lib/auth';
-import { validateBindHost, displayHost } from '../bin/lib/host.js';
-import { dial, withTimeout } from './daemon-client';
+import { createWebLogin } from './lib/web-login';
+import { guardWeb } from './lib/web-guard';
+import { loginSocketPath, startLoginListener } from './lib/login-socket';
+import { isLoopback, validateBindHost, displayHost } from '../bin/lib/host.js';
+import { configDir, dial, withTimeout } from './daemon-client';
 import { readEntries, removeByPtyId } from './lib/live-ledger';
 import { createHarvester, type Harvester } from './lib/memory/harvest';
 import { getProviders } from './lib/providers/types';
+import { onRouteError } from './lib/route-errors';
 
 // F-new(a): on a clean server shutdown, drop ledger entries the daemon reports as
 // dead/exited right now, so a session that finished while the server was down can't
@@ -50,42 +53,31 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
       console.error('[seshmux] unhandled rejection:', reason);
     });
   }
-  // Per-process auth token: prefer the one bin/seshmux.js generated (shared via env so the
-  // Next-rendered HTML can embed it); otherwise mint one here so `tsx server/index.ts` dev
-  // runs are still guarded. Never written to disk.
-  const token = process.env.SESHMUX_TOKEN || randomBytes(32).toString('hex');
-  process.env.SESHMUX_TOKEN = token; // ensure the Next layout reads the same value
-
   const app = next({ dev });
   await app.prepare();
   const handle = app.getRequestHandler();
 
   const f = Fastify();
+  f.setErrorHandler(onRouteError);
   await f.register(import('@fastify/websocket'));
 
-  // Security boundary (Task 6.5): guard every /api/* request and /ws/* upgrade with an
-  // Origin check (mutating + WS) and the per-process token. Next asset/page routes
-  // (/, /_next/*, favicon) are served by the Next handler and are not guarded here.
-  f.addHook('onRequest', async (req, reply) => {
-    const url = req.url.split('?')[0];
-    const guarded = url.startsWith('/api/') || url.startsWith('/ws/');
-    if (!guarded) return;
-    if (url === '/api/health') return; // liveness probe: no secrets, used for port detection
-    const isWebSocket = url.startsWith('/ws/');
-    try {
-      requireAuth(
-        {
-          method: req.method,
-          headers: req.headers as Record<string, string | string[] | undefined>,
-          query: req.query as Record<string, unknown>,
-          url: req.url,
-        },
-        { token, port, host: bindHost, isWebSocket },
-      );
-    } catch (e) {
-      const err = e as AuthError;
-      reply.code(err.statusCode ?? 403).send({ error: err.message });
-    }
+  // Security boundary (Task 6.5). Must come before every route. The hub does not exist yet.
+  const login = await createWebLogin({ port, file: join(configDir(), `web-sessions-${port}.json`) });
+  let announce: (at: number) => void = () => {};
+  const flags = [
+    ...(port === (dev ? 4800 : 4700) ? [] : ['--port', port]),
+    ...(isLoopback(bindHost) ? [] : ['--host', bindHost]),
+  ].join(' ');
+  const loginCommand = (dev ? 'npm run login' : 'seshmux login') + (flags && (dev ? ' -- ' : ' ') + flags);
+  guardWeb(f, {
+    port,
+    host: bindHost,
+    login,
+    command: loginCommand,
+    onSignIn: (at) => {
+      console.log(`[seshmux] a new browser signed in at ${new Date(at).toLocaleTimeString()}`);
+      announce(at);
+    },
   });
 
   f.get('/api/health', async () => ({
@@ -103,6 +95,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     onSessionActivity: (provider, projectId, sessionId) =>
       harvester?.onSessionTouched(provider, projectId, sessionId),
   });
+  announce = (at) => hub.emit({ event: 'signed-in', at });
   // Let the shared session-start machinery attach the monitor on every spawn.
   const { setSpawnListener, startSession } = await import('./session-start');
   setSpawnListener((ptyId) => hub.trackPty(ptyId));
@@ -113,12 +106,17 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
   // MUST come AFTER setSpawnListener so restored spawns get monitor tracking
   // (startSession calls onSpawned). A restored PTY racing the client's first
   // rehydrate getLive() is harmless — the session just appears on the next reload.
-  void import('./lib/restore')
+  const restored = import('./lib/restore')
     .then(async ({ reconcile }) => {
       const n = await reconcile();
       if (n > 0) hub.latchRestored(n);
     })
     .catch((e) => console.error('[seshmux] restore reconcile failed:', e));
+
+  // Status hooks the user installed with an older seshmux still run that version's script.
+  void getProviders()
+    .then((all) => Promise.all(all.map((p) => p.statusHooks?.refreshHookScript())))
+    .catch((e) => console.error('[seshmux] status hook script not updated:', e));
 
   // Events WS — one connection per browser, multiplexes status/ctx/session/*.
   // Guarded by the auth hook (it's under /ws/). Replay-on-connect handled in hub.
@@ -318,8 +316,86 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     onChanged: (change: import('./routes/session-names').SessionNameChange) =>
       hub.emit({ event: 'session-name', ...change }),
   });
-  // Saved tasks on the project boards.
-  await f.register((await import('./routes/tasks')).default, { onChanged: () => hub.emit({ event: 'tasks' }) });
+  // Saved tasks on the project boards, their review loop, and the lead agent's tools.
+  const { default: taskRoutes, parseTask } = await import('./routes/tasks');
+  const { defaultListLivePtys, defaultResolveRepo } = await import('./routes/bridge');
+  const { createStarter } = await import('./lib/task-start');
+  const { defaultWrite } = await import('./lib/task-agents');
+  const { createReviewer } = await import('./lib/review');
+  const agentDeps = {
+    listLivePtys: defaultListLivePtys,
+    write: defaultWrite,
+    statusOf: (ptyId: string) => hub.getStatusExplain(ptyId)?.status,
+    onChanged: () => hub.emit({ event: 'tasks' }),
+    whyNot: (): string | null => sole.whyNot(),
+  };
+  const { activeRun } = await import('./lib/runs');
+  const { createRunEngine } = await import('./lib/run-engine');
+  const { agentLimit } = await import('./lib/agent-slots');
+  const { listLeads, leadContext } = await import('./lib/leads');
+  const starter = createStarter({ ...agentDeps, resolveRepo: defaultResolveRepo, activeRun });
+  const reviewer = createReviewer({ ...agentDeps, activeRun, onMerged: () => void starter.advance() });
+  const engine = createRunEngine({
+    ...agentDeps,
+    resolveRepo: defaultResolveRepo,
+    startTask: (id) => starter.start(id, true),
+    onMerged: () => void starter.advance(),
+    agentLimit: async () => agentLimit((await readConfig()).settings),
+    leadContext,
+    leadPty: async (projectId) => {
+      const lead = (await listLeads()).find((l) => l.projectId === projectId);
+      if (!lead) return null;
+      const [entries, live] = await Promise.all([readEntries(), defaultListLivePtys()]);
+      const at = entries.find((e) => !e.endedAt && e.sessionId === lead.sessionId && live.some((p) => p.ptyId === e.ptyId));
+      return at ? { ptyId: at.ptyId, token: lead.token } : null;
+    },
+  });
+  await f.register(taskRoutes, {
+    onChanged: agentDeps.onChanged,
+    statusOf: agentDeps.statusOf,
+    reviewer,
+    starter,
+    activeRun,
+    whyNot: agentDeps.whyNot,
+    onPlanApproved: async (projectId: string) => void (await engine.startRun(projectId)),
+  });
+  await f.register((await import('./routes/runs')).default, { engine, onChanged: agentDeps.onChanged });
+  // Agents go idle, close and write reports without telling anyone, so runs look for that. Queued
+  // tasks too: another server on this config folder can change them.
+  const lookAgain = () => {
+    void engine.tick();
+    void starter.advance();
+  };
+  const { createLeadTools } = await import('./lib/lead-tools');
+  const { createSoleServer } = await import('./lib/sole-server');
+  const sole = createSoleServer({
+    socketPath: join(configDir(), 'lead.sock'),
+    // Or an agent could be started again while its old session is being reopened.
+    ready: withTimeout(restored, 60_000, 'restoring takes too long'),
+    onOwned: lookAgain,
+    onRequest: createLeadTools({
+      ...agentDeps,
+      parseTask,
+      resolveRepo: defaultResolveRepo,
+      review: (task) => reviewer.start(task),
+      reviewing: (id) => reviewer.phaseOf(id),
+      activeRun,
+      decide: (projectId, decision) => engine.decide(projectId, decision),
+      leadTooOld: (projectId) => engine.leadTooOld(projectId),
+      lastMessage: async (task, ptyId) => {
+        const sessionId = (await readEntries()).find((e) => !e.endedAt && e.ptyId === ptyId)?.sessionId;
+        const provider = (await getProviders()).find((p) => p.id === task.provider);
+        if (!sessionId || !provider) return undefined;
+        const items = await provider.activity(task.projectId, sessionId);
+        return items.filter((i) => i.kind === 'message').pop()?.text;
+      },
+    }),
+  });
+  const runTimer = setInterval(lookAgain, 5000);
+  f.addHook('onClose', async () => {
+    clearInterval(runTimer);
+    sole.close();
+  });
   // Read-only subagent-transcript viewer. onOpen starts the lazy per-session chokidar
   // watch → {event:'subagents'} pings drive live-refetch.
   await f.register((await import('./routes/subagents')).default, {
@@ -368,7 +444,22 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     handle(req.raw, reply.raw);
   });
 
+  let loginListener: { close(): Promise<void> } | undefined;
+  f.addHook('onClose', () => loginListener?.close());
   await f.listen({ port, host: bindHost });
+
+  // How bin/seshmux.js gets a login link. Without this socket the link below is the only way in.
+  try {
+    loginListener = await startLoginListener(loginSocketPath(configDir(), port), login.newCode);
+  } catch (e) {
+    console.error('[seshmux] login socket unavailable:', (e as Error).message);
+  }
+  if (!loginListener || (dev && !login.hasSessions())) {
+    const url = `http://${displayHost(bindHost)}:${port}/login?k=${login.newCode()}`;
+    console.log(`\n[seshmux] SIGN IN (works once, for 60 seconds): ${url}\n[seshmux] Later: ${loginCommand}\n`);
+  } else if (dev) {
+    console.log(`[seshmux] signed-in browsers stay signed in. For another one: ${loginCommand}`);
+  }
   return f;
 }
 

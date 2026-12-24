@@ -118,6 +118,44 @@ describe('startSession firstPrompt seeding', () => {
     }
   });
 
+  it('a lead gets its tools and limits at launch, and again when its session is resumed', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    const provider = makeProvider(true);
+    Object.assign(provider.commands, {
+      withSessionId: ([bin, ...rest]: string[], id: string) => [bin, `--session-id=${id}`, ...rest],
+      withMcpConfig: ([bin, ...rest]: string[], file: string, name: string) => [bin, `mcp=${file}`, name, ...rest],
+      withModel: (argv: string[], m: string) => [...argv, `model=${m}`],
+      withoutSubagents: (argv: string[]) => [...argv, 'alone'],
+      withoutEditing: (argv: string[]) => [...argv, 'noedit'],
+    });
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([provider]);
+    const { startSession } = await import('../../server/session-start');
+    const { saveLead } = await import('../../server/lib/leads');
+    const at = { projectPath: '/tmp/repo', provider: 'claude' as const };
+
+    const { sessionId } = await startSession({ ...at, leadToken: 'tok', model: 'haiku', noSubagents: true });
+    await saveLead({ token: 'tok', projectId: 'p', sessionId: sessionId!, model: 'haiku' });
+    await startSession({ ...at, resumeId: sessionId });
+    await startSession({ ...at, resumeId: 'another' });
+    await startSession({ ...at, resumeId: sessionId, model: 'opus' });
+
+    const [fresh, resumed, other, changed] = spawnCalls.map((c) => c.args.slice(1));
+    const file = fresh[0].replace('mcp=', '');
+    expect(fresh.slice(1)).toEqual(['seshmux-lead', `--session-id=${sessionId}`, 'noedit', 'model=haiku', 'alone']);
+    expect(resumed).toEqual([`mcp=${file}`, 'seshmux-lead', `--resume=${sessionId}`, 'noedit', 'model=haiku', 'alone']);
+    expect(changed.slice(-3)).toEqual(['noedit', 'model=opus', 'alone']);
+    expect(other).toEqual(['--resume=another']);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers['seshmux-lead'].env.SESHMUX_LEAD).toBe('tok');
+  });
+
+  it('never starts a lead without its tools', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);
+    const { startSession } = await import('../../server/session-start');
+    await expect(startSession({ projectPath: '/tmp/repo', provider: 'claude', leadToken: 'tok' })).rejects.toThrow(/cannot be a lead/);
+    expect(spawnCalls).toHaveLength(0);
+  });
+
   it('passes the prompt at launch when the CLI is a real .exe, on any platform', async () => {
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);
@@ -287,6 +325,96 @@ describe('startSession ledger add', () => {
     expect(spawnCalls[0].args).toContain(`--id=${fresh.sessionId}`);
     expect(continued.sessionId).toBeUndefined();
     expect(spawnCalls[1].args.some((a) => a.startsWith('--id='))).toBe(false);
+  });
+
+  it('a model and the subagent limit reach the command and the ledger, fresh and resumed', async () => {
+    const provider = makeProvider(true);
+    Object.assign(provider.commands, {
+      withModel: ([bin, ...rest]: string[], m: string) => [bin, `model=${m}`, ...rest],
+      withoutSubagents: ([bin, ...rest]: string[]) => [bin, 'alone', ...rest],
+    });
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([provider]);
+    const { startSession } = await import('../../server/session-start');
+    const { readEntries } = await import('../../server/lib/live-ledger');
+    const at = { projectPath: '/tmp/repo', provider: 'claude' as const };
+
+    await startSession({ ...at, model: 'haiku', noSubagents: true });
+    await startSession({ ...at, resumeId: 's', model: 'haiku', noSubagents: true });
+    await startSession({ ...at, resumeId: 's' });
+
+    expect(spawnCalls.map((c) => c.args.slice(1))).toEqual([
+      ['alone', 'model=haiku'],
+      ['alone', 'model=haiku', '--resume=s'],
+      ['--resume=s'],
+    ]);
+    const [fresh, resumed, plain] = await readEntries();
+    expect(fresh).toMatchObject({ model: 'haiku', noSubagents: true });
+    expect(resumed).toMatchObject({ model: 'haiku', noSubagents: true });
+    expect(plain).not.toHaveProperty('model');
+    expect(plain).not.toHaveProperty('noSubagents');
+  });
+
+  it('every session in a run agent’s folder gets the agent and limits of the plan', async () => {
+    const commands = {
+      withModel: ([bin, ...rest]: string[], m: string) => [bin, `model=${m}`, ...rest],
+      withoutSubagents: ([bin, ...rest]: string[]) => [bin, 'alone', ...rest],
+    };
+    const claude = makeProvider(true);
+    const scoped: string[] = [];
+    Object.assign(claude.commands, commands, {
+      withFileScope: (argv: string[], file: string) => (scoped.push(file), argv),
+    });
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([claude, { ...claude, id: 'codex' }]);
+    const { startSession } = await import('../../server/session-start');
+    const { addTask, updateTask, _resetTasksForTest } = await import('../../server/lib/tasks');
+    const { saveRun, _resetRunsForTest } = await import('../../server/lib/runs');
+    _resetTasksForTest();
+    _resetRunsForTest();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sst-run-'));
+    try {
+      const dir = path.join(root, 'tree');
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'tree-2'));
+      const link = path.join(root, 'link');
+      fs.symlinkSync(dir, link, 'junction');
+      const { id } = await addTask({ projectId: 'p', goal: 'g', checks: [], provider: 'claude', model: 'haiku', runId: 'r', role: 'builder' });
+      await updateTask(id, { dir });
+      const planned = { spec: { agents: [] }, taskIds: { a: id }, agents: {} };
+      const run = (status: string) => saveRun({ id: 'r', projectId: 'p', status, ...planned } as never);
+      const args = async (over: object) => {
+        await startSession({ projectPath: dir, provider: 'claude', ...over });
+        return spawnCalls.at(-1)!.args.slice(1);
+      };
+
+      for (const status of ['running', 'paused', 'ready']) {
+        await run(status);
+        expect(await args({})).toEqual(['alone', 'model=haiku']);
+      }
+      expect(await args({ mode: 'continue' })).toEqual(['alone', 'model=haiku', '--continue']);
+      expect(await args({ resumeId: 's', noSubagents: false })).toEqual(['alone', 'model=haiku', '--resume=s']);
+      for (const projectPath of [link, path.join(dir, 'src'), path.join(link, 'src'), fs.realpathSync(dir)]) {
+        expect(await args({ projectPath })).toEqual(['alone', 'model=haiku']);
+      }
+      expect(await args({ model: 'opus' })).toEqual(['alone', 'model=opus']);
+      // Every launch in the run's folder is held to its files, and none outside it.
+      expect(new Set(scoped.map((f) => path.basename(f)))).toEqual(new Set([`${id}.json`]));
+      const held = scoped.length;
+      for (const projectPath of [root, path.join(root, 'tree-2')]) expect(await args({ projectPath })).toEqual([]);
+      expect(scoped).toHaveLength(held);
+
+      const before = spawnCalls.length;
+      await expect(args({ provider: 'codex' })).rejects.toThrow(/approved plan uses claude/);
+      expect(spawnCalls).toHaveLength(before);
+
+      await run('stopped');
+      expect(await args({ provider: 'codex' })).toEqual([]);
+    } finally {
+      _resetTasksForTest();
+      _resetRunsForTest();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('a resume start is born bound (sessionId = resumeId)', async () => {

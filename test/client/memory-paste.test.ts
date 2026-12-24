@@ -42,6 +42,14 @@ describe('memoryPaste', () => {
     expect(out.split(PASTE_START)).toHaveLength(2);
   });
 
+  it('leaves no marker that forms once another one is taken out, and no other control character', () => {
+    for (const hostile of [`${ESC}[2${PASTE_END}01~x`, `${ESC}${PASTE_START}[201~x`, `a\u009b201~${CR}!x\u0003`]) {
+      const inside = memoryPaste(hostile).slice(PASTE_START.length, -PASTE_END.length);
+      expect(inside).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    }
+    expect(memoryPaste('a\r\nb\rc\td')).toBe(`${PASTE_START}a\nb\nc\td${PASTE_END}`);
+  });
+
   it('trims trailing whitespace so the input does not open with blank lines', () => {
     expect(memoryPaste('body\n\n  \n')).toBe(`${PASTE_START}body${PASTE_END}`);
   });

@@ -59,7 +59,8 @@ seshmux                       # start (reuses a running instance if there is one
 seshmux --port 4800           # bind a different port ($PORT works too)
 seshmux --host 10.0.26.5      # bind a specific IP so other devices can reach it ($SESHMUX_HOST too)
 seshmux --host 10.0.26.5:4800 # set host and port together
-seshmux --no-open             # don't open a browser
+seshmux --no-open             # don't open a browser, print a sign-in link instead
+seshmux login                 # sign another browser in to a running seshmux (--no-open: only print the link)
 
 seshmux update             # check npm for a newer release and install it
 seshmux update --check     # just tell me, don't install
@@ -79,7 +80,7 @@ Updating also upgrades the session daemon, but only when nothing would be lost �
 | `claude` CLI (Claude Code) | required | if no agent CLI is found, seshmux shows a setup screen |
 | `codex` CLI | optional | Codex sessions + the cross-agent bridge |
 | `tmux` | optional | tier-2 persistence: sessions survive even a daemon restart |
-| `git` | optional | Workspaces (worktree isolation) |
+| `git` | optional | Workspaces (worktree isolation). Plans with several agents need git 2.38 or newer |
 | `rg` (ripgrep) | optional | faster full-text search (falls back to a built-in scan) |
 
 ---
@@ -110,11 +111,46 @@ Start, continue, or resume sessions in embedded xterm.js terminals.
 
 A third view (next to Tabs and Grid) that answers *"what are all my agents doing?"* at a glance.
 
-- **One board per project** — five columns: **to do · idle · working · waiting · review**. Cards show title, provider, branch, age, and duration, and slide to the next column when their status changes. Click an agent's card to jump to its tab.
-- **Saved tasks** — write down a goal, the checks that mean it's done, and which agent should do it. **Start** gives the agent its own [worktree and branch](#workspaces--parallel-agents-via-git-worktrees) and the goal. When the agent goes quiet the task moves to **Review**, never to done: you tick the checks and mark it done. Merge from the workspace chip as usual. If the agent can't take the goal at launch (Codex), open its session, answer any folder-trust question, then press **Send goal**.
+- **One board per project**, with five columns: **to do · idle · working · waiting · review**. Every agent seshmux is running has a card, also when its tab is closed. Click a card to open its terminal. Choose one project at the top to see only that one.
+- **Needs you** lists everything that waits for you in any project: plans and commands to approve, questions, agents waiting in their terminal, and runs that are stuck or finished. Each has one button that takes you to the right place.
+- **Small job.** Press **New task**, write the goal, pick an agent and a model, and press **Start now**. The agent gets its own [worktree and branch](#workspaces--parallel-agents-via-git-worktrees). When it goes quiet the task moves to **Review**, never to done: you decide that. Under **More options** you can add checks, limit which files it may change, or let it wait for other tasks.
+- **Send goal.** An agent that can't take its goal at launch (Codex) shows this button. First open its terminal and answer any question, such as trusting the folder.
+- **Review.** Another agent reads the committed work without changing it, using the other provider when it is installed. Problems go back to the agent that did the work, for up to 3 reviews. A result belongs to one commit, so later changes mark it out of date.
+- **Agent characters** — every agent gets its own coloured pixel character. It blinks at rest, walks while working and hops when it needs you. A working agent that has written nothing for 3 minutes is marked **quiet**.
 - **Live thoughts** — each card shows the agent's latest thought and current tool call; click it for recent history. Agents usually don't save readable reasoning, so most of the time this is the agent's latest message instead.
 - **Four-state counter in the top nav** — the same rollup as a compact segmented counter, visible from every view; zero segments hide themselves. Counter and board read agent status from one selector; the board files finished agents under Review.
 - Status truth comes from the same classifier as the rail dots — including the guarantee that *viewing* a finished agent never flips it back to "working" (repaints don't count as activity; only real output does).
+
+#### Larger work: a lead agent and a run
+
+For work that splits into parts, a lead agent writes a plan, you approve it, and seshmux carries it out in stages. This is called a run. A project has one run at a time.
+
+1. **Plan.** Talk the work through in an ordinary Claude chat, then press **Plan with agents** in its status bar. The chat becomes the project's lead agent and keeps its conversation. Its terminal closes and opens again, and shells opened beside it close. You can also press **Start lead agent** on the board to begin from nothing.
+2. **Approve.** The plan shows the contract (goal, decisions, what must not change), the shared branch, each agent with its files, the models, the checks, and why it needs this many agents. You can change all of it. Nothing starts before you approve, and any later change needs your approval again.
+3. **Follow it.** A strip on the board shows the stages:
+
+| Stage | What happens |
+| --- | --- |
+| Harness (optional) | One agent writes the check scripts and no product code. You approve the commands, then seshmux runs them on the starting code to see that they do what the agent said |
+| Foundation (optional) | One agent builds what the others depend on. After that its files are frozen for them |
+| Build | Builders work side by side on separate files. Each one's work is reviewed, then merged into the shared branch |
+| Integrate | seshmux runs every check on the combined work. Failures go back to the agent whose files cause them, and then every check runs again |
+| Review (optional) | Reviewers look at the whole branch for security, correctness or performance problems |
+| Ready | You read the results, then press **Finish branch** to bring the work into your own branch |
+
+After each stage the lead decides whether to go on, and answers agents that are stuck. It can't accept a failed check, or a finding about security or data loss. Those come to you.
+
+**Why you approve the check commands.** seshmux runs them itself, outside any agent and its permission prompts. If a command or one of the harness agent's files changes, you are asked again. A check such as `npm test` also runs code the agents wrote, and approval does not cover that code. Without a harness agent, approving the plan approves its commands.
+
+- **Models.** The plan sets one model for each role, and every agent and reviewer is launched on it. You pick the lead's own model when you start it. Run agents and the lead can't start subagents, which could use another model. If you type `/model` in a terminal, that agent does change.
+- **Limits.** 8 agents working at once across all projects (change it in **Settings**), 2 repair rounds for failed checks (change it in the plan), and 15 minutes for each check command. Tasks you start yourself count towards the 8 but never wait.
+- **Pause and Stop.** After either, nothing new starts or merges. Agents that are working keep going, and no files are deleted.
+- **Your own tasks stay separate.** A task you start during a run begins from your default branch and is never merged into the run's branch.
+- **Your own branch** changes only when you press **Finish branch**.
+
+You can also save a plan without agents: a contract every agent is given, and a shared branch that reviewed work is merged into. The lead can suggest single agents too. Each waits in **To do** until you press **Start**.
+
+Only Claude can be the lead for now. Codex can build and review. Runs have not been tested with live Codex agents or on Windows.
 
 ### Subagent viewer
 
@@ -241,8 +277,9 @@ Adding a whole new agent = a provider module (`server/lib/providers/<agent>.ts`:
 
 When a status dot looks wrong, ask the classifier to show its work:
 
-```bash
-curl -H "x-seshmux-token: <token>" "http://127.0.0.1:4700/api/term/<ptyId>/status-explain"
+```js
+// in the developer console of the seshmux page
+await (await fetch('/api/term/<ptyId>/status-explain', { headers: { 'x-seshmux-token': localStorage['seshmux-key'] } })).json()
 ```
 
 Returns the current status plus evidence: which manifest pattern matched, which precedence branch decided (activity / prompt-frame / silence), milliseconds since last output, whether a hook override beat the heuristics (and the hook file's age), and the last ~20 ANSI-stripped lines that were classified.
@@ -289,7 +326,7 @@ seshmux serves a web app that can spawn shells, so localhost binding alone is no
 
 1. **Host allowlist** — the `Host` header must name the interface seshmux is bound to (loopback by default, plus the `--host` IP if you set one). This blocks DNS-rebinding: a rebound page still sends the attacker's `Host`, which fails here. Applied to reads too.
 2. **Origin check** — every state-changing request and every WS upgrade must originate from the bound `http://<host>:<port>` (loopback, or your `--host` IP); cross-site requests are rejected.
-3. **Per-process token** — a random 32-byte token is generated at launch, embedded in the served page, and required on every `/api/*` call and WS upgrade. Never written to disk.
+3. **Signed-in browser** — `seshmux` opens your browser with a link that works once, for 60 seconds. The browser then holds an HttpOnly cookie and a page key, and every `/api/*` call and WS upgrade needs both. Only hashes of them are saved, so you stay signed in across restarts and updates. The page itself contains no secret, so an agent can't get in with a simple request. An agent that runs as your user could still ask for a login link the way `seshmux` does. Open pages show a notice for every new sign-in.
 
 ### Reaching seshmux from another device
 
@@ -298,17 +335,18 @@ By default seshmux binds `127.0.0.1`, so it's only reachable on the machine runn
 - **SSH tunnel (recommended, no exposure):** on the other device, `ssh -L 4700:127.0.0.1:4700 you@host`, then browse `http://127.0.0.1:4700`. Nothing is exposed on any network.
 - **Bind a private-network IP:** `seshmux --host 10.0.26.5` (a specific LAN/VPN/Tailscale IP). Wildcard binds (`0.0.0.0`, `::`) and hostnames are refused on purpose — you must name one concrete IP, and it's added to the Host/Origin allowlists so a browser on that network can connect.
 
-  ⚠️ Once bound to a network, the per-process token is the **only** thing between anyone who can reach that address and a shell. Only do this on a network you trust (e.g. a Tailscale tailnet), never a public/shared one.
+  ⚠️ Once bound to a network, the sign-in is the **only** thing between anyone who can reach that address and a shell. Print a link for the other device with `seshmux login --no-open --host 10.0.26.5`. Only do this on a network you trust (e.g. a Tailscale tailnet), never a public/shared one.
 
 Other postures:
 
 - All git and `osascript` invocations use `execFile` with argument arrays — no shell, no string interpolation of user/agent-derived values.
+- The one exception is a run's [check commands](#larger-work-a-lead-agent-and-a-run), which are shell commands. They run only after you approve them.
 - Cross-agent MCP calls can require in-UI approval before executing.
 - Everything stays on your machine. The only outbound call is an optional 6-hour version check against the npm registry (offline-safe — never blocks or fails the app).
 
 ## HTTP API
 
-All endpoints require the per-process token. The interesting ones:
+All endpoints require a signed-in browser. The interesting ones:
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -329,7 +367,7 @@ All endpoints require the per-process token. The interesting ones:
 | `PORT` | `4700` | server port |
 | `SESHMUX_CONFIG_DIR` | `~/.config/seshmux` | holds daemon/bridge sockets, workspace records, manifest overrides, status files. **Keep it short** — macOS caps unix-socket paths at ~104 chars |
 
-In-app **Settings** cover theme (light/dark), macOS notifications, notify-on-done, and the status-hook integration.
+In-app **Settings** cover theme (light/dark), macOS notifications, notify-on-done, the status-hook integration, and how many agents may work at once.
 
 ## Development
 

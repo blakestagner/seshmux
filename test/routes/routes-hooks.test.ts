@@ -14,6 +14,7 @@ function fakeStatusHooks(initial: { installed: boolean; upToDate: boolean; versi
     installHooks: async () => {
       state = { installed: true, upToDate: true, version: 1 };
     },
+    refreshHookScript: async () => {},
     uninstallHooks: async () => {
       state = { installed: false, upToDate: false, version: null };
     },
@@ -32,7 +33,10 @@ function fakeProvider(id: 'claude' | 'codex', statusHooks?: StatusHookSupport): 
     activity: async () => [],
     search: async () => [],
     usage: async () => ({ sessions: 0, totalTokens: 0, cacheReads: 0, estCostUsd: 0, byProject: [], byProvider: [] }),
+    models: async () => [],
     commands: {
+      withModel: (argv) => argv,
+      withoutSubagents: (argv) => argv,
       fresh: () => [id],
       continue: () => [id],
       resume: () => [id],
@@ -95,6 +99,7 @@ describe('POST /api/hooks/install', () => {
       installHooks: async () => {
         throw new Error('settings.json is not valid JSON');
       },
+      refreshHookScript: async () => {},
       uninstallHooks: async () => {},
       hooksInstallState: async () => ({ installed: false, upToDate: false, version: null }),
     };

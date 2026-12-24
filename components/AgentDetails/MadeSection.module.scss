@@ -1,0 +1,111 @@
+@use '../../styles/typography' as *;
+
+.head {
+  @include t-section;
+  margin: 0;
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  p { margin: 0; }
+}
+
+.sub {
+  @include t-sub;
+  margin: 4px 0 0;
+}
+
+.quiet {
+  @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
+  margin: 0;
+}
+
+.pill {
+  @include t-chip;
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+}
+
+.done { color: var(--live); }
+.blocked { color: var(--hot); }
+.waiting { color: var(--waiting); }
+
+.list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+.command {
+  @include t-mono-data;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+}
+
+.expect {
+  @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
+  flex: 0 0 auto;
+}
+
+.file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover { background: var(--bg-hover); }
+}
+
+.path {
+  @include t-mono-data;
+  flex: 1;
+  min-width: 0;
+}
+
+.status { @include t-sub; }
+
+.added {
+  @include t-mono-micro;
+  color: var(--live);
+}
+
+.removed {
+  @include t-mono-micro;
+  color: var(--hot);
+}
+
+.commits {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hash {
+  @include t-mono-micro;
+  color: var(--text-faint);
+}

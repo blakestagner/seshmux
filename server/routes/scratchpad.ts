@@ -3,12 +3,12 @@
 // on first write, atomic write. TRAVERSAL SAFETY: the resolved repo must be an existing
 // directory; a projectId that decodes outside a real dir is refused (404), never written.
 
+import { replaceFile } from '../lib/rename';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { decodeProjectDir } from '../lib/store/scan';
-import { getProviders } from '../lib/providers/types';
+import { defaultResolveRepo } from '../lib/resolve-repo';
 
 export interface ScratchpadDeps {
   // projectId → absolute repo path (null if it can't be resolved). Default looks the
@@ -46,21 +46,10 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   const tmp = join(dir, `.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, content, 'utf8');
-  await rename(tmp, path);
+  await replaceFile(tmp, path);
 }
 
 export default async function scratchpadRoutes(f: FastifyInstance, deps: ScratchpadDeps = {}) {
-  // Same rationale as bridge.ts: providers know the REAL cwd; decode mangles
-  // hyphenated repo names, so it's only the last-ditch fallback.
-  const defaultResolveRepo = async (id: string): Promise<string | null> => {
-    const providers = await getProviders();
-    for (const p of providers) {
-      const projects = await p.scanProjects().catch(() => []);
-      const hit = projects.find((pr) => pr.id === id);
-      if (hit) return hit.path;
-    }
-    return decodeProjectDir(id).path;
-  };
   const resolveRepo = deps.resolveRepo ?? defaultResolveRepo;
 
   // Resolve + validate the repo dir; reply 404 and return null if invalid (no traversal).

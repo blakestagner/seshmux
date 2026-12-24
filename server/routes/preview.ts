@@ -16,7 +16,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { dial } from '../daemon-client';
-import { readEntries } from '../lib/live-ledger';
+import { readEntries, runningEntry } from '../lib/live-ledger';
 import { readScratchMap, type ScratchMap } from '../lib/scratch-store';
 import { startScratchTerminal } from '../lib/scratch';
 import { listeningPorts } from '../lib/ports';
@@ -68,7 +68,7 @@ export default async function previewRoutes(f: FastifyInstance, deps: PreviewRou
   // session. resolveRepo is the fallback for a tab with no live PTY.
   async function targetDir(project: string | undefined, pty: string | undefined): Promise<string | null> {
     if (pty) {
-      const entry = (await readEntries().catch(() => [])).find((e) => e.ptyId === pty);
+      const entry = runningEntry(await readEntries().catch(() => []), pty);
       if (entry?.cwd) return entry.cwd;
     }
     return project ? await resolveRepo(project) : null;

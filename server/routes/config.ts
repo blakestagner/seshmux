@@ -2,8 +2,9 @@
 // This is seshmux's OWN config dir (not a provider store), so the path is fine here.
 // Writes are atomic (tmp file + rename) to avoid a torn config on concurrent PUTs.
 
+import { replaceFile } from '../lib/rename';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -47,7 +48,7 @@ async function writeConfig(cfg: Config): Promise<void> {
   await mkdir(configDir(), { recursive: true });
   const tmp = join(configDir(), `config.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, JSON.stringify(cfg, null, 2), 'utf8');
-  await rename(tmp, configPath());
+  await replaceFile(tmp, configPath());
 }
 
 // Coerce an arbitrary body into a valid Config (trust boundary — this endpoint writes disk).

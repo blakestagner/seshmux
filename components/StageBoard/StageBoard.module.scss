@@ -1,0 +1,152 @@
+@use '../../styles/typography' as *;
+@use '../../styles/helpers' as *;
+
+.stages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.matrix {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(140px, 1fr); // a narrow screen scrolls sideways
+  overflow-x: auto;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.now {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+
+  .head {
+    color: var(--accent);
+  }
+}
+
+.head {
+  @include t-section;
+  color: var(--text-dim);
+  padding: 0 2px;
+}
+
+.note {
+  @include t-meta;
+  color: var(--text-dim);
+  padding: 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.single {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 6px;
+}
+
+.singles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+
+  > * {
+    width: 220px;
+    max-width: 100%;
+  }
+}
+
+.chip {
+  position: relative; // holds its hidden text
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  > svg {
+    flex: 0 0 auto;
+  }
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--accent);
+  }
+}
+
+.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.name {
+  @include t-row;
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+// The status by its shape, so that it is not told by colour alone.
+.mark {
+  @include t-mono-micro-strong;
+  flex: 0 0 auto;
+  width: 10px;
+  text-align: center;
+}
+
+.working { color: var(--live); }
+.checking { color: var(--accent); }
+.needs { color: var(--hot); }
+.quiet { color: var(--text-dim); }
+
+.back {
+  @include t-meta;
+  color: var(--hot);
+}
+
+.badge {
+  @include count-badge;
+  min-width: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  text-align: center;
+}
+
+.srOnly {
+  @include sr-only;
+}
+
+.legend {
+  @include t-meta;
+  color: var(--text-dim);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 0 6px;
+}
+
+.key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

@@ -70,6 +70,12 @@
   pointer-events: none;
 }
 
+// Off, but it still takes the pointer and the keyboard, so that its reason can be read.
+.btn[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+
 // Compact bordered mono pill — terminal statusbar actions (bridge handoff/review,
 // workspace finish). Distinct visual family from default/primary/ghost.
 .chip {
@@ -86,7 +92,13 @@
   transition: border-color 0.15s, color 0.15s;
 }
 
-.chip:hover:not(:disabled) {
+.chip:hover:not(:disabled, [aria-disabled='true']),
+.chip[aria-expanded='true'] {
   border-color: var(--accent);
+  color: var(--text);
+}
+
+.chip[aria-current] {
+  background: var(--accent-soft);
   color: var(--text);
 }

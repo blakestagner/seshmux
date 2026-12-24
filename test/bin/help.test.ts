@@ -21,6 +21,7 @@ describe('seshmux --help', () => {
       // commands
       expect(stdout).toMatch(/seshmux update/);
       expect(stdout).toMatch(/seshmux version/);
+      expect(stdout).toMatch(/seshmux login/);
       // every user-facing flag
       for (const opt of ['--port', '--host', '--no-open', '--restart-daemon', '--version', '--help']) {
         expect(stdout).toContain(opt);

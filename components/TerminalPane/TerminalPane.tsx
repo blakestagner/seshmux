@@ -8,7 +8,7 @@
 // events-ws wave (Tasks 15/16); until then status is driven by the socket
 // lifecycle (live → done on exit).
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 // xterm's stylesheet — a static CSS side-effect import. Next handles CSS at
 // build time (not executed as JS), so this is SSR-safe even in a client
 // component; the xterm JS itself is still dynamically imported below.
@@ -25,10 +25,14 @@ import {
   getSubagents,
   getGitChanges,
   uploadFile,
+  getTasks,
+  updateTask,
   type BridgeStart,
+  type Task,
   type WorkspaceRecord,
   type WorkspaceFinishMode,
 } from '../../lib/client/api';
+import { heldByRun } from '../../lib/client/runs';
 import { useAppState } from '../../lib/client/store';
 import { useDetectedProviders, bridgeTarget } from '../../lib/client/providers';
 import { retryRepaintUntilReady } from '../../lib/client/repaint-retry';
@@ -45,6 +49,7 @@ import BridgeMenu from '../BridgeMenu/BridgeMenu';
 import { registerTermSend } from '../../lib/client/term-send';
 import { PrChip, useSessionPrs } from '../PrLinks/PrLinks';
 import WorkspaceFinishPrompt from '../WorkspaceFinishPrompt/WorkspaceFinishPrompt';
+import { osc52Text } from '../../lib/client/osc52';
 import styles from './TerminalPane.module.scss';
 
 export type TerminalPaneProps = {
@@ -86,6 +91,8 @@ export type TerminalPaneProps = {
   // Opens the agent-memory panel in the right pane. The panel owns the search, the
   // budget and the load — this pane only knows how to ask for it to be shown.
   onOpenMemory?: () => void;
+  // More actions for this session, shown at the end of the single-pane statusbar.
+  actions?: ReactNode;
   // Clicking the `>_` chip opens (idempotently spawns) a scratch shell in this
   // session's cwd, in the right-pane tab strip. Absent → no chip (grid tiles,
   // and the scratch pane's own TerminalPane, which passes no owner context).
@@ -137,6 +144,7 @@ export default function TerminalPane({
   onOpenPorts,
   onOpenBrowser,
   onOpenMemory,
+  actions,
   onOpenTerminal,
   visible = true,
 }: TerminalPaneProps) {
@@ -329,6 +337,42 @@ export default function TerminalPane({
         }),
       );
       term.open(mountRef.current);
+      // The agent's TUI or tmux copies by OSC 52 when it draws the selection itself: without this, text
+      // that shows as selected was never copied. Text merely printed in a terminal must not fill the
+      // clipboard, so one write is taken, and only just after the user selected with the mouse (a drag, or
+      // a double click), or pressed Ctrl+C on that selection, while the program has the mouse.
+      let armedAt = 0;
+      let selected = false; // the user selected with the mouse and pressed no other key since
+      let downAt: [number, number] | null = null;
+      // Only while the program has the mouse: otherwise xterm holds the selection and copies it itself.
+      const theirs = () => term?.modes.mouseTrackingMode !== 'none';
+      const arm = () => void (armedAt = Date.now());
+      mountRef.current.addEventListener('mousedown', (e) => void (downAt = [e.clientX, e.clientY]), true);
+      mountRef.current.addEventListener(
+        'mouseup',
+        (e) => {
+          const dragged = downAt && Math.abs(e.clientX - downAt[0]) + Math.abs(e.clientY - downAt[1]) > 3;
+          selected = theirs() && (!!dragged || e.detail >= 2);
+          if (selected) arm();
+        },
+        true,
+      );
+      mountRef.current.addEventListener(
+        'keydown',
+        (e) => {
+          if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+          // Ctrl+C copies such a selection. Without one it is an interrupt, and arms nothing.
+          if (selected && theirs() && e.ctrlKey && e.key.toLowerCase() === 'c') arm();
+          selected = false;
+        },
+        true,
+      );
+      term.parser.registerOscHandler(52, (data) => {
+        const text = Date.now() - armedAt < 1500 ? osc52Text(data) : null;
+        armedAt = 0;
+        if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+        return true;
+      });
       // GPU drawing. Without WebGL, or once the browser drops the context, xterm uses the DOM.
       try {
         const webgl = new WebglAddon();
@@ -412,6 +456,10 @@ export default function TerminalPane({
       // QUEUE (never term.reset()) so bytes already queued can't paint after
       // the wipe. History failure (older daemon, tmux gone) degrades to just
       // the repaint — live screen only, still clean.
+      // The wipe also clears what the agent's TUI switched on once at its start, and nothing sends that again: a
+      // page opened later never saw it at all. Without bracketed paste, xterm sends a pasted block line by line,
+      // and each line is sent to the agent as a message. Agents only: an old shell would print the markers.
+      const afterWipe = provider ? '\x1b[?2004h' : '';
       const backfill = async () => {
         if (disposed || !term || !socket) return;
         // DEGRADE path (daemon predating the history RPC → 200 supported:false,
@@ -421,7 +469,7 @@ export default function TerminalPane({
         // permanently blank pane.
         const degrade = () => {
           if (disposed || !term) return;
-          term.write('\x1bc');
+          term.write('\x1bc' + afterWipe);
           retryRepaintUntilReady(
             () => (disposed || !term ? 0 : term.cols),
             forceRepaint,
@@ -436,7 +484,7 @@ export default function TerminalPane({
           const { supported, data } = await getTermHistory(ptyId);
           if (disposed || !term || !socket) return;
           if (!supported) return degrade(); // expected on an old daemon — silent, no error
-          term.write('\x1bc' + (data ? data + '\r\n' : ''));
+          term.write('\x1bc' + (data ? data + '\r\n' : '') + afterWipe);
           // SUCCESS path — unchanged: history painted data regardless of
           // repaint outcome, so forceRepaint's cols<10 no-op was never
           // observable here.
@@ -550,13 +598,23 @@ export default function TerminalPane({
       // (images) both consume.
       const isWin = /Win/i.test(navigator.platform);
       term.attachCustomKeyEventHandler((ev) => {
-        if (isWin && ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.type === 'keydown') {
+        if (isWin && !ev.altKey && !ev.metaKey && ev.type === 'keydown') {
           const k = ev.key.toLowerCase();
-          if (k === 'c' && term?.hasSelection()) {
-            void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          // Ctrl+Shift+C and Ctrl+Insert are copy in Windows terminals, with or without a selection: sent on
+          // as ^C they would interrupt the agent. Chrome opens its inspector on Ctrl+Shift+C, hence preventDefault.
+          const copyOnly = ev.ctrlKey && ((k === 'c' && ev.shiftKey) || k === 'insert');
+          if (copyOnly || (ev.ctrlKey && k === 'c' && term?.hasSelection())) {
+            if (copyOnly) ev.preventDefault();
+            if (term?.hasSelection()) {
+              // navigator.clipboard is missing when seshmux is opened by a LAN address. The old command then
+              // fires a copy event, which xterm fills with its selection.
+              if (navigator.clipboard) void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+              else document.execCommand('copy');
+            }
             return false;
           }
-          if (k === 'v') return false;
+          // Left to the browser, these fire a paste event.
+          if ((ev.ctrlKey && k === 'v') || (ev.shiftKey && !ev.ctrlKey && k === 'insert')) return false;
         }
         if (ev.key !== 'Enter' || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return true;
         if (ev.type === 'keydown') socket?.send('\n');
@@ -778,20 +836,45 @@ export default function TerminalPane({
   // a session-bearing terminal (page.tsx gates onOpenTerminal on activeTab.ptyId).
   const canShowTerminal = variant !== 'grid' && !!onOpenTerminal;
 
+  // The saved task this workspace belongs to, so its review is in view when you merge.
+  const [finishTask, setFinishTask] = useState<Task>();
+  const [finishBlocked, setFinishBlocked] = useState<string>(); // a run is using it
+
+  // Everything the choice depends on is read again first: the dirty count (the lazy mount/focus
+  // poll above is not enough to gate a destructive discard safely), the task and the run.
+  async function openFinish() {
+    const [rec, board] = await Promise.all([refreshWsRecord(), getTasks().catch(() => null)]); // the server checks again
+    const dir = (rec ?? wsRecord)?.dir;
+    setFinishTask(board?.tasks.find((t) => t.dir === dir));
+    setFinishBlocked(board && dir ? heldByRun(dir, board) : undefined);
+    setFinishOpen(true);
+  }
+
+  // What to read about a finished one. Its tab stays until that is closed.
+  const [finishResult, setFinishResult] = useState<string>();
+
   async function handleFinish(mode: WorkspaceFinishMode, force: boolean) {
     if (!wsRecord || finishBusy) return;
     setFinishBusy(true);
     setFinishError(null);
     try {
-      await finishWorkspace(wsRecord.dir, mode, force);
-      setFinishOpen(false);
-      dispatch({ type: 'closeTab', id: 'term-' + ptyId });
+      const { hooksNote } = await finishWorkspace(wsRecord.dir, mode, force);
+      // You merged it, so it is done. Its worktree is gone, so it has no other way forward.
+      if (mode === 'merge' && finishTask) await updateTask(finishTask.id, { state: 'done' }).catch(() => {});
+      if (hooksNote) setFinishResult(hooksNote);
+      else closeFinished();
     } catch (e) {
       // merge conflict etc — surfaced in the prompt, worktree/branch/record survive.
       setFinishError((e as Error).message || 'finish failed');
     } finally {
       setFinishBusy(false);
     }
+  }
+
+  function closeFinished() {
+    setFinishOpen(false);
+    setFinishResult(undefined);
+    dispatch({ type: 'closeTab', id: 'term-' + ptyId });
   }
 
   async function runBridge(start: (p: string, s: string) => Promise<BridgeStart>) {
@@ -1060,6 +1143,7 @@ export default function TerminalPane({
         ) : null}
         {/* Bridge actions cluster on the right, before the tail. In grid the
             two buttons collapse to glyph + provider via CSS. */}
+        {variant !== 'grid' ? actions : null}
         {bridgeActions}
         {/* Gated on the RECORD, not on `isWorkspace`: that's now true for any
             branch (see above), so an ordinary main-repo session would otherwise
@@ -1074,33 +1158,40 @@ export default function TerminalPane({
             <Button
               variant="chip"
               className={styles.finishBtn}
+              aria-label="Finish workspace" // its text is only a sign
               disabled={wsRecord.external}
               title={
                 wsRecord.external
                   ? 'Created outside seshmux — finish it with git, or from the session that made it'
                   : 'Finish workspace'
               }
-              onClick={() => {
-                // Freshen the dirty count right before the decision point —
-                // the lazy mount/focus poll above is not enough to gate a
-                // destructive discard safely.
-                void refreshWsRecord().then(() => setFinishOpen(true));
-              }}
+              onClick={() => void openFinish()}
             >
               ⌫
             </Button>
           </span>
         ) : null}
       </div>
-      {wsRecord && !wsRecord.external ? (
+      {finishResult || (wsRecord && !wsRecord.external) ? (
         <WorkspaceFinishPrompt
           open={finishOpen}
           branch={branch ?? ''}
           filesChanged={wsRecord?.filesChanged ?? 0}
           busy={finishBusy}
           error={finishError}
+          result={finishResult}
+          task={finishTask}
+          blocked={finishBlocked}
+          note={
+            !finishTask?.base
+              ? undefined
+              : finishTask.merged
+                ? `This work is already in ${finishTask.base}, so you can keep the branch or discard it. Merging here would also bring everything else it started from into the repo.`
+                : `This work belongs in ${finishTask.base}. Merge it from its card on the Agents board. Merging here would also bring everything else it started from into the repo.`
+          }
           onFinish={handleFinish}
           onClose={() => {
+            if (finishResult) return closeFinished();
             setFinishOpen(false);
             setFinishError(null);
           }}

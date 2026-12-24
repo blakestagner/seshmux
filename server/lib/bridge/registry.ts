@@ -5,8 +5,9 @@
 // defaultTargets() below, same pattern as providers/claude.ts's defaultRoot(). All logic
 // takes deps.targets so tests (and any future caller) can point at temp files instead.
 
+import { replaceFile } from '../rename';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -38,7 +39,7 @@ function defaultDeps(): RegistryDeps {
 // absolute bin path (SESHMUX_BIN, set by bin/seshmux.js) — `npx seshmux` only
 // works once the package is published, and agents spawn MCP servers from
 // arbitrary repo cwds where npx can't resolve a local seshmux.
-function bridgeCommand(): { command: string; args: string[] } {
+export function bridgeCommand(): { command: string; args: string[] } {
   if (process.env.SESHMUX_BIN) {
     return { command: process.execPath, args: [process.env.SESHMUX_BIN, 'mcp-bridge'] };
   }
@@ -63,7 +64,7 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, content, 'utf8');
-  await rename(tmp, path);
+  await replaceFile(tmp, path);
 }
 
 async function readJson(path: string): Promise<Record<string, unknown>> {

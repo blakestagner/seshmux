@@ -3,8 +3,9 @@
 // provider/store knowledge and tests stay hermetic. The daemon lead binds `startSession`
 // to term.ts's session-start machinery (agreed signature below).
 
+import { replaceFile } from '../lib/rename';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { composeBrief as realBrief, composeDiffReview as realReview } from '../lib/bridge/brief';
@@ -15,8 +16,10 @@ import {
   type PlanoffProvider,
   type PlanoffResult,
 } from '../lib/bridge/planoff';
-import { decodeProjectDir, derivedWorkspaceParent } from '../lib/store/scan';
+import { defaultResolveRepo } from '../lib/resolve-repo';
+import { derivedWorkspaceParent } from '../lib/store/scan';
 import { getProviders, type ProviderId } from '../lib/providers/types';
+import { checkRunFolder, WrongAgentError } from '../lib/run-folder';
 import { bridgeStatus as realBridgeStatus, registerBridge as realRegister } from '../lib/bridge/registry';
 import { peekTerminal as realPeekTerminal } from '../lib/bridge/peek';
 import { dial as realDial } from '../daemon-client';
@@ -80,7 +83,7 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   const tmp = join(dir, `.${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(tmp, content, 'utf8');
-  await rename(tmp, path);
+  await replaceFile(tmp, path);
 }
 
 async function appendScratchpad(repo: string, text: string): Promise<void> {
@@ -134,24 +137,11 @@ async function defaultResolveSessionCwd(projectId: string, sessionId: string): P
   return null;
 }
 
-// Default repo resolver: providers know each project's REAL cwd (read from the
-// session files) — `decodeProjectDir` alone turns every "-" into "/", so
-// hyphenated repos (wp-sleepfoundation-org) decode to paths that don't exist.
-// Module-level (not a route-function closure) so index.ts's Spec 5 wait-socket
-// wiring can reuse the SAME resolution logic instead of a second copy.
-export async function defaultResolveRepo(id: string): Promise<string | null> {
-  const providers = await getProviders();
-  for (const p of providers) {
-    const projects = await p.scanProjects().catch(() => []);
-    const hit = projects.find((pr) => pr.id === id);
-    if (hit) return hit.path;
-  }
-  return decodeProjectDir(id).path;
-}
+export { defaultResolveRepo }; // index.ts and other routes take it from here
 
 // Default live-ptys source for Spec 5 wait/peek target resolution — same
 // dial+list()+cwd pattern as GET /api/sessions/live in term.ts. Exported for
-// index.ts's wait-socket wiring (same reuse rationale as defaultResolveRepo).
+// index.ts's wait-socket wiring (one copy, like resolve-repo.ts).
 export async function defaultListLivePtys(): Promise<{ ptyId: string; cwd: string }[]> {
   let conn = null as Awaited<ReturnType<typeof realDial>> | null;
   try {
@@ -164,6 +154,16 @@ export async function defaultListLivePtys(): Promise<{ ptyId: string; cwd: strin
     if (conn) conn.close();
   }
 }
+
+/** Why this agent can't be started there, asked before anything is written. */
+const refusedInRun = (dir: string, provider: ProviderId): Promise<string | null> =>
+  checkRunFolder(dir, provider).then(
+    () => null,
+    (e) => {
+      if (e instanceof WrongAgentError) return e.message;
+      throw e;
+    },
+  );
 
 export default async function bridgeRoutes(f: FastifyInstance, deps: BridgeRouteDeps) {
   const resolveRepo = deps.resolveRepo ?? defaultResolveRepo;
@@ -275,6 +275,8 @@ export default async function bridgeRoutes(f: FastifyInstance, deps: BridgeRoute
       reply.code(404);
       return { error: 'session not found' };
     }
+    const refused = await refusedInRun(workDir, target);
+    if (refused) return reply.code(409).send({ error: refused });
     await atomicWrite(join(workDir, '.seshmux', filename), md);
     // Post a scratchpad entry so cross-review is visible in the shared handoff log from the
     // moment it's requested (the reviewing agent fills in its verdict below, per its prompt).
@@ -356,6 +358,10 @@ export default async function bridgeRoutes(f: FastifyInstance, deps: BridgeRoute
       return { error: 'winning plan is empty or the planner failed — nothing to execute' };
     }
 
+    const workDir = await sessionWorkDir(repo, req.body.projectId, req.body.sessionId);
+    const refused = await refusedInRun(workDir, provider);
+    if (refused) return reply.code(409).send({ error: refused });
+
     // Winner file + scratchpad stay in the PARENT repo (one scratchpad per repo —
     // the UI/watcher only read there); only the execution session runs in the
     // requesting session's own cwd (worktree).
@@ -365,7 +371,7 @@ export default async function bridgeRoutes(f: FastifyInstance, deps: BridgeRoute
     }
 
     const { ptyId, tabMeta } = await deps.startSession({
-      projectPath: await sessionWorkDir(repo, req.body.projectId, req.body.sessionId),
+      projectPath: workDir,
       provider,
       firstPrompt: `Execute the approved plan:\n\n${winner.plan}`,
     });

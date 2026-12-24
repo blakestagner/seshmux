@@ -255,6 +255,34 @@ describe('events-hub — hook status precedence (Spec 2)', () => {
     }
   }, 10000);
 
+  it('a fresh Stop hook YIELDS once the agent got new work, or a second message would be typed into it', async () => {
+    const { createEventsHub } = await import('../../server/events-hub');
+    const { dial } = await import('../../server/daemon-client');
+    const hub = await createEventsHub();
+    const conn = await dial();
+    try {
+      const { ptyId } = await conn.spawn({ cwd: os.tmpdir(), args: catArgs(), cols: 80, rows: 24 });
+      const statusDir = path.join(configDir, 'status');
+      mkdirSync(statusDir, { recursive: true });
+      writeFileSync(path.join(statusDir, `${ptyId}.json`), JSON.stringify({ status: 'idle', ts: Date.now() - 5000, source: 'hook' }));
+      await trackAndAwaitAttach(hub, ptyId, 'idle');
+      await writeUntil(ptyId, 'plain text\n', () => hub.getStatusExplain(ptyId)?.hookOverride, 'the Stop hook deciding');
+      expect(hub.getStatusExplain(ptyId)!.status).toBe('idle');
+      await writeUntil(
+        ptyId,
+        'Whirring (3s 1.2k tokens)\n',
+        () => hub.getStatusExplain(ptyId)?.status === 'working' && !hub.getStatusExplain(ptyId)!.hookOverride,
+        'working again',
+      );
+      await new Promise((r) => setTimeout(r, 4500)); // also after a tick without output
+      expect(hub.getStatusExplain(ptyId)).toMatchObject({ status: 'working', hookOverride: null });
+      await conn.kill(ptyId);
+    } finally {
+      conn.close();
+      await hub.close();
+    }
+  }, 20_000);
+
   it('falls back to heuristic classification once the hook file goes stale', async () => {
     const { createEventsHub } = await import('../../server/events-hub');
     const hub = await createEventsHub();

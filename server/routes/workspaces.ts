@@ -6,18 +6,18 @@
 // file only creates the worktree, then hands its dir to startSession as cwd.
 
 import type { FastifyInstance } from 'fastify';
-import { getProviders } from '../lib/providers/types';
+import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
-import { decodeProjectDir } from '../lib/store/scan';
+import { defaultResolveRepo } from '../lib/resolve-repo';
+import { codeFor } from '../lib/route-errors';
 import * as workspaces from '../lib/workspaces';
 import type { RemoveMode } from '../lib/workspaces';
+import { runTaskAt, WrongAgentError } from '../lib/run-folder';
 import { startSession, type StartSessionResult } from '../session-start';
 import type { SessionMode } from '../session-start';
 
 export interface WorkspaceRouteDeps {
-  // projectId -> absolute repo path (mirrors routes/bridge.ts defaultResolveRepo —
-  // resolves through the provider stores, never dash-decodes a hyphenated repo
-  // name). Injectable for tests.
+  // projectId -> absolute repo path (see lib/resolve-repo.ts). Injectable for tests.
   resolveRepo?: (projectId: string) => string | null | Promise<string | null>;
   // Provider to spawn with on the one-click rail path (project's dominant
   // provider). Injectable for tests; default picks the provider with the most
@@ -40,15 +40,6 @@ async function isDir(path: string): Promise<boolean> {
 }
 
 export default async function workspaceRoutes(f: FastifyInstance, deps: WorkspaceRouteDeps = {}) {
-  const defaultResolveRepo = async (id: string): Promise<string | null> => {
-    const providers = await getProviders();
-    for (const p of providers) {
-      const projects = await p.scanProjects().catch(() => []);
-      const hit = projects.find((pr) => pr.id === id);
-      if (hit) return hit.path;
-    }
-    return decodeProjectDir(id).path;
-  };
   const defaultResolveDominant = async (id: string): Promise<ProviderId> => {
     const providers = await getProviders();
     let best: ProviderId = 'claude';
@@ -82,10 +73,12 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
   // pick 'continue' or 'plan' same as an ordinary session start.
   // Never passes firstPrompt — a fresh worktree is untrusted by codex, and an
   // auto-typed prompt races its folder-trust dialog (inherited gotcha).
-  f.post<{ Body: { projectId?: string; provider?: ProviderId; mode?: SessionMode } }>(
+  f.post<{ Body: { projectId?: string; provider?: ProviderId; mode?: SessionMode; model?: string } }>(
     '/api/workspaces',
     async (req, reply) => {
       const { projectId, provider, mode } = req.body ?? {};
+      const wanted = req.body?.model;
+      const model = typeof wanted === 'string' && wanted.trim() ? wanted.trim() : undefined;
       if (typeof projectId !== 'string' || !projectId) {
         reply.code(400);
         return { error: 'projectId is required' };
@@ -95,16 +88,22 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
         reply.code(404);
         return { error: 'project not found' };
       }
+      const spawnProvider = provider ?? (await resolveDominantProvider(projectId));
+      try {
+        if (model) await checkModel(spawnProvider, model); // before a worktree exists for it
+      } catch (e) {
+        reply.code(400);
+        return { error: (e as Error).message };
+      }
       let dir: string;
       let branch: string;
       try {
         ({ dir, branch } = await doCreate(repo));
       } catch (e) {
-        reply.code(500);
+        reply.code(codeFor(e, 500));
         return { error: (e as Error).message };
       }
-      const spawnProvider = provider ?? (await resolveDominantProvider(projectId));
-      const result = await doStart({ projectPath: dir, provider: spawnProvider, mode: mode ?? 'new' });
+      const result = await doStart({ projectPath: dir, provider: spawnProvider, mode: mode ?? 'new', model });
       return { ...result, workspace: { dir, branch, project: repo } };
     },
   );
@@ -134,8 +133,14 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
         reply.code(404);
         return { error: 'not a worktree of this project' };
       }
-      const spawnProvider = provider ?? (await resolveDominantProvider(projectId));
-      const result = await doStart({ projectPath: match.dir, provider: spawnProvider, mode: mode ?? 'new' });
+      const spawnProvider = provider ?? (await runTaskAt(match.dir))?.provider ?? (await resolveDominantProvider(projectId));
+      let result: StartSessionResult;
+      try {
+        result = await doStart({ projectPath: match.dir, provider: spawnProvider, mode: mode ?? 'new' });
+      } catch (e) {
+        if (!(e instanceof WrongAgentError)) throw e;
+        return reply.code(409).send({ error: e.message });
+      }
       return { ...result, workspace: { dir: match.dir, branch: match.branch, project: repo } };
     },
   );
@@ -179,9 +184,10 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
     }
     try {
       // leftovers = where the workspace's gitignored files were moved before removal (a .env
-      // or dev.sqlite the agent created there). null when it had none.
-      const { leftovers } = await doRemove(dir, { mode, force: !!force });
-      return { ok: true, leftovers };
+      // or dev.sqlite the agent created there). null when it had none. hooksNote = show it to
+      // the user: the merge ran no git hooks.
+      const { leftovers, hooksNote } = await doRemove(dir, { mode, force: !!force });
+      return { ok: true, leftovers, hooksNote };
     } catch (e) {
       // Distinguish by remove()'s own (stable, locally-thrown) messages so the client gets
       // the right status (R2-7): unknown dir → 404, dirty-discard-without-force → 400,
@@ -190,7 +196,7 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
       const msg = (e as Error).message;
       if (/unknown workspace/i.test(msg)) reply.code(404);
       else if (/requires force/i.test(msg)) reply.code(400);
-      else reply.code(409);
+      else reply.code(codeFor(e, 409));
       return { error: msg };
     }
   });

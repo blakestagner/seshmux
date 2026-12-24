@@ -3,10 +3,10 @@
 // strings can't cover rename/binary/merge-base behavior faithfully.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseNumstat, changes, fileDiff } from '../../server/lib/git-stats';
+import { parseNumstat, changes, fileDiff, readSeshmuxFile } from '../../server/lib/git-stats';
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -29,6 +29,24 @@ async function rmSyncRetrying(dir: string, tries = 10, delayMs = 300): Promise<v
     }
   }
 }
+
+describe('readSeshmuxFile', () => {
+  it('reads at most 1 MB of a file, because agents can write there', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'smx-read-'));
+    try {
+      mkdirSync(join(repo, '.seshmux'));
+      writeFileSync(join(repo, '.seshmux', 'big.md'), 'x'.repeat(3 * 1024 * 1024));
+      writeFileSync(join(repo, '.seshmux', 'small.md'), 'h\u00e9llo');
+      writeFileSync(join(repo, '.seshmux', 'none.md'), '');
+      expect(await readSeshmuxFile(repo, 'big.md')).toHaveLength(1024 * 1024);
+      expect(await readSeshmuxFile(repo, 'small.md')).toBe('h\u00e9llo');
+      expect(await readSeshmuxFile(repo, 'none.md')).toBe('');
+      expect(await readSeshmuxFile(repo, 'missing.md')).toBe('');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('parseNumstat', () => {
   it('parses added/removed/path', () => {

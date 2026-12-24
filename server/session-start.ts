@@ -10,6 +10,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dial } from './daemon-client';
 import { addEntry } from './lib/live-ledger';
+import { LEAD_SERVER, listLeads, writeLeadConfig } from './lib/leads';
+import { checkRunFolder } from './lib/run-folder';
+import { writeScopeFor } from './lib/file-scope';
 import { whichBin } from './lib/which';
 import { getProviders } from './lib/providers/types';
 import { encodeProjectId } from './lib/store/scan';
@@ -33,6 +36,13 @@ export interface StartSessionInput {
   typeFirstPrompt?: boolean;
   // Bridge pairing metadata (lead-data passes an OBJECT; we flatten into tabMeta).
   linkSrc?: { sessionId: string; kind: 'handoff' | 'review' };
+  // Start this session as a project's lead agent (leads.ts). Resuming one needs no flag.
+  leadToken?: string;
+  // Unset = the CLI's default, also on resume: pass them again to keep them (a lead's are
+  // remembered, see leads.ts). Run checkModel
+  // (providers/types.ts) on a model that came from a user or an agent first.
+  model?: string;
+  noSubagents?: boolean;
 }
 
 export interface TabMeta {
@@ -55,6 +65,7 @@ export interface TabMeta {
 export interface StartSessionResult {
   ptyId: string;
   tabMeta: TabMeta;
+  sessionId?: string; // set when known at launch
   promptSent?: boolean; // firstPrompt was part of the launch command, so the agent has it
 }
 
@@ -118,11 +129,16 @@ function argvFor(
 
 /**
  * Spawn an agent session PTY. Throws on unknown provider / no-plan-mode
- * (callers map to 400). Caller is responsible for validating projectPath
+ * (callers map to 400), and WrongAgentError (run-folder.ts) in a run agent's folder. Caller is responsible for validating projectPath
  * (routes/term.ts validateStart) — bridge callers pass server-derived paths.
  */
 export async function startSession(input: StartSessionInput): Promise<StartSessionResult> {
   const { projectPath, provider: providerId, mode = 'new', resumeId, firstPrompt, typeFirstPrompt = true, linkSrc } = input;
+  const lead = resumeId ? (await listLeads()).find((l) => l.sessionId === resumeId) : undefined;
+  const leadToken = input.leadToken ?? lead?.token;
+  const inRun = await checkRunFolder(projectPath, providerId);
+  const model = input.model ?? inRun?.model ?? lead?.model;
+  const noSubagents = !!inRun || (input.noSubagents ?? !!lead);
 
   const providers = await getProviders();
   const provider = providers.find((p) => p.id === providerId);
@@ -147,6 +163,21 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
     !resumeId && mode !== 'continue' && provider.commands.withSessionId ? randomUUID() : undefined;
   if (newSessionId) args = provider.commands.withSessionId!(args, newSessionId);
   const sessionId = resumeId ?? newSessionId;
+  if (leadToken) {
+    if (!provider.commands.withMcpConfig || !provider.commands.withoutEditing) throw new Error(`${providerId} cannot be a lead agent`);
+    args = provider.commands.withMcpConfig(args, await writeLeadConfig(leadToken, providerId), LEAD_SERVER);
+    args = provider.commands.withoutEditing(args); // what it changed itself would skip the review and the checks
+  }
+  if (model) args = provider.commands.withModel(args, model);
+  if (noSubagents) args = provider.commands.withoutSubagents(args);
+  if (inRun && !leadToken && provider.commands.withFileScope) {
+    try {
+      const scope = await writeScopeFor(inRun);
+      if (scope) args = provider.commands.withFileScope(args, scope);
+    } catch (e) {
+      console.error('[seshmux] the file scope is not enforced for this agent:', e); // the review still checks
+    }
+  }
   if (resolved) args[0] = resolved;
 
   // Auto tmux tier when tmux is present (tier-2 persistence).
@@ -181,6 +212,8 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
       label: path.basename(projectPath),
       startedAt: Date.now(),
       ...(sessionId ? { sessionId } : {}),
+      ...(model ? { model } : {}),
+      ...(noSubagents ? { noSubagents } : {}),
     }).catch((e) => console.error('[seshmux] ledger add failed:', e));
 
     if (firstPrompt && !seedViaArgv && typeFirstPrompt) {
@@ -215,7 +248,7 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
       tabMeta.linkedKind = linkSrc.kind;
       tabMeta.linkSrc = linkSrc.sessionId;
     }
-    return { ptyId, tabMeta, promptSent: seedViaArgv };
+    return { ptyId, tabMeta, sessionId, promptSent: seedViaArgv };
   } finally {
     conn.close();
   }

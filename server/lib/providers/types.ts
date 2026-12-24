@@ -18,11 +18,27 @@ export type { UsageSummary } from '../store/usage';
 export type { CustomizationItem, CustomizationScanners, CustomizationScope } from './customizations';
 export type { TeamInfo, TeamMemberInfo } from '../store/teams-store';
 
+/** What one agent session did, for the Agents board. */
+export interface SessionStats {
+  toolCalls: number;
+  turns: number;
+  tokens: number | null;
+  byTool: { name: string; count: number }[]; // most used first, at most 8
+  startedAt: number | null;
+  lastAt: number | null;
+  recent: { at: number | null; name: string; summary: string }[]; // the last tool calls, newest first
+}
+
 export interface DetectResult {
   found: boolean;
   path?: string;
   version?: string;
   store?: { projects: number; bytes: number };
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
 }
 
 export interface ProviderCommands {
@@ -41,6 +57,17 @@ export interface ProviderCommands {
   // which session each PTY runs without guessing from its folder. Optional: omit it where the
   // CLI can't; those sessions are matched when their file first appears (ledger-binding.ts).
   withSessionId?(argv: string[], sessionId: string): string[];
+  // Give one session an extra MCP server from a config file, with its tools pre-approved.
+  // Optional: providers without it can't run a project's lead agent.
+  withMcpConfig?(argv: string[], file: string, serverName: string): string[];
+  // Launch on this model / without the tools that start subagents (which could pick another
+  // model). Both take any agent argv above or below, and keep `--` and what follows it last.
+  withModel(argv: string[], model: string): string[];
+  withoutSubagents(argv: string[]): string[];
+  /** Without the tools that change files. A lead hands out work, so it needs a provider that has this. */
+  withoutEditing?(argv: string[]): string[];
+  /** Refuses, while the agent works, edits outside the files listed in `scopeFile` (lib/file-scope.ts). */
+  withFileScope?(argv: string[], scopeFile: string): string[];
   // Headless (non-interactive) argv for the agent bridge. Binary names + sandbox flags live
   // here (hard rule 3) — the bridge caller only does execFile/output-capture, no CLI knowledge.
   // Both put the untrusted text AFTER a `--` end-of-options separator so it can't smuggle a flag.
@@ -64,6 +91,7 @@ export interface StatusHookSupport {
   hooksAvailable(): boolean;
   installHooks(): Promise<void>;
   uninstallHooks(): Promise<void>;
+  refreshHookScript(): Promise<void>; // after an update; installs nothing
   hooksInstallState(): Promise<{ installed: boolean; upToDate: boolean; version: number | null }>;
 }
 
@@ -139,6 +167,10 @@ export interface AgentProvider {
   readCtx(projectId: string, sessionId: string): Promise<Ctx | null>;
   // Recent thoughts / messages / tool calls, oldest first (Agents board cards). Tail read only.
   activity(projectId: string, sessionId: string): Promise<ActivityItem[]>;
+  // Counts of what the session did (tool calls, turns, tokens), streamed from its transcript and
+  // cached by file size + mtime. Optional: a provider whose transcript can't be read that way omits it
+  // (Codex rollouts are zstd-compressed files), and callers show no numbers.
+  sessionStats?(projectId: string, sessionId: string): Promise<SessionStats | null>;
   // Forward, resumable read for the memory harvester (server/lib/memory/harvest.ts).
   //
   // The opposite of parseTranscript in every respect that matters: that one tail-reads a
@@ -160,8 +192,15 @@ export interface AgentProvider {
   ): Promise<{ msgs: Msg[]; nextOffset: number; done: boolean; stalled?: boolean }>;
   search(q: string, opts?: SearchOpts): Promise<SearchHit[]>;
   usage(days: number): Promise<UsageSummary>;
+  // The models a user can pick. Empty = the list could not be read.
+  models(): Promise<ModelOption[]>;
   commands: ProviderCommands;
   needsInputPatterns: RegExp[];
+  // Typed into a running session, makes it summarise its conversation. Optional: a provider
+  // without it has a long-lived lead that only grows.
+  compactCommand?: string;
+  // The part of a whole drawn screen where a question can be open. Without it: all of the screen.
+  promptArea?(screen: string): string;
   // Drop any memoized store scans so the next read re-walks disk. The events-hub
   // watch fan-out calls this on session-new/touch — WHERE a provider caches is
   // its own business (claude: scan.ts scanRoot memo; codex: allSummaries memo).
@@ -205,6 +244,17 @@ export async function getProviders(): Promise<AgentProvider[]> {
   }
   cached = providers;
   return providers;
+}
+
+/** Throws a message for the user unless this agent can be launched on this model. */
+export async function checkModel(id: ProviderId, model: string, providersFn = getProviders): Promise<void> {
+  if (!/^[A-Za-z0-9][\w.:/-]*$/.test(model)) throw new Error(`"${model}" is not a valid model name`);
+  const provider = (await providersFn()).find((p) => p.id === id);
+  if (!provider) throw new Error(`${id} is not available on this machine`);
+  const offered = await provider.models();
+  if (offered.length && !offered.some((m) => m.id === model)) {
+    throw new Error(`${id} has no model "${model}". Choose one of: ${offered.map((m) => m.id).join(', ')}`);
+  }
 }
 
 // Test hook: reset the memoized registry.

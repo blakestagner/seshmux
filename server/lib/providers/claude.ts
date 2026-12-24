@@ -24,15 +24,21 @@ import {
   readForward,
 } from '../store/transcript';
 import { listSubagentNodes, parseSubagentDetail } from '../store/subagents';
+import { claudeSessionStats } from './claude-session-stats';
 import { readActivity, toolLabel, type ActivityItem } from '../store/activity';
 import { teamRoster, teamByLeadSession } from '../store/teams-store';
 import { loadNeedsInputPatterns } from './manifest';
+import { promptArea } from './claude-screen';
 import {
   hooksAvailable,
   hooksInstallState,
   installHooks,
+  refreshHookScript,
   uninstallHooks,
 } from './status-hooks';
+import { NO_ADVISOR, writeScopeHook } from './scope-hook';
+
+const NO_ADVISOR_FLAG = `--settings=${JSON.stringify({ env: NO_ADVISOR })}`;
 import {
   scanHooksJson,
   scanInstructionFiles,
@@ -47,6 +53,7 @@ import type {
   Ctx,
   DetectResult,
   ListSessionOpts,
+  ModelOption,
   Msg,
   Project,
   ProviderCommands,
@@ -54,6 +61,7 @@ import type {
   StatusHookSupport,
   SubagentSupport,
   TeamSupport,
+  SessionStats,
 } from './types';
 
 const CLAUDE_BIN = 'claude';
@@ -68,7 +76,9 @@ const WINDOW_1M_PREFIXES = ['opus-4-5', 'opus-4-6', 'opus-4-7', 'opus-4-8', 'opu
 export function windowForModel(model: string): number {
   const m = model.toLowerCase();
   if (WINDOW_1M_PREFIXES.some((p) => m.includes(p))) return 1_000_000;
-  // Sonnet/haiku/unknown all default to 200k. Claude Code's TUI reports sonnet against its
+  // The model has 1M, but Claude Code gives it 400k: a real session showed 54% at 216k tokens.
+  if (m.includes('haiku-5-5')) return 400_000;
+  // Sonnet/older haiku/unknown all default to 200k. Claude Code's TUI reports sonnet against its
   // 200k default deployment window (1M sonnet is opt-in beta) and this meter must match the
   // TUI — empirically confirmed: a real Sonnet 4.6 session shows 62k/200k=31% in both. Do
   // NOT map sonnet to 1M.
@@ -107,6 +117,15 @@ function claudeActivity(obj: any): ActivityItem[] {
     else if (b?.type === 'tool_use') items.push({ kind: 'tool', text: toolLabel(String(b.name ?? ''), b.input), ts });
   }
   return items;
+}
+
+const DENY = '--disallowedTools=';
+/** One flag with every tool. Glued with `=`: it takes a list, so a separate value would swallow what follows. */
+function withoutTools([bin, ...rest]: string[], tools: string): string[] {
+  const end = rest.indexOf('--');
+  const at = rest.findIndex((a, i) => a.startsWith(DENY) && (end < 0 || i < end));
+  if (at < 0) return [bin, DENY + tools, ...rest];
+  return [bin, ...rest.map((a, i) => (i === at ? `${a},${tools}` : a))];
 }
 
 export class ClaudeProvider implements AgentProvider {
@@ -194,12 +213,27 @@ export class ClaudeProvider implements AgentProvider {
     return file ? readActivity(file, claudeActivity) : [];
   }
 
+  async sessionStats(projectId: string, sessionId: string): Promise<SessionStats | null> {
+    const file = await this.sessionFile(projectId, sessionId);
+    return file ? claudeSessionStats(file) : null;
+  }
+
   search(q: string, opts?: SearchOpts): Promise<SearchHit[]> {
     return searchStore(this.root, this.id, q, opts);
   }
 
   usage(days: number): Promise<UsageSummary> {
     return aggregateUsage(days, this.root, this.id);
+  }
+
+  // The CLI's own aliases: each one is the latest model of its family.
+  async models(): Promise<ModelOption[]> {
+    return [
+      { id: 'haiku', label: 'Haiku' },
+      { id: 'sonnet', label: 'Sonnet' },
+      { id: 'opus', label: 'Opus' },
+      { id: 'fable', label: 'Fable' },
+    ];
   }
 
   commands: ProviderCommands = {
@@ -210,6 +244,18 @@ export class ClaudeProvider implements AgentProvider {
     // untrusted text can never be parsed as a flag even if it starts with `-`.
     freshPrompt: (_cwd, prompt) => [CLAUDE_BIN, '--', prompt],
     withSessionId: ([bin, ...rest], id) => [bin, `--session-id=${id}`, ...rest],
+    withMcpConfig: ([bin, ...rest], file, name) => [
+      bin,
+      `--mcp-config=${file}`,
+      `--allowedTools=mcp__${name}`,
+      ...rest,
+    ],
+    withModel: ([bin, ...rest], model) => [bin, `--model=${model}`, NO_ADVISOR_FLAG, ...rest],
+    withoutSubagents: (argv) => withoutTools(argv, 'Agent,Task,Workflow'),
+    // No MultiEdit: the CLI has none now, and warns about a rule that matches no tool.
+    withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit'),
+    // One --settings only: the scope's file carries what withModel's did.
+    withFileScope: ([bin, ...rest], scopeFile) => [bin, `--settings=${writeScopeHook(scopeFile)}`, ...rest.filter((a) => a !== NO_ADVISOR_FLAG)],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.
@@ -219,7 +265,8 @@ export class ClaudeProvider implements AgentProvider {
     plan: () => [CLAUDE_BIN, '--permission-mode', 'plan'],
     // Headless read-only planning (plan-off): `-p --permission-mode plan` is provably
     // non-writing (verified via discovery — it plans, never writes). `--` shields the task.
-    headlessPlan: (_cwd, task) => [CLAUDE_BIN, '-p', '--permission-mode', 'plan', '--', task],
+    // Not saved: it would show up as a session of whichever agent works in that folder.
+    headlessPlan: (_cwd, task) => [CLAUDE_BIN, '-p', '--no-session-persistence', '--permission-mode', 'plan', '--', task],
     // Headless ask (MCP ask_claude): plain `-p` — same behavior as before this seam existed.
     headlessAsk: (_cwd, prompt) => [CLAUDE_BIN, '-p', '--', prompt],
   };
@@ -229,6 +276,8 @@ export class ClaudeProvider implements AgentProvider {
   // Matched against ANSI-stripped, whitespace-collapsed output (see needs-input.ts).
   // Patterns live in manifests/claude.json (Spec 4) — user-overridable, no inline regex here.
   needsInputPatterns: RegExp[] = loadNeedsInputPatterns('claude');
+  promptArea = promptArea;
+  compactCommand = "/compact Keep the plan, the user's decisions and what is still open.";
 
   // Hook-based status authority (Spec 2): registers Notification/Stop/
   // PermissionRequest hooks in ~/.claude/settings.json. Opt-in only — the
@@ -237,6 +286,7 @@ export class ClaudeProvider implements AgentProvider {
     hooksAvailable,
     installHooks: () => installHooks(),
     uninstallHooks: () => uninstallHooks(),
+    refreshHookScript: () => refreshHookScript(),
     hooksInstallState: () => hooksInstallState(),
   };
 

@@ -10,67 +10,81 @@ import type {
   SubagentDetail,
   PrRef,
 } from './types';
+import type { RunRole, RunSpec } from './run-plan';
+import type { Run } from './runs';
 import { dismissalKey } from './store';
 import { addDismissed, removeDismissed } from './dismissed';
 
-// Per-process auth token embedded in the served HTML (Task 6.5). Sent on every /api/*
-// call; the server 401s without it. WS clients read the same global for their query param.
 declare global {
   interface Window {
-    __SESHMUX_TOKEN?: string;
+    __SESHMUX_VERSION?: string; // of the server that served this page; empty on a dev server
   }
 }
 
+// The page key that /login stored (server/lib/web-login.ts). Sent on every /api/* call and WS
+// upgrade, next to the cookie. Read again each time: another tab may have signed in since.
 function authToken(): string {
-  return typeof window !== 'undefined' ? window.__SESHMUX_TOKEN ?? '' : '';
+  return typeof localStorage === 'undefined' ? '' : localStorage.getItem('seshmux-key') ?? '';
 }
 
-// A 401 means the token baked into THIS page's HTML is no longer the server's:
-// the server process restarted and minted a new one (every server/ save does
-// that under `tsx watch`). The page can only get the new token by re-fetching
-// its HTML, so reload once — otherwise the tab looks alive while every request
-// and every websocket silently fails.
-//
-// Once per page load, tracked in sessionStorage: if the reload lands and STILL
-// 401s, the error surfaces normally instead of looping. Any successful request
-// clears the latch, so a later rotation can self-heal again.
-const RELOAD_LATCH = 'seshmux-reloaded-for-token';
-
-function recoverFromStaleToken(): void {
-  if (typeof window === 'undefined') return;
-  if (sessionStorage.getItem(RELOAD_LATCH)) return; // already tried — don't loop
-  sessionStorage.setItem(RELOAD_LATCH, '1');
-  window.location.reload();
+// Not signed in (any more). The sign-in page says what to do, and comes back by itself.
+// Not while a dialog is open: that would lose what was typed in it.
+function goSignIn(): void {
+  if (typeof document === 'undefined' || document.querySelector('[role="dialog"]')) return;
+  window.location.assign('/login');
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+const servedPage = () => fetch('/', { cache: 'no-store' }).then((r) => r.text()).catch(() => '');
+
+/** Whether the server now runs another version than the one this page came from. */
+export async function isOutdated(): Promise<boolean> {
+  if (!window.__SESHMUX_VERSION) return false;
+  const found = /window\.__SESHMUX_VERSION="([^"]+)"/.exec(await servedPage());
+  return !!found && found[1] !== window.__SESHMUX_VERSION;
+}
+
+export const CONNECTION_LOST = 'The connection to seshmux was lost, so this may not have worked';
+
+/** No answer from the server at all. What was sent may have arrived. */
+export class ConnectionLost extends Error {
+  constructor() {
+    super(CONNECTION_LOST);
+  }
+}
+
+async function req<T>(path: string, init?: RequestInit, again = false): Promise<T> {
+  const token = authToken();
   const res = await fetch(path, {
     ...init,
     headers: {
       // Only claim a JSON body when one exists — Fastify 400s an
       // application/json request whose body is empty (body-less POSTs).
       ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      'x-seshmux-token': authToken(),
+      'x-seshmux-token': token,
       ...init?.headers,
     },
+  }).catch((e: unknown) => {
+    throw e instanceof TypeError ? new ConnectionLost() : e; // "Failed to fetch"
   });
   if (!res.ok) {
-    if (res.status === 401) recoverFromStaleToken();
+    if (res.status === 401) {
+      // Refused before it did anything, so it can be sent again with a key that is newer.
+      if (!again && token !== authToken()) return req(path, init, true);
+      goSignIn();
+    }
     // Surface the server's {error} message when present — callers show it to the user.
     const body = await res.json().catch(() => null);
     const msg = body && typeof body.error === 'string' ? body.error : `${path} -> ${res.status}`;
     // `status` lets a caller tell a permanent 4xx from a retryable failure.
     throw Object.assign(new Error(msg), { status: res.status });
   }
-  // Only when actually set — this runs on every poll, and sessionStorage
-  // writes are synchronous.
-  if (typeof window !== 'undefined' && sessionStorage.getItem(RELOAD_LATCH)) {
-    sessionStorage.removeItem(RELOAD_LATCH);
-  }
   return res.json() as Promise<T>;
 }
 
 export { authToken };
+
+/** Goes to the sign-in page if this browser is signed out. For a websocket, which can't tell why it was refused. */
+export const checkSignedIn = (): Promise<unknown> => req('/api/config').catch(() => {});
 
 export function getProjects(): Promise<Project[]> {
   return req('/api/projects');
@@ -250,6 +264,7 @@ export function startSession(opts: {
   mode: SessionMode;
   resumeId?: string;
   firstPrompt?: string;
+  model?: string; // '' = the CLI's default
 }): Promise<{ ptyId: string; tabMeta: TabMeta }> {
   return req('/api/sessions/start', { method: 'POST', body: JSON.stringify(opts) });
 }
@@ -475,8 +490,9 @@ export function createWorkspace(
   projectId: string,
   provider?: ProviderId,
   mode?: SessionMode,
+  model?: string,
 ): Promise<{ ptyId: string; tabMeta: TabMeta; workspace: { dir: string; branch: string; project: string } }> {
-  return req('/api/workspaces', { method: 'POST', body: JSON.stringify({ projectId, provider, mode }) });
+  return req('/api/workspaces', { method: 'POST', body: JSON.stringify({ projectId, provider, mode, model }) });
 }
 
 // ── Saved tasks ──────────────────────────────────────────────────────────────
@@ -486,23 +502,136 @@ export type Task = {
   goal: string;
   checks: { text: string; done: boolean }[];
   provider: ProviderId;
+  model?: string; // unset = the CLI's default
   state: 'todo' | 'started' | 'done';
   createdAt: number;
   branch?: string;
   promptSent?: boolean; // false = its agent is open but still needs the goal
   ptyId?: string; // its live agent
+  dir?: string; // its worktree
+  after?: string[]; // ids of the tasks it waits for
+  queued?: boolean; // started by you, waiting for those
+  base?: string; // the shared branch its work merges into
+  merged?: boolean; // its work is in that branch
+  owns?: string[]; // the only files and folders its agent may change
+  name?: string;
+  runId?: string; // the run it is part of, and its role there
+  role?: RunRole;
+  fromLead?: boolean; // suggested by the project's lead agent
+  review?: {
+    commit: string;
+    provider: ProviderId;
+    at: number;
+    attempt: number;
+    verdict: 'pass' | 'defects';
+    checks: { text: string; result: 'met' | 'not met' | 'unverified'; evidence: string }[];
+    defects: string[]; // blocking: one is enough to fail the review
+    minor?: string[]; // known problems that do not fail it
+    accepted?: { text: string; reason: string; at: number }[]; // by the user
+  };
+  reviewNote?: string; // why the last review stopped early
+  reviewing?: 'reviewing' | 'fixing';
+  reviewStale?: boolean; // the work changed after the review
+  acceptReview?: { ok: boolean; why?: string }; // set when its run is blocked and it is out of reviews: may the user accept its findings?
 };
-type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider'>;
+type TaskFields = Pick<Task, 'goal' | 'checks' | 'provider' | 'model' | 'owns' | 'after'>; // model '' = default
 
-export function getTasks(): Promise<{ tasks: Task[] }> {
-  return req('/api/tasks');
+// ── What one agent of the board did (the details dialog and the numbers on its card) ──
+export type AgentReview = { attempt: number; at?: number; verdict: 'pass' | 'defects'; problems: string[] };
+export type AgentDetails = {
+  // From its transcript. null = no transcript was found for it (not started, or its session is unknown).
+  stats: {
+    toolCalls: number;
+    turns: number; // messages of the agent
+    tokens: number | null; // output tokens, when the transcript has them
+    byTool: { name: string; count: number }[]; // most used first, at most 8
+    startedAt: number | null;
+    lastAt: number | null;
+    recent: { at: number | null; name: string; summary: string }[]; // the last 20 tool calls, newest first
+  } | null;
+  reviews: AgentReview[]; // oldest first; the last one is the current review
+  sentBack: number; // how many reviews sent it back to work
+  // Its place in a run, when it is part of one.
+  run?: { role: string; phase: string; attempts: number; stuck?: string; waitsFor?: string };
+  // What it last wrote in .seshmux/report.json of its worktree.
+  report?: {
+    status: string;
+    commit?: string;
+    summary?: string;
+    questions?: string[];
+    notTested?: string[];
+    commands?: { checkId: string; command: string; expect: 'pass' | 'fail' }[];
+  };
+  work?: AgentWork; // what its branch changed; unset for a task that never had one
+};
+export type WorkFile = { path: string; added: number; removed: number; status: 'added' | 'modified' | 'deleted' };
+export type AgentWork = {
+  gone?: boolean; // its branch no longer exists
+  files: WorkFile[]; // committed changes only, at most 200
+  fileCount: number;
+  commitCount: number;
+  commits: { hash: string; subject: string }[]; // newest first, at most 20
+};
+export function getAgentFileDiff(taskId: string, path: string): Promise<{ diff: string; truncated: boolean }> {
+  return req(`/api/tasks/${encodeURIComponent(taskId)}/diff?path=${encodeURIComponent(path)}`);
+}
+export function getAgentDetails(taskId: string): Promise<AgentDetails> {
+  return req(`/api/tasks/${encodeURIComponent(taskId)}/details`);
+}
+/** The numbers shown on every card, for all tasks at once. A task without a transcript is left out. */
+// uncounted = its transcript can't be counted, so toolCalls is only a placeholder.
+export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number; files?: number; uncounted?: true }>;
+export function getAgentNumbers(): Promise<AgentNumbers> {
+  return req('/api/tasks/numbers');
+}
+/** What earlier runs recorded for a project: the text of its .seshmux/lessons.md, null when there is none. */
+export function getLessons(projectId: string): Promise<{ text: string | null; path: string }> {
+  return req(`/api/lessons?project=${encodeURIComponent(projectId)}`);
+}
+
+export type ModelOption = { id: string; label: string };
+export type Models = Partial<Record<ProviderId, ModelOption[]>>;
+
+/** `canLead` = the agents that can be a project's lead. */
+export async function getModels(): Promise<{ models: Models; canLead: ProviderId[] }> {
+  const r = await req<{ models?: Models; canLead?: ProviderId[] }>('/api/models');
+  return { models: r.models ?? {}, canLead: r.canLead ?? [] }; // an older server sends another shape
+}
+
+/** A project's running lead agent. */
+export type Lead = { projectId: string; ptyId: string; provider?: ProviderId; model?: string };
+
+/** A saved lead that is not running. Its conversation can be opened again, unless `reopen` says
+ *  that it can't, or that the server could not tell. */
+export type ClosedLead = Omit<Lead, 'ptyId'> & { reopen?: 'no' | 'unknown' };
+
+/** What a project's agents work to. `dir` is set once its shared branch exists. `notChecked` = the
+ *  project's own scripts that no check of the saved plan runs; missing = not known. */
+export type Plan = { projectId: string; contract: string; approved: boolean; branch?: string; dir?: string; spec?: RunSpec; notChecked?: string[] };
+
+/** Saves and approves exactly this. Contract and branch both empty removes the plan. */
+export function savePlan(projectId: string, contract: string, branch: string, spec?: RunSpec): Promise<{ ok: boolean }> {
+  return req('/api/plans', { method: 'PUT', body: JSON.stringify({ projectId, contract, branch, spec }) });
+}
+
+export function mergeTask(id: string): Promise<{ ok: boolean }> {
+  return req(`/api/tasks/${id}/merge`, { method: 'POST' });
+}
+
+export async function getTasks(): Promise<{ tasks: Task[]; leads: Lead[]; closedLeads: ClosedLead[]; plans: Plan[]; runs: Run[] }> {
+  type AnyLead = (Lead & { closed?: false }) | (ClosedLead & { closed: true });
+  const r = await req<{ tasks: Task[]; leads: AnyLead[]; plans: Plan[]; runs?: Run[] }>('/api/tasks');
+  // Apart, so that nothing takes a closed lead for a running one.
+  const leads = r.leads.filter((l) => !l.closed);
+  const closedLeads = r.leads.filter((l) => l.closed);
+  return { ...r, leads, closedLeads, runs: r.runs ?? [] }; // an older server sends no runs
 }
 
 export function createTask(task: TaskFields & { projectId: string }): Promise<Task> {
   return req('/api/tasks', { method: 'POST', body: JSON.stringify(task) });
 }
 
-export function updateTask(id: string, patch: Partial<TaskFields> & { state?: 'done' | 'open' }): Promise<Task> {
+export function updateTask(id: string, patch: Partial<TaskFields> & { state?: 'done' | 'open'; queued?: false }): Promise<Task> {
   return req(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
@@ -510,8 +639,45 @@ export function deleteTask(id: string): Promise<{ ok: boolean }> {
   return req(`/api/tasks/${id}`, { method: 'DELETE' });
 }
 
-export function startTask(id: string): Promise<{ ptyId: string; tabMeta: TabMeta; branch: string; promptSent?: boolean }> {
+type TaskStart = { ptyId: string; tabMeta: TabMeta; branch: string; promptSent?: boolean; queued?: undefined };
+export function startTask(id: string): Promise<TaskStart | { queued: true }> {
   return req(`/api/tasks/${id}/start`, { method: 'POST' });
+}
+
+export function startLead(projectId: string, model: string): Promise<{ ptyId: string; tabMeta: TabMeta; sessionId?: string }> {
+  return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId, model }) });
+}
+
+/** Forgets a closed lead. Its conversation stays in the session list. */
+export function forgetLead(projectId: string): Promise<{ ok: boolean }> {
+  return req(`/api/leads/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+}
+
+/** Opens the project's closed lead again: the same conversation on the same model. */
+export function reopenLead(projectId: string): Promise<{ ptyId: string; tabMeta: TabMeta }> {
+  return req('/api/leads', { method: 'POST', body: JSON.stringify({ projectId, resume: true }) });
+}
+
+export function runAction(
+  id: string,
+  action: 'approve-commands' | 'send-back-commands' | 'answer' | 'accept' | 'accept-review' | 'ask-change' | 'retry' | 'pause' | 'resume' | 'stop',
+  body?: object,
+): Promise<{ ok: boolean }> {
+  return req(`/api/runs/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: body && JSON.stringify(body) });
+}
+
+/** Makes an idle chat the lead. Its session moves to a new terminal. `error` = it was reopened,
+ *  but as an ordinary chat. */
+export function promoteLead(
+  projectId: string,
+  ptyId: string,
+  model: string,
+): Promise<{ ptyId: string; tabMeta: TabMeta; error?: string }> {
+  return req('/api/leads/promote', { method: 'POST', body: JSON.stringify({ projectId, ptyId, model }) });
+}
+
+export function reviewTask(id: string): Promise<{ ok: boolean }> {
+  return req(`/api/tasks/${id}/review`, { method: 'POST' });
 }
 
 export function sendTaskGoal(id: string): Promise<{ ok: boolean }> {
@@ -565,7 +731,8 @@ export type WorkspaceFinishMode = 'merge' | 'keep' | 'discard';
 
 // force is discard-only — set true after the caller's own typed "discard"
 // confirm. The server independently refuses a dirty discard without it.
-export function finishWorkspace(dir: string, mode: WorkspaceFinishMode, force = false): Promise<{ ok: boolean }> {
+// hooksNote = something about git hooks that did not run, for the user to read.
+export function finishWorkspace(dir: string, mode: WorkspaceFinishMode, force = false): Promise<{ ok: boolean; hooksNote?: string }> {
   return req('/api/workspaces', { method: 'DELETE', body: JSON.stringify({ dir, mode, force }) });
 }
 

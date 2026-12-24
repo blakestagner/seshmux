@@ -87,6 +87,8 @@ export type Action =
   | { type: 'openSession'; sessionId: string; projectId: string; label: string; kind: 'term' | 'transcript'; provider?: ProviderId; status?: 'live' | 'waiting' | 'done' }
   | { type: 'openTerm'; ptyId: string; projectId: string; label: string; provider?: ProviderId; branch?: string | null; tmuxName?: string | null; linked?: boolean; linkedKind?: 'handoff' | 'review'; linkSrc?: string; sessionId?: string; isTeamLead?: boolean }
   | { type: 'resumeToTerm'; tabId: string; ptyId: string }
+  // The same conversation, reopened in a new terminal: it takes the old tab's place.
+  | { type: 'replaceTerm'; ptyId: string; by: string; label?: string }
   // Teams v1 (Task 6): a term tab's team identity resolved (fresh-start bind,
   // rehydrate, or resume one-shot check against GET /api/teams/members?leadSession=).
   | { type: 'setTabTeam'; tabId: string; teamName: string }
@@ -281,6 +283,17 @@ export function reducer(state: AppState, action: Action): AppState {
         ),
         activeTab: action.tabId,
         settingsOpen: false,
+      };
+    }
+    case 'replaceTerm': {
+      const old = state.tabs.find((t) => t.kind === 'term' && t.ptyId === action.ptyId);
+      if (!old) return state;
+      const id = 'term-' + action.by; // the id a reload gives it
+      const tab: Tab = { ...old, id, ptyId: action.by, label: action.label || old.label, tmuxName: null, status: 'live', ni: undefined, unviewed: false };
+      return {
+        ...state,
+        tabs: state.tabs.filter((t) => t.id !== id).map((t) => (t === old ? tab : t)),
+        activeTab: state.activeTab === old.id ? id : state.activeTab,
       };
     }
     case 'setTermStatus':

@@ -10,13 +10,15 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, readFile, readdir, rename, realpath, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createJsonStore } from './json-store';
 import { configDir } from '../daemon-client';
 import { ensureSeshmuxIgnored } from './git-stats';
+import { refuseWhileRunUses } from './run-folder';
 
 const execFileP = promisify(execFile);
 
@@ -91,24 +93,17 @@ function worktreesRoot(): string {
   return path.join(configDir(), 'worktrees');
 }
 
+const recordStore = () => createJsonStore<WorkspaceRecord[]>(workspacesFile(), () => []);
+
+/** Throws when the file is there but can't be read, or the next write would forget every worktree. */
 async function readAll(): Promise<WorkspaceRecord[]> {
-  try {
-    const raw = await readFile(workspacesFile(), 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = await recordStore().read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
-// json-store's write: a unique temp name per write (a shared one made concurrent writers fail
-// ENOENT after `git worktree add` had run, orphaning the worktree, D5-2), and a retry when
-// Windows briefly locks the file, which orphaned it the same way.
-async function writeAll(records: WorkspaceRecord[]): Promise<void> {
-  await createJsonStore<WorkspaceRecord[]>(workspacesFile(), () => []).write(records);
-}
-
-// Serialized read-modify-write. The unique tmp name above stops the ENOENT crash but NOT the
+// Serialized read-modify-write. json-store uses a unique temp name per write (a shared one made
+// concurrent writers fail ENOENT after `git worktree add` had run, orphaning the worktree, D5-2), and
+// retries when Windows briefly locks the file, which orphaned it the same way. The unique tmp name above stops the ENOENT crash but NOT the
 // lost update underneath it: create() did readAll() … slow `git worktree add` … writeAll(stale
 // + mine), so N concurrent creates each appended to the SAME stale snapshot and the last writer
 // won — measured 8 worktrees on disk, 1 record in json, 7 permanently orphaned. Every mutation
@@ -120,8 +115,12 @@ async function writeAll(records: WorkspaceRecord[]): Promise<void> {
 let writeChain: Promise<unknown> = Promise.resolve();
 function update<T>(mutate: (records: WorkspaceRecord[]) => { records: WorkspaceRecord[]; result: T }): Promise<T> {
   const run = writeChain.then(async () => {
-    const { records, result } = mutate(await readAll());
-    await writeAll(records);
+    let result!: T;
+    await recordStore().update((cur) => {
+      const next = mutate(Array.isArray(cur) ? cur : []);
+      result = next.result;
+      return next.records;
+    });
     return result;
   });
   writeChain = run.catch(() => {}); // a failed mutation must not poison the chain
@@ -136,6 +135,30 @@ export async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileP('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 });
   return stdout;
 }
+
+// Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks, and neither
+// does the merge of a workspace the user finishes. Windows has no
+// /dev/null, so there it is a folder that is never made. fsmonitor can name a program to run, too.
+const NO_HOOKS =
+  process.platform === 'win32' ? path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`) : '/dev/null';
+const gitWithoutHooks = (cwd: string, args: string[]) =>
+  git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...args]);
+
+/**
+ * Whether the project has git hooks at all, only to say that they were not run. A wrong answer costs
+ * a note, never a hook that runs: the merge below runs none, whatever this finds.
+ */
+async function hasHooks(project: string): Promise<boolean> {
+  try {
+    const hooks = path.resolve(project, (await git(project, ['rev-parse', '--git-path', 'hooks'])).trim());
+    return (await readdir(hooks)).some((name) => !name.endsWith('.sample') && name !== '.gitignore');
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+export const HOOKS_NOTE =
+  "Git hooks were not run for this merge: the branch can change them. Run them yourself if you rely on them."
 
 /**
  * PRESERVE, don't guess. `git worktree remove` deletes gitignored files (even without
@@ -317,21 +340,29 @@ export async function defaultBranch(repoPath: string): Promise<string> {
 // papering over the symptom. In-process is sufficient — one server owns the records file.
 let createQueue: Promise<unknown> = Promise.resolve();
 
-export function create(repoPath: string): Promise<{ dir: string; branch: string }> {
+// `base` = start from this branch instead of the default one. `branch` = use this name instead
+// of a generated one; it must not exist yet. `noHooks` = for a run, not asked for by the user.
+export function create(
+  repoPath: string,
+  opts: { base?: string; branch?: string; noHooks?: boolean } = {},
+): Promise<{ dir: string; branch: string }> {
   const run = createQueue.then(
-    () => createOne(repoPath),
-    () => createOne(repoPath), // a previous create's failure must not poison the queue
+    () => createOne(repoPath, opts),
+    () => createOne(repoPath, opts), // a previous create's failure must not poison the queue
   );
   createQueue = run.catch(() => {});
   return run;
 }
 
-async function createOne(repoPath: string): Promise<{ dir: string; branch: string }> {
+async function createOne(
+  repoPath: string,
+  opts: { base?: string; branch?: string; noHooks?: boolean },
+): Promise<{ dir: string; branch: string }> {
   if (!(await isGitRepo(repoPath))) {
     throw new Error(`not a git repo: ${repoPath}`);
   }
   const repoBase = path.basename(repoPath).replace(/[^a-zA-Z0-9_-]/g, '-') || 'repo';
-  const base = defaultBranch(repoPath); // kick off in parallel with existing-record scan
+  const base = opts.base ?? defaultBranch(repoPath); // kick off in parallel with existing-record scan
   const branchList = listAgentBranches(repoPath); // and with the git branch scan
   const existing = await readAll();
   const takenBranches = new Set(existing.map((r) => r.branch));
@@ -339,23 +370,24 @@ async function createOne(repoPath: string): Promise<{ dir: string; branch: strin
   for (const b of await branchList) takenBranches.add(b);
   const takenDirs = new Set(existing.map((r) => r.dir));
 
-  let slug = randSlug();
+  const slug = opts.branch?.replace(/[^a-zA-Z0-9_-]/g, '-') ?? randSlug();
   let n = 1;
-  let branch = `agent/${slug}-${n}`;
+  let branch = opts.branch ?? `agent/${slug}-${n}`;
   let dir = path.join(worktreesRoot(), repoBase, `${slug}-${n}`);
   // Bump -n (never -f) on any collision — recorded branch, kept git branch, dir, OR an
   // existing dir on disk. The scan-then-add TOCTOU this used to wave off is now closed by the
   // createQueue above: only one create is in flight at a time, so nothing can take the name
   // between this scan and `worktree add`.
-  while (takenBranches.has(branch) || takenDirs.has(dir) || existsSync(dir)) {
+  // A requested name is never bumped: if that branch exists, `worktree add` refuses.
+  while ((!opts.branch && takenBranches.has(branch)) || takenDirs.has(dir) || existsSync(dir)) {
     n++;
-    branch = `agent/${slug}-${n}`;
+    branch = opts.branch ?? `agent/${slug}-${n}`;
     dir = path.join(worktreesRoot(), repoBase, `${slug}-${n}`);
   }
 
   await mkdir(path.dirname(dir), { recursive: true });
   const defBranch = await base;
-  await git(repoPath, ['worktree', 'add', dir, '-b', branch, defBranch]);
+  await (opts.noHooks ? gitWithoutHooks : git)(repoPath, ['worktree', 'add', dir, '-b', branch, defBranch]);
 
   // Store the REALPATH (symlinks resolved), not the raw join()'d dir: git
   // itself reports worktree paths canonicalized (macOS /tmp -> /private/tmp,
@@ -510,7 +542,8 @@ async function commitsAhead(project: string, branch: string): Promise<number> {
  * (failure surfaces stderr, nothing else happens — worktree/branch/record all
  * survive so the user can resolve manually and retry). keep: remove the
  * worktree, branch survives. discard: force-remove worktree + delete branch.
- * The record is dropped from workspaces.json only on success.
+ * The record is dropped from workspaces.json only on success. `hooksNote` = the merge ran no git
+ * hooks, and the message for the user that says so.
  *
  * Server-side dirty guard on discard: never silent-discard uncommitted work
  * even if a stale/never-polled client sends the request — `force` must be
@@ -521,13 +554,15 @@ async function commitsAhead(project: string, branch: string): Promise<number> {
 export async function remove(
   dir: string,
   opts: { mode: RemoveMode; force?: boolean },
-): Promise<{ leftovers: string | null }> {
+): Promise<{ leftovers: string | null; hooksNote?: string }> {
   const all = await readAll();
   const record = all.find((r) => r.dir === dir);
   if (!record) throw new Error(`unknown workspace dir: ${dir}`);
+  await refuseWhileRunUses(dir); // in every mode, also with force
   // Where this workspace's gitignored files were moved, if any — surfaced to the client so a
   // preserved .env / dev.sqlite isn't a silent surprise.
   let leftovers: string | null = null;
+  let hooksNote: string | undefined;
 
   if (opts.mode === 'merge') {
     // Merge is the mode users pick to KEEP work, so it must never destroy any — but it also
@@ -560,17 +595,22 @@ export async function remove(
     const parentWasMidMerge = await git(record.project, ['rev-parse', '--verify', 'MERGE_HEAD'])
       .then(() => true)
       .catch(() => false);
+    // Never with hooks: agents write the branch, and which of its files git would run as a hook
+    // (links, husky, lefthook) is a list that can only be got wrong.
+    if (await hasHooks(record.project)) hooksNote = HOOKS_NOTE;
+    const run = gitWithoutHooks;
     try {
-      await git(record.project, ['merge', '--no-ff', record.branch]);
+      await run(record.project, ['merge', '--no-ff', record.branch]);
     } catch (e) {
       // A real conflict leaves the parent mid-merge (MERGE_HEAD set, conflict markers). Abort
       // so the parent is restored to its pre-merge HEAD, then rethrow — the route reports 409
       // and worktree/branch/record all survive for a manual retry (S4-6).
       if (!parentWasMidMerge) {
-        await git(record.project, ['merge', '--abort']).catch(() => {});
+        await run(record.project, ['merge', '--abort']).catch(() => {});
       }
       throw e;
     }
+    if (!hooksNote && (await hasHooks(record.project))) hooksNote = HOOKS_NOTE; // the branch brought them
     // Merge succeeded and (per the guards above) the worktree holds no tracked edits and the
     // branch's commits are now in the parent. Move its ignored files AND untracked files to
     // safety, then force-remove: a plain remove refuses on untracked leftovers, which would
@@ -581,7 +621,7 @@ export async function remove(
     if (state) {
       leftovers = await preserveIgnoredFiles(record.project, dir, [...state.ignoredFiles, ...state.untrackedFiles]);
     }
-    await git(record.project, ['worktree', 'remove', '--force', dir]);
+    await run(record.project, ['worktree', 'remove', '--force', dir]);
   } else if (opts.mode === 'keep') {
     // `worktree remove` deletes ignored files too, even without --force (R6-1). A vanished
     // worktree (state null) has nothing to lose — remove still cleans up the record (R7-3).
@@ -603,7 +643,43 @@ export async function remove(
   }
 
   await update((records) => ({ records: records.filter((r) => r.dir !== dir), result: undefined }));
-  return { leftovers };
+  return { leftovers, ...(hooksNote && { hooksNote }) };
+}
+
+// Two reviews can pass at once, and they share one worktree.
+let mergeQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Merge one commit into `branch` inside that branch's own worktree. Returns the conflicting
+ * files; then the merge was undone and nothing changed. Refuses unless the worktree is on
+ * `branch` with no uncommitted edits, so undoing can never destroy someone's work.
+ */
+export function mergeInto(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
+  const run = mergeQueue.then(() => mergeOne(dir, branch, commit, message));
+  mergeQueue = run.catch(() => {});
+  return run;
+}
+
+async function mergeOne(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
+  const on = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  if (on !== branch) throw new Error(`${dir} should be on ${branch} but is on ${on}`);
+  const midMerge = await git(dir, ['rev-parse', '--verify', 'MERGE_HEAD']).then(
+    () => true,
+    () => false,
+  );
+  if (midMerge || !(await isTrackedClean(dir))) {
+    throw new Error(`The shared branch has uncommitted changes. Commit or undo them in ${dir} first.`);
+  }
+  try {
+    await gitWithoutHooks(dir, ['merge', '--no-ff', '-m', message, commit]);
+    return [];
+  } catch (e) {
+    const files = await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '');
+    await gitWithoutHooks(dir, ['merge', '--abort']).catch(() => {}); // fails when the merge never began
+    const conflicts = files.split('\0').filter(Boolean);
+    if (!conflicts.length) throw e;
+    return conflicts;
+  }
 }
 
 // The ADOPT half of reconcile: find worktrees that exist on disk with no record.

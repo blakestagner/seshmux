@@ -1,0 +1,191 @@
+@use '../../styles/typography' as *;
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.stages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 4px;
+}
+
+// Two classes: they have to win over the button's own look.
+.stages > .stage {
+  flex: 1 1 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 130px; // a narrow strip takes a second row before the text gets squeezed
+  padding: 6px 10px;
+  border: 1px dashed var(--border-bright);
+  border-radius: var(--radius-xs);
+  color: var(--text-dim);
+  text-align: left;
+
+  &:hover,
+  &[aria-expanded='true'] {
+    border-color: var(--accent);
+  }
+}
+
+.stages > .done {
+  border-style: solid;
+}
+
+.stages > .now {
+  border: 1px solid var(--text);
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.state {
+  @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
+}
+
+.controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 900px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notes {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.row {
+  @include t-row;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.failure {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.dim {
+  @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
+  overflow-wrap: anywhere;
+}
+
+.good {
+  color: var(--live);
+}
+
+.bad {
+  color: var(--hot);
+}
+
+.warn {
+  color: var(--waiting);
+}
+
+.summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.output {
+  @include t-mono-micro;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg);
+  border-radius: var(--radius-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.body {
+  @include t-row;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.heading {
+  @include t-section;
+  margin: 0;
+}
+
+.prose {
+  @include t-body;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.error {
+  @include t-mono-micro;
+  color: var(--hot);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

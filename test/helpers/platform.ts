@@ -64,3 +64,20 @@ export function catPty(): { file: string; args: string[] } {
 export function nodeScriptPty(code: string): { file: string; args: string[] } {
   return { file: process.execPath, args: ['-e', code] };
 }
+
+/**
+ * Removes a test's temp folder. rmSync's own retries are not enough on Windows: they don't cover a
+ * folder that is a process's cwd (EBUSY), and a file written during the removal stays ENOTEMPTY.
+ * A folder that Windows still holds after all that is left behind, which fails no test.
+ */
+export async function removeDir(dir: string, ms = 8000): Promise<void> {
+  for (const end = Date.now() + ms; ; await new Promise((r) => setTimeout(r, 200))) {
+    try {
+      return rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      if (Date.now() < end) continue;
+      if (!IS_WIN) throw e;
+      return console.warn(`could not remove ${dir}: ${(e as Error).message}`);
+    }
+  }
+}

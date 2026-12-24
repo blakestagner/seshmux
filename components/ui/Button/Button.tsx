@@ -1,6 +1,6 @@
 'use client';
 
-import type { MouseEventHandler, ReactNode } from 'react';
+import type { AriaAttributes, MouseEventHandler, ReactNode } from 'react';
 import styles from './Button.module.scss';
 
 export type ButtonProps = {
@@ -14,9 +14,10 @@ export type ButtonProps = {
   className?: string;
   onClick?: MouseEventHandler<HTMLButtonElement>;
   children?: ReactNode;
-};
+  // aria-disabled looks off but can still be reached, to read why. The caller ignores the click.
+} & Pick<AriaAttributes, 'aria-label' | 'aria-controls' | 'aria-current' | 'aria-describedby' | 'aria-disabled' | 'aria-expanded'>;
 
-export default function Button({ variant = 'default', disabled, title, className, onClick, children }: ButtonProps) {
+export default function Button({ variant = 'default', disabled, title, className, onClick, children, ...aria }: ButtonProps) {
   return (
     <button
       type="button"
@@ -24,6 +25,7 @@ export default function Button({ variant = 'default', disabled, title, className
       disabled={disabled}
       title={title}
       onClick={onClick}
+      {...aria}
     >
       {children}
     </button>

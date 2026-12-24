@@ -176,9 +176,10 @@ function CodeText({ text, lang, hl }: { text: string; lang: string | null; hl: H
   return <span className={styles.diffText} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function DiffView({ lines, lang, hl }: { lines: DiffLine[]; lang: string | null; hl: Highlighter | null }) {
+export function DiffView({ lines, lang, hl }: { lines: DiffLine[]; lang: string | null; hl: Highlighter | null }) {
+  // Focusable: long lines are scrolled with the arrow keys.
   return (
-    <div className={styles.diff}>
+    <div className={styles.diff} tabIndex={0} role="region" aria-label="Changed lines">
       {lines.map((l, i) =>
         l.kind === 'hunk' ? (
           <div key={i} className={styles.diffHunk}>

@@ -1,0 +1,27 @@
+@use '../../styles/typography' as *;
+
+.text {
+  @include t-mono-data;
+  color: var(--text);
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 55vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.path {
+  @include t-meta;
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.quiet {
+  @include t-sub;
+  color: var(--text-dim); // whole sentences: faint is too weak to read
+  margin: 0;
+}

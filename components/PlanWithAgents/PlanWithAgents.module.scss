@@ -1,0 +1,28 @@
+@use '../../styles/typography' as *;
+
+// Layout only; chrome comes from Modal and Button.
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.text {
+  @include t-body;
+  margin: 0;
+}
+
+.model {
+  @include t-row;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

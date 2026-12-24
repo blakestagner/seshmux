@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { boardsByProject, rollup } from '../../lib/client/status-rollup';
+import { boardsByProject, countBuckets, mergeLive, rollup } from '../../lib/client/status-rollup';
 import type { Tab } from '../../lib/client/store';
+import type { LiveSession } from '../../lib/client/api';
 import type { SessionMeta } from '../../lib/client/types';
 
 const term = (over: Partial<Tab>): Tab => ({
@@ -109,5 +110,42 @@ describe('boardsByProject', () => {
       ['beta', ['term-a', 'term-c']],
       ['Other', ['term-d']],
     ]);
+  });
+});
+
+describe('mergeLive', () => {
+  const live = (ptyId: string, over: Partial<LiveSession> = {}): LiveSession => ({
+    ptyId, cwd: '/repos/small', tmuxName: null, provider: 'claude', projectId: 'p1', kind: 'agent', ...over,
+  });
+
+  it('adds one card per live agent without a tab, under its project, and none for one with a tab', () => {
+    const { cards } = rollup([term({ ptyId: 'a', projectId: 'p1', ni: 'idle', unviewed: true })]);
+    const merged = mergeLive(cards, [live('a'), live('b')], { a: 'working', b: 'waiting' });
+    expect(merged.map((c) => [c.ptyId, c.tabId, c.projectId, c.bucket])).toEqual([
+      ['a', 'term-a', 'p1', 'done'],
+      ['b', undefined, 'p1', 'waiting'],
+    ]);
+    expect(countBuckets(merged)).toEqual({ working: 0, waiting: 1, done: 1, idle: 0 });
+  });
+
+  it('gives scratch shells no card', () => {
+    expect(mergeLive([], [live('s', { kind: 'scratch', ownerPtyId: 'a' })], { s: 'working' })).toEqual([]);
+  });
+
+  it('takes the status from the events feed', () => {
+    const merged = mergeLive([], [live('a'), live('b'), live('c')], { a: 'working', b: 'waiting', c: 'idle' });
+    expect(merged.map((c) => c.bucket)).toEqual(['working', 'waiting', 'idle']);
+  });
+
+  it('takes title and times from the session, else the folder name on any platform', () => {
+    const meta = { id: 's1', title: 'Fix the build', branch: 'agent/x', mtime: 9, startedAt: 5, durationMs: 4 } as SessionMeta;
+    const merged = mergeLive(
+      [],
+      [live('a', { sessionId: 's1' }), live('b', { cwd: 'C:\\repos\\tiny', projectId: undefined })],
+      {},
+      new Map([['s1', meta]]),
+    );
+    expect(merged[0]).toMatchObject({ title: 'Fix the build', branch: 'agent/x', isWorkspace: true, lastActivityTs: 9, startedAt: 5 });
+    expect(merged[1]).toMatchObject({ title: 'tiny', projectId: 'C:\\repos\\tiny', lastActivityTs: null });
   });
 });

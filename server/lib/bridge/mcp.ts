@@ -34,6 +34,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { requestApprovalOverSocket } from './approval-socket';
 import { AGENT_ENV } from './registry';
+import { LEAD_ENV } from '../leads';
 import { execCapture } from '../exec-capture';
 
 export const HOP_ENV = 'SESHMUX_HOP';
@@ -675,7 +676,8 @@ export function createMcpBridgeServer(deps: BridgeDeps = defaultBridgeDeps()): M
 // Entry point for `seshmux mcp-bridge`: creates the server and connects it over stdio.
 // deps is optional/overridable so tests can inject fakes without touching real stdio.
 export async function startMcpBridge(deps: BridgeDeps = defaultBridgeDeps()): Promise<McpServer> {
-  const server = createMcpBridgeServer(deps);
+  const lead = process.env[LEAD_ENV];
+  const server = lead ? (await import('./lead-mcp')).createLeadMcpServer(lead) : createMcpBridgeServer(deps);
   await server.connect(new StdioServerTransport());
   return server;
 }

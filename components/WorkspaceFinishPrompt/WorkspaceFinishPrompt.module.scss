@@ -1,34 +1,12 @@
 @use '../../styles/typography' as *;
 
-// Same overlay/modal chrome as NewSessionModal — one dialog visual language.
-
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--overlay-bg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 300;
-}
-
-.modal {
-  width: 440px;
-  background: var(--bg-raised);
-  border: 1px solid var(--border-bright);
-  border-radius: var(--radius);
-  padding: 20px;
-  box-shadow: var(--shadow-modal), var(--shadow);
-}
-
-.title {
-  @include t-heading;
-  margin-bottom: 4px;
-}
+// Layout/spacing only; chrome comes from Modal.
 
 .meta {
   @include t-meta;
+  color: var(--text-dim);
   margin-bottom: 16px;
+  overflow-wrap: anywhere; // a long branch name
 }
 
 // .option/.icon/.optBody/.optTitle/.optDesc/.danger live in components/ui/OptionRow now
@@ -56,4 +34,24 @@
 .foot {
   display: flex;
   justify-content: flex-end;
+}
+
+.review {
+  max-height: 40vh;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.unreviewed {
+  @include t-row;
+}
+
+.note {
+  @include t-row;
+  margin-bottom: 12px;
+}
+
+.result {
+  margin-bottom: 14px;
+  user-select: text; // it may name what to run by hand
 }

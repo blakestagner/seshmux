@@ -354,6 +354,7 @@ describe('GET /api/git/ports — worktree cwd resolution', () => {
     prev = process.env.SESHMUX_CONFIG_DIR;
     process.env.SESHMUX_CONFIG_DIR = cfg;
     _resetLedgerForTest();
+    await addEntry({ ptyId: 'pty-wt', tmuxName: null, provider: 'claude', cwd: '/crashed', startedAt: 0, endedAt: 1 }); // its id was used again
     // A worktree session whose PTY spawned in a dir OUTSIDE the resolved repo.
     await addEntry({ ptyId: 'pty-wt', tmuxName: null, provider: 'claude', cwd: '/tmp/some-worktree', startedAt: 1 });
   });

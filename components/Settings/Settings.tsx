@@ -66,6 +66,7 @@ function fmtCount(n: number): string {
 }
 
 const HOP_BUDGETS = ['3 per task', '10 per task', '25 per task'];
+const AGENT_LIMITS = Array.from({ length: 30 }, (_, i) => String(i + 1));
 const CACHE_SIZES = ['10 most recent', '25 most recent', '50 most recent'];
 // Recall budget, phrased as what it protects rather than a raw number.
 const MEMORY_BUDGETS = ['750 tokens', '1500 tokens', '3000 tokens', '6000 tokens'];
@@ -505,6 +506,21 @@ export default function Settings() {
           </EnvRow>
         </Section>
         ) : null}
+
+        <Section title="Agent runs">
+          <EnvRow
+            name="Agents working at once"
+            sub="for runs in all projects together. Tasks you start yourself count, but never wait."
+            subMono={false}
+          >
+            <Select
+              aria-label="Agents working at once"
+              options={AGENT_LIMITS}
+              value={String(settings.agentLimit ?? 8)}
+              onChange={(v) => persistSetting('agentLimit', Number(v))}
+            />
+          </EnvRow>
+        </Section>
 
         <Section title="Appearance">
           <EnvRow name="Theme">

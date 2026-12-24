@@ -33,6 +33,14 @@
   margin-bottom: 12px;
 }
 
+.model {
+  @include t-row;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 // .option/.icon/.optBody/.optTitle/.optDesc live in components/ui/OptionRow now
 // (shared with WorkspaceFinishPrompt — primitives-first rule).
 
