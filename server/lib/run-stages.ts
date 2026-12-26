@@ -507,9 +507,9 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: st
     return;
   }
   if (!asking.length) {
-    run.sentBack = (run.sentBack ?? 0) + 1;
     const note = `The lead sent this stage back ${SEND_BACKS + run.extraRounds} times and wants more changes: ${run.instructions}`;
-    if (run.sentBack > SEND_BACKS + run.extraRounds && exhausted(run, note)) return;
+    if ((run.sentBack ?? 0) >= SEND_BACKS + run.extraRounds && exhausted(run, note)) return;
+    run.sentBack = (run.sentBack ?? 0) + 1; // only what is carried out, or another round would allow nothing
   }
   if (stage === 'harness' && !asking.length) {
     run.baseline = undefined;

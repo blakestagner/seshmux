@@ -19,6 +19,12 @@ describe('run engine', () => {
     const now = await drive(engine, reaches('exhausted', 'foundation'), 200);
     expect(n).toBe(4);
     expect(now.note).toMatch(/sent this stage back 3 times.*once more/);
+    await engine.oneMoreRound(id); // it must allow one, not only ask the lead again
+    const turns = git(rig.repo, 'log', '--oneline', now.branch).split('\n').length;
+    await drive(engine, () => n === 6, 200);
+    const again = await drive(engine, reaches('exhausted', 'foundation'), 200);
+    expect(again.note).toMatch(/sent this stage back 4 times/);
+    expect(git(rig.repo, 'log', '--oneline', now.branch).split('\n').length).toBeGreaterThan(turns);
     rig.lead = () => ({});
     await engine.oneMoreRound(id);
     await drive(engine, reaches('ready'));

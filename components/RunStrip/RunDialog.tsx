@@ -52,7 +52,9 @@ export default function RunDialog({ ask, run, projectName, tasks, offline, lead,
   const [read, setRead] = useState(run);
   const [option, setOption] = useState('');
   const [reasonFor, setReasonFor] = useState<string | null>(null); // the failure being accepted, or SEND_BACK
-  const [note, setNote] = useDraft(`run ${run.id} ${ask.kind} ${ask.questionId ?? ''} ${reasonFor ?? ''}`);
+  // Which stop of the run this is, as it was opened: a later one must not show what was typed for this one.
+  const [stopId] = useState(ask.questionId ?? (ask.kind === 'commands' ? run.commandsOffered : `${run.stage} ${run.note ?? ''}`));
+  const [note, setNote] = useDraft(`run ${run.id} ${ask.kind} ${stopId} ${reasonFor ?? ''}`);
   const [sending, setBusy] = useState(false);
   const busy = sending || offline;
   const [unsure, setUnsure] = useState(false); // sent, but no answer came back

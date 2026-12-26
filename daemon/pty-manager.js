@@ -917,15 +917,12 @@ class PtyManager {
   }
 
   /**
-   * On daemon startup, re-hydrate tmux-tier sessions by attaching a fresh PTY
-   * to each existing `seshmux-` tmux session. Ring buffers start empty (tmux
-   * redraws on attach; its scrollback is not recoverable here — expected).
-   * No-ops silently if tmux is absent.
+   * Each tmux session keeps the ptyId it was started with: its status hook writes under that id, and
+   * under a new one it would set the status of another agent. startDaemon calls this before it takes
+   * requests, so that no new agent gets one of them.
    */
-  async rehydrateTmux() {
+  async reserveTmuxIds() {
     const names = (await listTmuxSessions()).filter((n) => n.startsWith(TMUX_PREFIX));
-    // Each keeps the ptyId it was started with: its status hook writes under that id, and under a
-    // new one it would set the status of another agent. Reserved first, so that no new id is one of them.
     const ownIds = new Map();
     for (const name of names) {
       const id = await tmuxPtyId(name);
@@ -933,6 +930,17 @@ class PtyManager {
       ownIds.set(name, id);
       this._nextId = Math.max(this._nextId, Number(id.slice(4)) + 1);
     }
+    return { names, ownIds };
+  }
+
+  /**
+   * On daemon startup, re-hydrate tmux-tier sessions by attaching a fresh PTY
+   * to each existing `seshmux-` tmux session. Ring buffers start empty (tmux
+   * redraws on attach; its scrollback is not recoverable here — expected).
+   * No-ops silently if tmux is absent.
+   */
+  async rehydrateTmux() {
+    const { names, ownIds } = await this.reserveTmuxIds();
     for (const fullName of names) {
       // Skip if already tracked.
       let already = false;

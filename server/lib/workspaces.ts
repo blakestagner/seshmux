@@ -733,12 +733,12 @@ export function mergeInto(dir: string, branch: string, commit: string, message: 
   return run;
 }
 
-/** How many merges since `from` have no signature, where the project signs its commits. */
+/** How many of the shared branch's own merges since `from` have no signature, where the project signs its commits. */
 export async function unsignedMerges(dir: string, from: string): Promise<number> {
   const wants = (await git(dir, ['config', '--type=bool', 'commit.gpgsign']).catch(() => '')).trim() === 'true';
   if (!wants) return 0;
   // Only looks for a signature: checking one would run a program.
-  const out = await git(dir, ['-c', 'log.showSignature=false', 'log', '--merges', '--format=raw', `${from}..HEAD`]).catch(() => '');
+  const out = await git(dir, ['-c', 'log.showSignature=false', 'log', '--first-parent', '--merges', '--format=raw', `${from}..HEAD`]).catch(() => '');
   return out.split(/^(?=commit )/m).filter((c) => c.startsWith('commit ') && !/^gpgsig/m.test(c)).length;
 }
 
