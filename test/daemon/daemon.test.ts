@@ -556,7 +556,8 @@ tmuxDescribe('seshmuxd tmux tier', () => {
         await sc.ready();
         const list = await sc.call('list');
         sc.close();
-        expect(list.result.ptys.some((p: any) => p.tmuxName === fullOwn)).toBe(true);
+        // Under the id its status hook writes with, although this daemon counts from 1 again.
+        expect(list.result.ptys.find((p: any) => p.tmuxName === fullOwn)?.ptyId).toBe(spawn.result.ptyId);
       } finally {
         try {
           sibling.ptyManager.killAll();

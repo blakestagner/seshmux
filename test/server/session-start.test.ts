@@ -430,6 +430,17 @@ describe('startSession ledger add', () => {
     expect(entries[0].sessionId).toBe('sess-abc');
   });
 
+  it.skipIf(process.platform === 'win32')('a command too long for tmux runs without it', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);
+    const { detectEnv } = await import('../../server/lib/detect');
+    const { startSession } = await import('../../server/session-start');
+    const { readEntries } = await import('../../server/lib/live-ledger');
+    (detectEnv as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ tmux: { found: true } });
+    await startSession({ projectPath: '/tmp/repo', provider: 'claude', firstPrompt: 'é'.repeat(8_000) }); // the limit is in bytes
+    expect((await readEntries())[0].tmuxName).toBeNull();
+  });
+
   it('a tmux start stores the daemon-side PREFIXED tmuxName (what list() reports)', async () => {
     const { getProviders } = await import('../../server/lib/providers/types');
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(false)]);

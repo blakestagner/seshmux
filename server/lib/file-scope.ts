@@ -27,7 +27,8 @@ const keyOf = (run: Run, taskId: string) => Object.keys(run.taskIds ?? {}).find(
 /** The scope file of this agent's task, written now. Null when its run is gone. */
 export async function writeScopeFor(task: Task): Promise<string | null> {
   const run = (await listRuns()).find((r) => r.id === task.runId);
-  const key = run && keyOf(run, task.id);
+  // One the lead added gets into the run once it has started, under its task id.
+  const key = run && (keyOf(run, task.id) ?? task.id);
   return run && key ? write(run, key, task) : null;
 }
 

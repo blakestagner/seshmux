@@ -127,6 +127,10 @@ function argvFor(
   return provider.commands.fresh(cwd);
 }
 
+// tmux refuses a command over about 16 KB, and the terminal then closes at once. A longer one, such
+// as an agent with a long plan, runs without tmux, as on a machine that has none.
+const TMUX_ARGS_MAX = 15_000;
+
 /**
  * Spawn an agent session PTY. Throws on unknown provider / no-plan-mode
  * (callers map to 400), and WrongAgentError (run-folder.ts) in a run agent's folder. Caller is responsible for validating projectPath
@@ -186,7 +190,7 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
   const conn = await dial();
   try {
     let tmuxName: string | undefined;
-    if (env?.tmux.found) {
+    if (env?.tmux.found && Buffer.byteLength(args.join(' ')) <= TMUX_ARGS_MAX) {
       // Live tmux names (sans prefix) so the new name can't collide-attach.
       const taken = new Set<string>();
       try {

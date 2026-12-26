@@ -355,6 +355,7 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     statusOf: agentDeps.statusOf,
     reviewer,
     starter,
+    isStarting: starter.isStarting,
     activeRun,
     whyNot: agentDeps.whyNot,
     onPlanApproved: async (projectId: string) => void (await engine.startRun(projectId)),
@@ -372,9 +373,15 @@ export async function startServer({ port = 4700, host, dev = false }: { port?: n
     socketPath: join(configDir(), 'lead.sock'),
     // Or an agent could be started again while its old session is being reopened.
     ready: withTimeout(restored, 60_000, 'restoring takes too long'),
-    onOwned: lookAgain,
+    onOwned: () => {
+      // Another server may have opened agents that this one never looked at: without a status they
+      // would count as working for ever. Those it knows already are left alone.
+      void defaultListLivePtys().then((ptys) => ptys.forEach((p) => hub.trackPty(p.ptyId)));
+      lookAgain();
+    },
     onRequest: createLeadTools({
       ...agentDeps,
+      isStarting: starter.isStarting,
       parseTask,
       resolveRepo: defaultResolveRepo,
       review: (task) => reviewer.start(task),

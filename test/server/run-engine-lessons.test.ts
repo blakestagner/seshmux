@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createLeadTools } from '../../server/lib/lead-tools';
 import { runBrief } from '../../server/lib/run-prompts';
-import { approve, build, commit, drive, put, reaches, rig, run, taskOf } from '../helpers/run-rig';
+import { agent, approve, build, commit, drive, put, reaches, rig, run, taskOf } from '../helpers/run-rig';
 
 const lessons = () => readFileSync(join(rig.repo, '.seshmux/lessons.md'), 'utf8');
 const sections = () => lessons().match(/^<!-- seshmux run /gm) ?? [];
@@ -78,7 +78,7 @@ describe('the lessons of a run', () => {
 
 /** A second run, up to the prompt of its agent. */
 async function runBriefOfNextRun(): Promise<string> {
-  await approve({}, 'Goal: y');
+  await approve({ agents: [agent('a', { checks: ['it still works'] })] }, 'Goal: y'); // changed, or its merged work would count
   const { engine } = build();
   await engine.startRun('p');
   await drive(engine, () => rig.started.filter((g) => g === 'a').length === 2);

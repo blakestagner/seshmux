@@ -181,6 +181,22 @@ describe('/api/tasks', () => {
     expect((await call('GET', '')).body.tasks[0].promptSent).toBe(true);
   });
 
+  it('sends the goal once, and only to an agent that is idle', async () => {
+    let status: 'waiting' | 'working' | 'idle' = 'waiting';
+    const call = app(false, { statusOf: () => status });
+    const { id } = (await call('POST', '', NEW)).body;
+    await call('POST', `/${id}/start`);
+    expect(await call('POST', `/${id}/send`)).toMatchObject({ code: 409, body: { error: expect.stringMatching(/asking something/) } });
+    status = 'working';
+    expect((await call('POST', `/${id}/send`)).code).toBe(409);
+    expect(written).toEqual([]);
+    status = 'idle';
+    const twice = await Promise.all([call('POST', `/${id}/send`), call('POST', `/${id}/send`)]);
+    expect(twice.map((r) => r.code).sort()).toEqual([200, 409]);
+    expect((await call('POST', `/${id}/send`)).code).toBe(409);
+    expect(written).toHaveLength(2); // the text and Enter
+  });
+
   it('done and reopen: back to its worktree if it had one, else to do', async () => {
     const call = app();
     const { id } = (await call('POST', '', NEW)).body;

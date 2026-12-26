@@ -36,6 +36,7 @@ export interface LeadToolDeps {
   reviewing: (id: string) => 'reviewing' | 'fixing' | undefined;
   onChanged: () => void;
   activeRun?: (projectId: string) => Promise<Run | null>;
+  isStarting?: (taskId: string) => boolean;
   decide?: (projectId: string, decision: StageDecision) => Promise<void>;
   leadTooOld?: (projectId: string) => Promise<void>; // it decided with tools from before an update
   checkModel?: typeof checkModel;

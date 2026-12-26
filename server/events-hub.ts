@@ -46,6 +46,8 @@ import path from 'node:path';
 import os from 'node:os';
 
 const READ_TIMEOUT_MS = 5000; // for the daemon to send a PTY's screen
+const LOOK_MS = 300; // until the screen of a question that may be answered is read
+const LOOK_MAX_MS = 8000;
 const TICK_MS = 4000; // empty-tick cadence for idle/waiting-persist transitions
 
 // Resolve a fresh hook status against the heuristic (R2-4). A fresh hook normally WINS
@@ -203,6 +205,10 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
   // look idle, and whoever types at an idle agent would answer it.
   const unread = new Map<string, string>();
   const reading = new Set<string>();
+  // Output without the question does not say that the question is gone: Claude also redraws a line
+  // above one that is still open. So the drawn screen decides, and until then it stays waiting.
+  const lookSoon = new Map<string, ReturnType<typeof setTimeout>>();
+  const lookDelay = new Map<string, number>(); // longer each time the question is still there: reading sends all scrollback
 
   // needs-input waiting patterns come from provider.needsInputPatterns (Task 15).
   // The ledger knows which agent a PTY runs. One it does not know gets the patterns of all
@@ -332,12 +338,18 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
     return p;
   }
   /** One chunk of output, or the drawn screen of a PTY that was attached. */
-  function classifyData(ptyId: string, chunk: string, patterns = patternsOf(ptyId)) {
+  function classifyData(ptyId: string, chunk: string, patterns = patternsOf(ptyId), drawn = false) {
     const st = stateFor(ptyId);
+    const asked = st.lastFrameWaiting;
     // classifyExplain() delegates the actual status decision to classify()
     // (byte-identical mutation/return), so wrapping it here to capture
     // evidence for Spec 6 cannot change Spec 2/hot-path behavior.
     const result = classifyExplain(chunk, st, patterns);
+    if (asked && !drawn && result.status !== 'waiting') {
+      st.lastFrameWaiting = true;
+      lookAgainSoon(ptyId);
+      return;
+    }
     const heuristic = result.status;
     recordExplain(ptyId, heuristic, result, chunk, null);
     if (!hooksActive.has(ptyId)) {
@@ -364,6 +376,19 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
       recordExplain(ptyId, finalStatus, result, chunk, override);
       setStatus(ptyId, finalStatus);
     });
+  }
+
+  function lookAgainSoon(ptyId: string) {
+    if (lookSoon.has(ptyId)) return;
+    const delay = lookDelay.get(ptyId) ?? LOOK_MS;
+    lookDelay.set(ptyId, Math.min(delay * 2, LOOK_MAX_MS));
+    const timer = setTimeout(() => {
+      lookSoon.delete(ptyId);
+      if (!monitor || !attached.has(ptyId) || unread.has(ptyId)) return;
+      unread.set(ptyId, '');
+      void readScreen(monitor, ptyId);
+    }, delay);
+    lookSoon.set(ptyId, timer);
   }
 
   async function dialMonitor(): Promise<DaemonConnection> {
@@ -396,6 +421,9 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         hooksActive.delete(e.ptyId);
         explainByPty.delete(e.ptyId);
         unread.delete(e.ptyId);
+        clearTimeout(lookSoon.get(e.ptyId));
+        lookSoon.delete(e.ptyId);
+        lookDelay.delete(e.ptyId);
         agentOf.delete(e.ptyId);
         broadcast({ event: 'status', ptyId: e.ptyId, status: 'idle' });
         settleWaiters(e.ptyId, 'idle');
@@ -503,8 +531,9 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
         const patterns = patternsOf(ptyId);
         const area = stripAnsi(agent?.promptArea?.(screen) ?? screen).split('\n');
         const open = patterns.some((re) => area.some((row) => re.test(row)));
-        classifyData(ptyId, screen, open ? patterns : []);
+        classifyData(ptyId, screen, open ? patterns : [], true);
         settleScreen(st);
+        if (!st.lastFrameWaiting) lookDelay.delete(ptyId);
       }
       if (all.length > raw.length) classifyData(ptyId, all.slice(raw.length)); // came while it was drawn
     } catch (e) {
@@ -926,6 +955,7 @@ export async function createEventsHub(deps: EventsHubDeps = {}): Promise<EventsH
 
   async function close() {
     closing = true;
+    lookSoon.forEach((t) => clearTimeout(t));
     clearInterval(timer);
     clearInterval(watcherSweep);
     if (watcher) await watcher.close().catch(() => {});

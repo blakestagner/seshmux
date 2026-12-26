@@ -127,12 +127,12 @@ function update<T>(mutate: (records: WorkspaceRecord[]) => { records: WorkspaceR
   return run;
 }
 
-export async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[], timeout = 0): Promise<string> {
   // 64MB, not execFile's 1MB default: `status --porcelain` in a worktree after a big codemod
   // (~17k modified files) exceeds 1MB and throws ENOBUFS. A dirty check that ERRORS is one a
   // destructive path must never mistake for "clean" (R6-2) — callers below fail closed, and
   // this keeps the common case from erroring at all.
-  const { stdout } = await execFileP('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 });
+  const { stdout } = await execFileP('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, timeout });
   return stdout;
 }
 
@@ -141,8 +141,8 @@ export async function git(cwd: string, args: string[]): Promise<string> {
 // /dev/null, so there it is a folder that is never made. fsmonitor can name a program to run, too.
 const NO_HOOKS =
   process.platform === 'win32' ? path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`) : '/dev/null';
-const gitWithoutHooks = (cwd: string, args: string[]) =>
-  git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...args]);
+const gitWithoutHooks = (cwd: string, args: string[], timeout?: number) =>
+  git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...args], timeout);
 
 /**
  * Whether the project has git hooks at all, only to say that they were not run. A wrong answer costs
@@ -637,6 +637,12 @@ export async function remove(
       if (state && (state.trackedDirty || state.untracked > 0)) {
         throw new Error('workspace has uncommitted changes — discard requires force');
       }
+      // Commits no other branch has, local or remote: such as a whole run's work.
+      const only = ['rev-list', '--count', record.branch, '--not', `--exclude=${record.branch}`, '--branches', '--remotes'];
+      const n = Number((await git(record.project, only)).trim());
+      if (n !== 0) {
+        throw new Error(`${n} commit${n === 1 ? ' is' : 's are'} only on this branch and would be lost — discard requires force`);
+      }
     }
     await git(record.project, ['worktree', 'remove', '--force', dir]);
     await git(record.project, ['branch', '-D', record.branch]);
@@ -660,6 +666,8 @@ export function mergeInto(dir: string, branch: string, commit: string, message: 
   return run;
 }
 
+const MERGE_TIMEOUT_MS = 2 * 60_000;
+
 async function mergeOne(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
   const on = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
   if (on !== branch) throw new Error(`${dir} should be on ${branch} but is on ${on}`);
@@ -671,12 +679,15 @@ async function mergeOne(dir: string, branch: string, commit: string, message: st
     throw new Error(`The shared branch has uncommitted changes. Commit or undo them in ${dir} first.`);
   }
   try {
-    await gitWithoutHooks(dir, ['merge', '--no-ff', '-m', message, commit]);
+    // Every run waits for this. So it is not signed, which can ask for a passphrase or a key to touch
+    // while nobody is there, and it may not hang either.
+    await gitWithoutHooks(dir, ['-c', 'commit.gpgsign=false', 'merge', '--no-ff', '-m', message, commit], MERGE_TIMEOUT_MS);
     return [];
   } catch (e) {
     const files = await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '');
     await gitWithoutHooks(dir, ['merge', '--abort']).catch(() => {}); // fails when the merge never began
     const conflicts = files.split('\0').filter(Boolean);
+    if ((e as { killed?: boolean }).killed) throw new Error(`git merge did not finish within ${MERGE_TIMEOUT_MS / 60_000} minutes in ${dir}`);
     if (!conflicts.length) throw e;
     return conflicts;
   }
@@ -786,7 +797,8 @@ export async function reconcile(): Promise<void> {
       const real = await realpath(record.dir);
       if (!dirs.includes(gitPath(real))) continue; // git doesn't know this worktree anymore
     } catch {
-      continue; // parent repo unreachable — drop the orphan record
+      // Git can't answer now, which says nothing about the worktree. Without its record the shared
+      // branch of a run could never be finished here again: only agent/* branches are adopted.
     }
     kept.push(record);
   }

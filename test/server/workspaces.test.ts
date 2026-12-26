@@ -637,6 +637,31 @@ describe('workspaces.reconcile', () => {
     expect(await ws.list(repo)).toHaveLength(0);
   });
 
+  it('keeps the record of a shared branch while git cannot answer', async () => {
+    const ws = await freshWorkspaces();
+    const { dir } = await ws.create(repo, { branch: 'feature/x' });
+    const PATH = process.env.PATH;
+    process.env.PATH = '';
+    try {
+      await ws.reconcile();
+    } finally {
+      process.env.PATH = PATH;
+    }
+    expect((await ws.listOwned(repo)).map((r) => r.dir)).toEqual([dir]);
+  });
+
+  it('discard asks for force when commits are only on that branch', async () => {
+    const ws = await freshWorkspaces();
+    const { dir, branch } = await ws.create(repo);
+    writeFileSync(join(dir, 'work.txt'), 'x');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'work']);
+    await expect(ws.remove(dir, { mode: 'discard' })).rejects.toThrow(/1 commit is only on this branch.*requires force/);
+    git(repo, ['branch', 'copy', branch]);
+    await ws.remove(dir, { mode: 'discard' });
+    expect(await ws.listOwned(repo)).toHaveLength(0);
+  });
+
   it('keeps valid records untouched', async () => {
     const ws = await freshWorkspaces();
     await ws.create(repo);

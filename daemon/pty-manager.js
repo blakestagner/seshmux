@@ -382,6 +382,18 @@ function tmuxConfigTag(sessionName) {
   });
 }
 
+/** The ptyId a session was started with. null for one from before ids were passed on. */
+function tmuxPtyId(sessionName) {
+  return new Promise((resolve) => {
+    execFile(
+      'tmux',
+      ['show-environment', '-t', sessionName, 'SESHMUX_PTY_ID'],
+      { timeout: 2000, env: tmuxEnv() },
+      (err, stdout) => resolve((!err && /^SESHMUX_PTY_ID=(pty-\d{1,9})$/.exec((stdout || '').trim())?.[1]) || null)
+    );
+  });
+}
+
 class PtyManager {
   /** @param {{configDir?:string}} [opts] configDir = ownership tag for tmux
    *  sessions (see configDirTag docs). Defaults to the env/HOME derivation so
@@ -655,10 +667,8 @@ class PtyManager {
       // `-e KEY=VALUE` flags on `new-session` itself, which DO seed the new
       // pane's environment. Only takes effect on a genuinely NEW session —
       // `-A` reattaching an EXISTING session ignores `-e` (that pane's env
-      // was already set at its original creation; a daemon-restart rehydrate
-      // of a surviving tmux session keeps its OLD ptyId in $SESHMUX_PTY_ID,
-      // so its hook writes to a now-stale status file and that session
-      // degrades to heuristics until it's respawned — graceful, not fatal).
+      // was already set at its original creation, and rehydrateTmux reads
+      // the ptyId back from it, so the hook keeps writing under the right id).
       fullTmuxName = TMUX_PREFIX + tmuxName;
       const envFlags = ['-e', `SESHMUX_PTY_ID=${ptyId}`];
       if (process.env.SESHMUX_CONFIG_DIR) {
@@ -913,9 +923,17 @@ class PtyManager {
    * No-ops silently if tmux is absent.
    */
   async rehydrateTmux() {
-    const names = await listTmuxSessions();
+    const names = (await listTmuxSessions()).filter((n) => n.startsWith(TMUX_PREFIX));
+    // Each keeps the ptyId it was started with: its status hook writes under that id, and under a
+    // new one it would set the status of another agent. Reserved first, so that no new id is one of them.
+    const ownIds = new Map();
+    for (const name of names) {
+      const id = await tmuxPtyId(name);
+      if (!id) continue;
+      ownIds.set(name, id);
+      this._nextId = Math.max(this._nextId, Number(id.slice(4)) + 1);
+    }
     for (const fullName of names) {
-      if (!fullName.startsWith(TMUX_PREFIX)) continue;
       // Skip if already tracked.
       let already = false;
       for (const e of this._ptys.values()) {
@@ -946,7 +964,8 @@ class PtyManager {
       // status-off fix — set it so old sessions lose the bar on rehydrate too.
       hideTmuxStatus(fullName);
       if (!tag) markTmuxConfig(fullName, this._configTag); // adopt legacy unstamped sessions
-      const ptyId = this._nextPtyId();
+      const own = ownIds.get(fullName);
+      const ptyId = own && !this._ptys.has(own) ? own : this._nextPtyId();
       const entry = {
         ptyId,
         proc,

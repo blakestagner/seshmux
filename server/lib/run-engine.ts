@@ -18,9 +18,9 @@ import { getPlan, mergeTask, type Plan } from './plans';
 import type { ProviderId } from './providers/types';
 import { defaultAsk } from './review';
 import { createAgentSteps, errorText, newAgent, ORDER, type Apply, type Want } from './run-agents';
-import { ApprovalChanged, commandsHash, contentsOf, runChecks, uncommitted } from './run-checks';
+import { ApprovalChanged, commandsHash, contentsOf, endChecks, runChecks, uncommitted } from './run-checks';
 import { askAboutFiles, blockedAnswer, chooseFiles, offerFiles } from './run-files';
-import { checkGit, checkHead, isClean, mergedSince } from './run-head';
+import { checkGit, checkHead, isAncestor, isClean, mergedSince } from './run-head';
 import { emptyRecord, lessonsOf, noteRecord } from './run-lessons';
 import { addLessons, knownFindings, leadPrompt, suggested, nameOf, writeDecisions } from './run-prompts';
 import { notChecked } from './script-coverage';
@@ -229,6 +229,24 @@ export function createRunEngine(deps: RunEngineDeps) {
     run.tasksMade = true;
   }
 
+  /** After Stop, the same plan again: what an agent of that run got merged is not done a second time. */
+  async function takeOver(run: Run): Promise<void> {
+    const old = (await listRuns()).find((r) => r.projectId === run.projectId && r.dir === run.dir);
+    if (!old) return;
+    const tasks = await store.listTasks();
+    for (const [key, id] of Object.entries(old.taskIds)) {
+      const task = tasks.find((t) => t.id === id);
+      const [was, now] = [old, run].map((r) => r.spec.agents.find((a) => a.key === key));
+      const same = was && now && JSON.stringify([was.role, was.goal, was.checks, was.owns]) === JSON.stringify([now.role, now.goal, now.checks, now.owns]);
+      const commit = task?.review?.commit;
+      if (task?.merged && same && old.agents[key]?.phase === 'merged' && (!commit || (await isAncestor(run.dir, commit, run.head)))) {
+        run.taskIds[key] = id;
+        run.agents[key] = old.agents[key];
+        await store.updateTask(id, { runId: run.id });
+      } else if (task?.state === 'todo' && !task.dir && was) await store.removeTask(id); // never started: the new run makes its own
+    }
+  }
+
   /** Makes the run follow the plan as it is approved now. Every check has to pass again. */
   async function followPlan(run: Run, plan: Plan & { spec: RunSpec }): Promise<void> {
     const { spec } = plan;
@@ -254,6 +272,7 @@ export function createRunEngine(deps: RunEngineDeps) {
       return was ? { ...c, command: was.command, expect: was.expect } : c;
     });
     if (!harness) run.commandsApproved = await commandsHash(run.dir, spec, run.commands, []);
+    stages.freshRounds(run); // what they were used for has changed
     Object.assign(run, { results: [], accepted: [], reviewedBy: {}, reviewed: undefined, tasksMade: false, decided: undefined });
     run.defects = run.defects.filter((d) => d.accepted);
     const first = Math.min(
@@ -278,6 +297,8 @@ export function createRunEngine(deps: RunEngineDeps) {
     const plan = await approvedPlan(run);
     if (!plan || run.status === 'paused') return [];
     if (run.planKey !== planKeyOf(plan)) {
+      // One that is being opened got its goal from the plan as it was, so first see that it started.
+      if (Object.entries(run.agents).some(([key, a]) => a.phase === 'todo' && jobs.has(`agent:${run.taskIds[key]}`))) return [];
       await followPlan(run, plan);
       return [];
     }
@@ -364,7 +385,8 @@ export function createRunEngine(deps: RunEngineDeps) {
         setup: run.spec.setup,
         commands: run.commands.filter((c) => c.command),
         approved: run.commandsApproved ?? '',
-        hash: () => approvalHash(run),
+        // Asked before each command: after Stop none may start any more.
+        hash: async () => ((await listRuns()).some((r) => r.id === run.id && r.status !== 'stopped') ? approvalHash(run) : ''),
         timeoutMs: deps.checkTimeoutMs,
       });
       if (setupError !== undefined) return (now) => block(now, `The setup command failed: ${setupError.slice(-1000)}`);
@@ -560,6 +582,7 @@ export function createRunEngine(deps: RunEngineDeps) {
           taskIds: {}, tasksMade: false, agents: {}, commands: [], results: [], accepted: [], defects: [], seen: [],
           reviewedBy: {}, decisions: [], questions: [], asking: [], instructions: '', startedAt: Date.now(),
         };
+        await takeOver(run);
         await followPlan(run, { ...plan, spec });
         await makeTasks(run);
         await save(run);
@@ -673,7 +696,14 @@ export function createRunEngine(deps: RunEngineDeps) {
       }),
 
     /** Closes no terminal and deletes nothing. */
-    stop: (id: string) => change(id, null, (run) => void (run.status = 'stopped')),
+    async stop(id: string): Promise<void> {
+      let dir = '';
+      await change(id, null, (run) => {
+        run.status = 'stopped';
+        dir = run.dir;
+      });
+      endChecks(dir); // the user may finish the branch now, which removes this folder
+    },
 
     /** The lead's decision. It can't accept a failed check, nor go on past an open finding. */
     async decide(projectId: string, decision: StageDecision): Promise<void> {

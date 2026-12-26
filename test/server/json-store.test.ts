@@ -109,6 +109,15 @@ describe('createJsonStore', () => {
     expect(await store.read()).toEqual({ items: ['b'] });
   });
 
+  it('a store that refuses corrupt data also refuses an empty file, and starts empty without one', async () => {
+    const store = createJsonStore<Bag>(file, empty, { corrupt: 'refuse' });
+    expect(await store.read()).toEqual(empty());
+    writeFileSync(file, '');
+    await expect(store.read()).rejects.toThrow(/not valid JSON/);
+    await expect(store.update(() => ({ items: ['a'] }))).rejects.toThrow(/not valid JSON/);
+    expect(readFileSync(file, 'utf8')).toBe('');
+  });
+
   it('A2: 50 interleaved un-awaited updates all land (no lost update)', async () => {
     const store = createJsonStore<Bag>(file, empty);
     const calls: Promise<Bag>[] = [];

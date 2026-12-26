@@ -57,6 +57,7 @@ export interface TaskRouteDeps {
   isProvider?: (id: string) => Promise<boolean>;
   checkModel?: ModelCheck;
   activeRun?: PlanDeps['activeRun'];
+  isStarting?: PlanDeps['isStarting'];
   whyNot?: () => string | null; // why this server may not carry out plans (sole-server.ts)
   /** The user approved a plan with agents: start its run, or let it go on. */
   onPlanApproved?: (projectId: string) => Promise<void>;
@@ -352,13 +353,27 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     }
   });
 
+  const sending = new Set<string>(); // a double click must not type it twice
   f.post<{ Params: { id: string } }>('/api/tasks/:id/send', async (req, reply) => {
     const task = await find(req.params.id);
     const ptyId = task?.dir ? (await agentPtys()).get(task.dir) : undefined;
     if (!task || !ptyId) return reply.code(409).send({ error: 'This task has no running agent' });
-    const contract = task.standalone ? '' : await approvedContract(task.projectId);
-    await tell(write, ptyId, store.taskPrompt(task, contract, await runBrief(task)));
-    await store.updateTask(task.id, { promptSent: true });
+    if (task.promptSent || sending.has(task.id)) return reply.code(409).send({ error: 'Its agent already has the goal' });
+    // Typed at a question, such as whether to trust the folder, the goal would answer it.
+    const status = deps.statusOf?.(ptyId);
+    if (deps.statusOf && status !== 'idle') {
+      return reply.code(409).send({
+        error: status === 'waiting' ? 'The agent is asking something. Open its terminal and answer that first.' : 'The agent is busy or still starting. Try again in a moment.',
+      });
+    }
+    sending.add(task.id);
+    try {
+      const contract = task.standalone ? '' : await approvedContract(task.projectId);
+      await tell(write, ptyId, store.taskPrompt(task, contract, await runBrief(task)));
+      await store.updateTask(task.id, { promptSent: true });
+    } finally {
+      sending.delete(task.id);
+    }
     changed();
     return { ok: true };
   });

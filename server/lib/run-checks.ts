@@ -146,8 +146,13 @@ function killTree(pid: number): void {
 }
 
 // Commands run in their own process group, so they would outlive a server that stops.
-const active = new Set<number>();
-process.on('exit', () => active.forEach(killTree));
+const active = new Map<number, string>(); // process id -> its folder
+process.on('exit', () => [...active.keys()].forEach(killTree));
+
+/** Ends the command that runs in this folder now. */
+export function endChecks(dir: string): void {
+  for (const [pid, at] of active) if (at === dir) killTree(pid);
+}
 
 /** What seshmux sets for itself is not the user's: `npm ci` skips dev packages in production. */
 function userEnv(): NodeJS.ProcessEnv {
@@ -174,7 +179,7 @@ function runCommand(dir: string, command: string, timeoutMs: number): Promise<Ou
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const { pid } = child;
-    if (pid) active.add(pid);
+    if (pid) active.set(pid, dir);
     const finish = (ok: boolean, note = '', broken = false) => {
       if (done) return;
       done = true;

@@ -16,6 +16,7 @@ import { isOwned, type Task } from './tasks';
 import { git } from './workspaces';
 
 const REVIEW_ROUNDS = 2;
+const SEND_BACKS = 3; // of one stage by the lead, before the user is asked
 
 /** What the stages may ask for. Each job has an id, so that it never runs twice at once. */
 export interface Asks {
@@ -59,6 +60,12 @@ export function reopen(run: Run, key: string, message: string): void {
   Object.assign(run.agents[key], { phase: 'working', message, base: run.head, attempts: 0, reminded: undefined, retried: undefined });
 }
 
+/** New work gets all rounds again. The counters stay, because the lessons and the board tell them. */
+export function freshRounds(run: Run): void {
+  run.extraRounds = Math.max(run.extraRounds, run.round, run.reviewRounds);
+  run.sentBack = undefined;
+}
+
 function nextStage(run: Run): void {
   const used = {
     harness: !!keyOf(run, 'harness'),
@@ -69,6 +76,7 @@ function nextStage(run: Run): void {
     ready: true,
   };
   if (run.stage === 'harness') Object.assign(run, { round: 0, extraRounds: 0 });
+  run.sentBack = undefined;
   do run.stage = STAGES[STAGES.indexOf(run.stage) + 1];
   while (!used[run.stage]);
 }
@@ -498,6 +506,11 @@ export function carryOut(run: Run, blocked: string[], answer: (run: Run, key: st
     if (!asking.length) nextStage(run);
     return;
   }
+  if (!asking.length) {
+    run.sentBack = (run.sentBack ?? 0) + 1;
+    const note = `The lead sent this stage back ${SEND_BACKS + run.extraRounds} times and wants more changes: ${run.instructions}`;
+    if (run.sentBack > SEND_BACKS + run.extraRounds && exhausted(run, note)) return;
+  }
   if (stage === 'harness' && !asking.length) {
     run.baseline = undefined;
     run.commandsApproved = undefined;
@@ -526,6 +539,7 @@ export function sendBackCommands(run: Run, reason: string): void {
 /** The user wants something after the last stage. The lead must turn it into a fix, or say why not. */
 export function wish(run: Run, question: string, answer: string): void {
   run.stage = run.spec.reviewers.length ? 'review' : 'integrate';
+  freshRounds(run);
   run.answered = [...(run.answered ?? []), { question, answer, at: Date.now() }];
   askLead(run);
 }

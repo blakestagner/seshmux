@@ -118,6 +118,15 @@ Runs:
 - A lead over 100k tokens is told to `/compact` before the engine asks it something (`LEAD_COMPACT_AT`), once per question. It can still pass 100k while it answers, or between questions when the user talks to it. Text the user left unsent in the lead's input is sent together with the command, as with any prompt. Not tried with a real `/compact`.
 - A review starts again from the beginning after a server restart.
 - Files the user lets an agent change stay allowed until the run ends.
+- The engine's own merges are never signed (`commit.gpgsign=false`) and are ended after 2 minutes, because every run waits for them. A repository that requires signed commits will refuse the branch.
+- The lead can send one stage back 3 times, plus the extra rounds the user allows; then the user is asked. A change of the plan, a change asked for at Ready and commits the user keeps give the run its repair rounds again.
+- After Stop, starting the same plan again takes over the merged agents whose role, goal, checks and files are the same. Everything else is done anew.
+- Stop ends the check command that runs. A server that is killed hard leaves its check commands running.
+- Output without the question does not end `waiting`: the hub reads the drawn screen again (`lookAgainSoon` in `events-hub.ts`), after 0.3 s and up to 8 s when the question keeps being there. So a status can stay on waiting for some seconds after an answer. The screen is drawn from at most 4 MB of scrollback, so a question that stays open while more than that is printed is lost.
+- A launch command over 15,000 bytes runs without tmux (`TMUX_ARGS_MAX` in `session-start.ts`), because tmux refuses it.
+- After a daemon restart, tmux sessions keep their ptyId. Two that already had the same one, from a restart before this change, still share a status hook until they are reopened.
+- After `/clear` in the lead's terminal, its record still names the conversation before it. So the size that decides about `/compact` is the old one, and Reopen brings the old conversation back.
+- Two servers that start within seconds of each other after a reboot can both restore the same session.
 - "Not checked" at Ready can list too much: a check that does the same with other arguments does not count for a script. `lint:css` is not listed when `lint` exists, and packages are only found through `workspaces` in package.json.
 - Minor notes at Ready may be solved already. They say so, because nothing knows which ones are.
 - Only Claude can lead. A Codex agent in a run needs **Send goal**, because Codex can't take its goal at launch.
