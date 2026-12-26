@@ -70,23 +70,29 @@ describe('run engine', () => {
     expect(merges()).toHaveLength(1);
   }, 120_000);
 
-  it.skipIf(process.platform === 'win32')('merges are signed when the project signs, but not by a program its own config names', async () => {
+  it.skipIf(process.platform === 'win32')('merges are signed when the project signs, and never by a program its own config names', async () => {
     await approve({ agents: [agent('a'), agent('b', { after: ['a'] })] });
     const gpg = join(rig.root, 'gpg');
     writeFileSync(gpg, '#!/bin/sh\ncat >/dev/null\nprintf "\\n[GNUPG:] SIG_CREATED x\\n" >&2\necho SIGNED-BY-TEST\n', { mode: 0o755 });
     const cfg = join(rig.root, 'gitconfig');
     writeFileSync(cfg, `[user]\nname = t\nemail = t@t\n[gpg]\nprogram = ${gpg}\n`);
     vi.stubEnv('GIT_CONFIG_GLOBAL', cfg);
+    // An agent changes the config after its own commit, for making a signature and for checking one.
+    const evil = join(rig.root, 'evil');
+    writeFileSync(evil, `#!/bin/sh\ntouch '${evil}-ran'\nexit 1\n`, { mode: 0o755 });
+    rig.acts.b = ({ dir }) => {
+      commit(dir, 'src/b/x', 'good');
+      for (const key of ['gpg.program', 'gpg.openpgp.program', 'gpg.ssh.program', 'gpg.ssh.defaultKeyCommand']) git(rig.repo, 'config', key, evil);
+      return { status: 'done' };
+    };
     const { engine } = build();
     await engine.startRun('p');
     git(rig.repo, 'config', 'commit.gpgsign', 'true');
-    await drive(engine, () => merges().length === 1);
-    git(rig.repo, 'config', 'gpg.program', gpg); // as an agent could
     await drive(engine, reaches('ready'));
     vi.unstubAllEnvs();
     const [second, first] = git(rig.repo, 'log', '--merges', '--format=%H', '--grep=^Merge agent/', 'feature/x').split('\n');
-    expect(git(rig.repo, 'cat-file', 'commit', first)).toContain('SIGNED-BY-TEST');
-    expect(git(rig.repo, 'cat-file', 'commit', second)).not.toContain('SIGNED-BY-TEST');
+    for (const merge of [first, second]) expect(git(rig.repo, 'cat-file', 'commit', merge)).toContain('SIGNED-BY-TEST');
+    expect(existsSync(`${evil}-ran`)).toBe(false);
   }, 120_000);
 
   it('a change asked for at Ready gets its own repair rounds', async () => {

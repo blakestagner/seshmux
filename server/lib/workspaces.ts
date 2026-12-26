@@ -141,8 +141,32 @@ export async function git(cwd: string, args: string[], timeout = 0): Promise<str
 // /dev/null, so there it is a folder that is never made. fsmonitor can name a program to run, too.
 const NO_HOOKS =
   process.platform === 'win32' ? path.join(tmpdir(), `seshmux-no-hooks-${randomBytes(8).toString('hex')}`) : '/dev/null';
-const gitWithoutHooks = (cwd: string, args: string[], timeout?: number) =>
-  git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...args], timeout);
+const gitWithoutHooks = async (cwd: string, args: string[], timeout?: number) =>
+  git(cwd, ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', ...(await signingPrograms(cwd)), ...args], timeout);
+
+/**
+ * The programs that make and check signatures, from the user's own config or else git's defaults.
+ * Agents can write the repository's config, and what is given with -c wins over it, whenever they do.
+ */
+async function signingPrograms(cwd: string): Promise<string[]> {
+  const use: Record<string, string> = {
+    'gpg.openpgp.program': 'gpg',
+    'gpg.x509.program': 'gpgsm',
+    'gpg.ssh.program': 'ssh-keygen',
+    'gpg.ssh.defaultkeycommand': 'false', // git has none. Then signing without a key fails, as it does there
+  };
+  const out = await git(cwd, ['config', '-z', '--show-scope', '--get-regexp', '^gpg\\..*(program|command)$']).catch((e) => {
+    if (e.code === 1) return ''; // none is set
+    throw e;
+  });
+  const parts = out.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [name, ...value] = parts[i + 1].split('\n');
+    const key = name === 'gpg.program' ? 'gpg.openpgp.program' : name; // the older name for the same
+    if (['system', 'global'].includes(parts[i]) && key in use) use[key] = value.join('\n');
+  }
+  return Object.entries(use).flatMap(([key, value]) => ['-c', `${key}=${value}`]);
+}
 
 /**
  * Whether the project has git hooks at all, only to say that they were not run. A wrong answer costs
@@ -672,23 +696,6 @@ const SIGN_TIMEOUT_MS = 20_000;
 const conflictsIn = async (dir: string): Promise<string[]> =>
   (await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '')).split('\0').filter(Boolean);
 
-/**
- * The project wants signatures, and the program that makes them is not named by its own config:
- * agents can write that file, and this runs outside whatever holds an agent back.
- */
-async function canSign(dir: string): Promise<boolean> {
-  const wants = (await git(dir, ['config', '--type=bool', 'commit.gpgsign']).catch(() => '')).trim() === 'true';
-  if (!wants) return false;
-  // Exits 1 when no program is set anywhere, and then git uses its own.
-  const programs = await git(dir, ['config', '--show-scope', '--get-regexp', '^gpg\\..*(program|command)$']).catch((e) => {
-    if (e.code === 1) return '';
-    throw e;
-  });
-  if (!/^(?!system\t|global\t)./m.test(programs)) return true;
-  console.error(`[seshmux] merges in ${dir} are not signed: its own git config names the signing program. Set that in your global git config.`);
-  return false;
-}
-
 async function mergeOne(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
   const on = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
   if (on !== branch) throw new Error(`${dir} should be on ${branch} but is on ${on}`);
@@ -704,7 +711,7 @@ async function mergeOne(dir: string, branch: string, commit: string, message: st
       gitWithoutHooks(dir, [...(sign ? [] : ['-c', 'commit.gpgsign=false']), 'merge', '--no-ff', '-m', message, commit], timeout);
     // Every run waits for this, and signing can ask for a passphrase or a key to touch while nobody
     // is there. So it gets a short time, and then the merge is made without it.
-    const signs = await canSign(dir);
+    const signs = (await git(dir, ['config', '--type=bool', 'commit.gpgsign']).catch(() => '')).trim() === 'true';
     const signed = signs && (await merge(true, SIGN_TIMEOUT_MS).then(() => true, async (e) => {
       if ((await conflictsIn(dir)).length) throw e;
       console.error(`[seshmux] a merge in ${dir} could not be signed, so it is made unsigned:`, (e as Error).message);
