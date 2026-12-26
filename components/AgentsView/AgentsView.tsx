@@ -30,6 +30,7 @@ import { throttled, type Throttled } from '../../lib/client/throttle';
 import {
   CONNECTION_LOST,
   ConnectionLost,
+  cleanUpTasks,
   deleteTask,
   forgetLead,
   finishWorkspace,
@@ -283,6 +284,7 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
   }
 
   const [deleting, setDeleting] = useState<Task | null>(null);
+  const [cleaning, setCleaning] = useState<{ id: string; count: number } | null>(null);
   const [modal, setModal] = useState<{ projectId?: string; task?: Task } | null>(null);
   const [leadPick, setLeadPick] = useState<{ filter: string; id: string } | null>(null);
   const [leadHeld, setLeadHeld] = useState<string | null>(null);
@@ -904,6 +906,7 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
   const renderDone = (projectId: string, done: BoardItem[]) => {
     if (!done.length) return null;
     const open = showDone.has(projectId);
+    const leftover = done.filter((i) => i.task?.canCleanUp).length;
     return (
       <div className={styles.done}>
         <Button
@@ -912,6 +915,16 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
         >
           {open ? 'Hide' : 'Show'} {done.length} done
         </Button>
+        {leftover ? (
+          <Button
+            variant="link"
+            disabled={busy.has(projectId)}
+            title="Closes the agents whose work is merged and removes their folders"
+            onClick={() => setCleaning({ id: projectId, count: leftover })}
+          >
+            Clean up {leftover}
+          </Button>
+        ) : null}
         {open
           ? done.map(({ id, task }) => (
               <div key={id} className={styles.doneRow}>
@@ -991,6 +1004,22 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
       {taskModal}
       {planFor ? (
         <PlanModal project={planFor} plan={plans.find((p) => p.projectId === planFor.id)} running={runs.some((r) => r.projectId === planFor.id)} onClose={() => setPlanFor(null)} />
+      ) : null}
+      {cleaning ? (
+        <ConfirmModal
+          title={`${projectName(cleaning.id)}: clean up finished agents?`}
+          text={`This closes ${cleaning.count === 1 ? 'the agent whose work is' : `the ${cleaning.count} agents whose work is`} merged, and removes ${cleaning.count === 1 ? 'its copy' : 'their copies'} of the project.\n\nBranches stay, and ignored files such as .env move to .seshmux/leftovers. Installed packages and build folders are deleted. An agent that is busy or has uncommitted files is kept.`}
+          confirm="Clean up"
+          cancel="Keep them"
+          onConfirm={() => {
+            setCleaning(null);
+            void act(cleaning, async () => {
+              const { kept } = await cleanUpTasks(cleaning.id);
+              if (kept.length) throw new Error(`Not cleaned up: ${kept.map((k) => `${k.goal} (${k.why})`).join('; ')}`);
+            });
+          }}
+          onClose={() => setCleaning(null)}
+        />
       ) : null}
       {deleting ? (
         <ConfirmModal

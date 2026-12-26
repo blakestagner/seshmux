@@ -117,4 +117,29 @@ describe('bindSessionFromWatch (§1a)', () => {
     // Later writes keep naming the same owner, so a tab opened late still learns its id.
     expect(await bindSessionFromWatch('claude', 'proj-a', 's1', deps)).toBe('p1');
   });
+
+  it('follows a terminal into the conversation that /clear began, and into no other', async () => {
+    const { bindSessionFromWatch } = await import('../../server/lib/ledger-binding');
+    const { readEntries } = await import('../../server/lib/live-ledger');
+    const session = (id: string, startedAt: number) => ({ id, cwd: '/repo/a', startedAt });
+    const providersFn = async () => [{
+      id: 'claude' as const,
+      scanProjects: async () => [{ id: 'proj-a', path: '/repo/a' }],
+      listSessions: async () => [session('old', 10), session('cleared', 20), session('headless', 30), session('earlier', 5)],
+      startedByClear: async (_p: string, id: string) => id !== 'headless',
+    }] as any;
+    const touch = (id: string) => bindSessionFromWatch('claude', 'proj-a', id, { providersFn });
+    await seed({ ptyId: 'p1', tmuxName: null, provider: 'claude', cwd: '/repo/a', startedAt: 1, sessionId: 'old' });
+
+    expect(await touch('headless')).toBeNull();
+    expect(await touch('earlier')).toBeNull();
+    expect((await readEntries())[0].sessionId).toBe('old');
+    expect(await touch('cleared')).toBe('p1');
+    expect((await readEntries())[0].sessionId).toBe('cleared');
+    expect(await touch('old')).toBeNull(); // a late write of the old one does not move it back
+
+    await seed({ ptyId: 'p2', tmuxName: null, provider: 'claude', cwd: '/repo/a', startedAt: 2, sessionId: 'old' });
+    await seed({ ptyId: 'p3', tmuxName: null, provider: 'claude', cwd: '/repo/a', startedAt: 3, sessionId: 'earlier' });
+    expect(await touch('headless')).toBeNull();
+  });
 });

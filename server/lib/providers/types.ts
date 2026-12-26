@@ -167,6 +167,8 @@ export interface AgentProvider {
     sessionId: string,
   ): Promise<{ msgs: Msg[]; ctx: Ctx | null; truncated: boolean }>;
   readCtx(projectId: string, sessionId: string): Promise<Ctx | null>;
+  // Whether this conversation began with /clear in the terminal of another one.
+  startedByClear?(projectId: string, sessionId: string): Promise<boolean>;
   // Recent thoughts / messages / tool calls, oldest first (Agents board cards). Tail read only.
   activity(projectId: string, sessionId: string): Promise<ActivityItem[]>;
   // Counts of what the session did (tool calls, turns, tokens), streamed from its transcript and

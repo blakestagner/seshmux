@@ -19,6 +19,8 @@
 // DELETE /api/tasks/:id        forgets the task; its worktree, branch and agent are untouched
 // POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal,
 //                              or { queued: true } while it waits for other tasks
+// POST   /api/tasks/clean-up   { projectId } closes the project's merged agents and removes their
+//                              worktrees -> { removed, kept: { goal, why }[] } (clean-up.ts)
 // POST   /api/tasks/:id/send   type the goal into an agent that could not take it at launch
 //
 // Spawning reuses the shared startSession() (hard rule: one spawn path).
@@ -29,6 +31,7 @@ import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { AgentProvider, ProviderId } from '../lib/providers/types';
 import { acceptance } from '../lib/run-agents';
+import { canCleanUp, cleanUp } from '../lib/clean-up';
 import { runBrief } from '../lib/run-prompts';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
@@ -67,6 +70,7 @@ export interface TaskRouteDeps {
   listRuns?: typeof listRuns;
   listLivePtys?: () => Promise<{ ptyId: string; cwd: string }[]>;
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
+  cleanUp?: typeof cleanUp;
   startSession?: typeof startSession;
   write?: (ptyId: string, data: string) => Promise<void>;
   reviewer?: ReturnType<typeof createReviewer>;
@@ -239,6 +243,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
         tasks.map(async (t) => ({
           ...t,
           ptyId: t.dir ? ptys.get(t.dir) : undefined,
+          canCleanUp: canCleanUp(t) || undefined,
           reviewing: deps.reviewer?.phaseOf(t.id),
           reviewStale: t.review && t.state !== 'done' ? await isStale(t) : undefined,
         })),
@@ -356,6 +361,24 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     await store.removeTask(req.params.id);
     changed();
     return { ok: true };
+  });
+
+  const cleaning = new Set<string>();
+  f.post<{ Body: { projectId?: unknown } | null }>('/api/tasks/clean-up', async (req, reply) => {
+    const projectId = req.body?.projectId;
+    if (typeof projectId !== 'string' || !projectId) return reply.code(400).send({ error: 'projectId is required' });
+    if (cleaning.has(projectId)) return reply.code(409).send({ error: 'Already cleaning up' });
+    cleaning.add(projectId);
+    try {
+      const tasks = (await store.listTasks()).filter((t) => t.projectId === projectId);
+      const active = await deps.activeRun?.(projectId); // it may send its finished agents more work
+      return await (deps.cleanUp ?? cleanUp)(tasks.filter((t) => !active || t.runId !== active.id), { listLivePtys, statusOf: deps.statusOf });
+    } catch (e) {
+      return reply.code(codeFor(e, 500)).send({ error: (e as Error).message });
+    } finally {
+      cleaning.delete(projectId);
+      changed();
+    }
   });
 
   f.post<{ Params: { id: string } }>('/api/tasks/:id/start', async (req, reply) => {

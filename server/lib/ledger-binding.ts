@@ -14,7 +14,7 @@
 
 import { getProviders } from './providers/types';
 import { derivedWorkspaceParent } from './store/scan';
-import { bindSessionId, readEntries } from './live-ledger';
+import { bindSessionId, moveSession, readEntries } from './live-ledger';
 import type { ProviderId } from './providers/types';
 
 export interface BindDeps {
@@ -42,13 +42,26 @@ export async function bindSessionFromWatch(
     const entries = await readEntriesFn();
     const owner = entries.find((e) => e.sessionId === sessionId);
     if (owner) return owner.ptyId;
-    // Fast-path skip: no unbound entry for this provider at all → nothing
-    // to bind, so avoid the scanProjects walk on every touch storm.
-    if (!entries.some((e) => e.provider === provider && !e.sessionId)) return null;
+    // Fast-path skip: nothing of this provider runs → nothing to bind, so avoid
+    // the scanProjects walk on every touch storm.
+    if (!entries.some((e) => e.provider === provider && !e.endedAt)) return null;
 
     const providers = await providersFn();
     const p = providers.find((pr) => pr.id === provider);
     if (!p) return null;
+
+    // After /clear a terminal goes on in a new conversation. Two agents in one folder can't be told apart.
+    if (await p.startedByClear?.(projectId, sessionId)) {
+      const sessions = await p.listSessions(projectId);
+      const now = sessions.find((s) => s.id === sessionId);
+      const here = entries.filter((e) => e.provider === provider && !e.endedAt && !!now && e.cwd === now.cwd);
+      const old = here.length === 1 ? sessions.find((s) => s.id === here[0].sessionId) : undefined;
+      if (old && now && (now.startedAt ?? 0) >= (old.startedAt ?? Infinity)) {
+        await moveSession(old.id, sessionId);
+        return here[0].ptyId;
+      }
+    }
+    if (!entries.some((e) => e.provider === provider && !e.sessionId)) return null;
     const projects = await p.scanProjects();
     const project = projects.find((pj) => pj.id === projectId);
     if (!project) return null;

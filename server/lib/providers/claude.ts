@@ -209,6 +209,21 @@ export class ClaudeProvider implements AgentProvider {
     return file ? tailCtx(file, windowForModel) : null;
   }
 
+  // Seen in transcripts of 2.1.335 to 2.1.339: the command is a user record within the first 11.
+  async startedByClear(projectId: string, sessionId: string): Promise<boolean> {
+    const file = await this.sessionFile(projectId, sessionId);
+    if (!file) return false;
+    const { lines } = await readForward(file, 0, 256 * 1024);
+    return lines.slice(0, 30).some((line) => {
+      try {
+        const { type, message } = JSON.parse(line);
+        return type === 'user' && typeof message?.content === 'string' && message.content.trimStart().startsWith('<command-name>/clear<');
+      } catch {
+        return false;
+      }
+    });
+  }
+
   async activity(projectId: string, sessionId: string): Promise<ActivityItem[]> {
     const file = await this.sessionFile(projectId, sessionId);
     return file ? readActivity(file, claudeActivity) : [];

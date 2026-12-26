@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, readdir, rename, realpath, stat } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, rename, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -207,8 +207,11 @@ async function preserveIgnoredFiles(project: string, dir: string, files: string[
   await ensureSeshmuxIgnored(project);
   const dest = path.join(project, '.seshmux', 'leftovers', path.basename(dir));
   const failed: string[] = [];
+  let moved = false;
   for (const rel of files) {
     const from = path.join(dir, rel);
+    if (await sameFile(from, path.join(project, rel))) continue; // a copy, such as from copyIncluded
+    moved = true;
     const to = path.join(dest, rel);
     await mkdir(path.dirname(to), { recursive: true });
     try {
@@ -234,7 +237,38 @@ async function preserveIgnoredFiles(project: string, dir: string, files: string[
         `move the file(s) out of ${dir} by hand and retry`,
     );
   }
-  return dest;
+  return moved ? dest : null;
+}
+
+/** Whether both are plain files with the same content. False when that can't be read. */
+async function sameFile(a: string, b: string): Promise<boolean> {
+  try {
+    const [x, y] = await Promise.all([lstat(a), lstat(b)]);
+    if (!x.isFile() || !y.isFile() || x.size !== y.size) return false;
+    const [p, q] = await Promise.all([readFile(a), readFile(b)]);
+    return p.equals(q);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Copies the ignored files that the project's .worktreeinclude names (gitignore syntax, the same
+ * file Claude Code reads), such as .env, into a new worktree. Without that file nothing is copied:
+ * the user decides which secrets an agent gets. Tracked files and links are never copied.
+ */
+async function copyIncluded(project: string, dir: string): Promise<void> {
+  const list = path.join(project, '.worktreeinclude');
+  if (!(await lstat(list).then((s) => s.isFile(), () => false))) return;
+  const ignored = async (from: string) =>
+    (await git(project, ['ls-files', '-z', '--others', '--ignored', from])).split('\0').filter(Boolean);
+  const all = new Set(await ignored('--exclude-standard'));
+  for (const rel of (await ignored(`--exclude-from=${list}`)).filter((f) => all.has(f))) {
+    const from = path.join(project, rel);
+    if (!(await lstat(from)).isFile()) continue;
+    await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+    await cp(from, path.join(dir, rel), { force: false });
+  }
 }
 
 /**
@@ -246,7 +280,10 @@ async function preserveIgnoredFiles(project: string, dir: string, files: string[
  * must not fire — `git worktree remove` cleans up such a record happily, and throwing here
  * wedged that cleanup behind a "spawn git ENOENT" 500 (R7-3).
  *
- * `-unormal` is passed EXPLICITLY: `--ignored` (=traditional) only collapses an ignored
+ * `--ignored=matching`, because the default also collapses a new folder that only HOLDS ignored files
+ * (`app/` for app/.env.local), which then looked rebuildable and was deleted.
+ *
+ * `-unormal` is passed EXPLICITLY: `--ignored` only collapses an ignored
  * directory to `node_modules/` under normal untracked-mode, and a user with a global
  * `status.showUntrackedFiles=all` would otherwise see every file inside it listed individually
  * — making every workspace with node_modules unmergeable (R7-2).
@@ -262,7 +299,7 @@ async function worktreeState(dir: string): Promise<{
   // non-ASCII/quote/backslash/tab (core.quotepath) — the quoted literal then never resolved
   // on disk, preserveIgnoredFiles' rename+copy both ENOENT'd, and the force-remove destroyed
   // the real file while reporting the leftovers dir. -z emits the raw bytes.
-  const out = await git(dir, ['status', '--porcelain', '-z', '--ignored', '-unormal']);
+  const out = await git(dir, ['status', '--porcelain', '-z', '--ignored=matching', '-unormal']);
   let trackedDirty = false;
   const untrackedFiles: string[] = [];
   const ignoredFiles: string[] = [];
@@ -428,6 +465,8 @@ async function createOne(
   // Append under the lock against a FRESH read — `existing` above is now stale (the git work
   // took time, and a concurrent create() may have landed its own record meanwhile).
   await update((records) => ({ records: [...records, record], result: undefined }));
+  // The worktree works without them, so a failure must not lose it.
+  await copyIncluded(repoPath, realDir).catch((e) => console.error('[seshmux] could not copy the files of .worktreeinclude:', e));
   return { dir: realDir, branch };
 }
 
@@ -650,6 +689,10 @@ export async function remove(
     // `worktree remove` deletes ignored files too, even without --force (R6-1). A vanished
     // worktree (state null) has nothing to lose — remove still cleans up the record (R7-3).
     const state = await worktreeState(dir);
+    // git would refuse it too, but only after the ignored files were moved away.
+    if (state && (state.trackedDirty || state.untracked > 0)) {
+      throw new Error('workspace has uncommitted changes: commit or remove them first');
+    }
     if (state) leftovers = await preserveIgnoredFiles(record.project, dir, state.ignoredFiles);
     await git(record.project, ['worktree', 'remove', dir]);
   } else {

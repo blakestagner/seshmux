@@ -116,6 +116,36 @@ describe('workspaces.create', () => {
   });
 });
 
+describe('.worktreeinclude', () => {
+  it('copies only ignored files it names, and finishing leaves no second copy of them', async () => {
+    writeFileSync(join(repo, '.gitignore'), '.env*\nsecret.key\nnode_modules/\n');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env*\nREADME.md\nplain.txt\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'ignore']);
+    mkdirSync(join(repo, 'app'));
+    for (const f of ['.env', 'app/.env.local', 'secret.key', 'plain.txt']) writeFileSync(join(repo, f), f);
+    symlinkSync(join(repo, 'secret.key'), join(repo, '.env.link'));
+
+    const { dir } = await ws.create(repo);
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toBe('.env');
+    expect(existsSync(join(dir, 'app/.env.local'))).toBe(true);
+    for (const f of ['secret.key', 'plain.txt', '.env.link']) expect(existsSync(join(dir, f))).toBe(false);
+    expect(await ws.dirtyCount(dir)).toBe(0);
+
+    writeFileSync(join(dir, 'app/.env.local'), 'changed');
+    const { leftovers } = await ws.remove(dir, { mode: 'keep' });
+    expect(readFileSync(join(leftovers!, 'app/.env.local'), 'utf8')).toBe('changed');
+    expect(existsSync(join(leftovers!, '.env'))).toBe(false);
+  });
+
+  it('copies nothing without that file', async () => {
+    writeFileSync(join(repo, '.gitignore'), '.env\n');
+    writeFileSync(join(repo, '.env'), 'x');
+    const { dir } = await ws.create(repo);
+    expect(existsSync(join(dir, '.env'))).toBe(false);
+  });
+});
+
 describe('workspaces.dirtyCount', () => {
   it('counts modified files in the worktree', async () => {
     const ws = await freshWorkspaces();
