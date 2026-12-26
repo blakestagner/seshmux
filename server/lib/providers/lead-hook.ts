@@ -9,6 +9,7 @@ import { NO_ADVISOR, put } from './scope-hook';
 
 export const LEAD_HOOK_SCRIPT = `// seshmux: argv[2] = where the session id goes, argv[3] = the project's notes.
 const fs = require('node:fs');
+const path = require('node:path');
 
 let sessionId;
 try {
@@ -20,8 +21,12 @@ try {
 }
 let notes = '';
 try {
-  // Not through a link, as with every file in .seshmux.
-  if (fs.lstatSync(process.argv[3]).isFile()) notes = fs.readFileSync(process.argv[3], 'utf8').trim().slice(0, 8000);
+  // Not through a link, neither the file nor its folder, as with every file in .seshmux.
+  if (fs.lstatSync(path.dirname(process.argv[3])).isDirectory() && fs.lstatSync(process.argv[3]).isFile()) {
+    const fd = fs.openSync(process.argv[3], 'r');
+    const buf = Buffer.alloc(32000);
+    notes = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)).trim().slice(0, 8000);
+  }
 } catch {
   // none yet
 }

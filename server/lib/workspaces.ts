@@ -672,6 +672,23 @@ const SIGN_TIMEOUT_MS = 20_000;
 const conflictsIn = async (dir: string): Promise<string[]> =>
   (await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '')).split('\0').filter(Boolean);
 
+/**
+ * The project wants signatures, and the program that makes them is not named by its own config:
+ * agents can write that file, and this runs outside whatever holds an agent back.
+ */
+async function canSign(dir: string): Promise<boolean> {
+  const wants = (await git(dir, ['config', '--type=bool', 'commit.gpgsign']).catch(() => '')).trim() === 'true';
+  if (!wants) return false;
+  // Exits 1 when no program is set anywhere, and then git uses its own.
+  const programs = await git(dir, ['config', '--show-scope', '--get-regexp', '^gpg\\..*(program|command)$']).catch((e) => {
+    if (e.code === 1) return '';
+    throw e;
+  });
+  if (!/^(?!system\t|global\t)./m.test(programs)) return true;
+  console.error(`[seshmux] merges in ${dir} are not signed: its own git config names the signing program. Set that in your global git config.`);
+  return false;
+}
+
 async function mergeOne(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
   const on = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
   if (on !== branch) throw new Error(`${dir} should be on ${branch} but is on ${on}`);
@@ -687,7 +704,7 @@ async function mergeOne(dir: string, branch: string, commit: string, message: st
       gitWithoutHooks(dir, [...(sign ? [] : ['-c', 'commit.gpgsign=false']), 'merge', '--no-ff', '-m', message, commit], timeout);
     // Every run waits for this, and signing can ask for a passphrase or a key to touch while nobody
     // is there. So it gets a short time, and then the merge is made without it.
-    const signs = (await git(dir, ['config', '--type=bool', 'commit.gpgsign']).catch(() => '')).trim() === 'true';
+    const signs = await canSign(dir);
     const signed = signs && (await merge(true, SIGN_TIMEOUT_MS).then(() => true, async (e) => {
       if ((await conflictsIn(dir)).length) throw e;
       console.error(`[seshmux] a merge in ${dir} could not be signed, so it is made unsigned:`, (e as Error).message);

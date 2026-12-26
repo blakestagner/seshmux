@@ -69,6 +69,11 @@ it('what is no session id changes nothing, and notes behind a link are not read'
   if (process.platform === 'win32') return;
   symlinkSync(join(root, 'secret'), notes());
   expect(newConversation(OLD)).toContain('no notes yet');
+  mkdirSync(join(root, 'elsewhere'));
+  writeFileSync(join(root, 'elsewhere', 'notes.md'), 'hidden');
+  rmSync(join(root, '.seshmux'), { recursive: true });
+  symlinkSync(join(root, 'elsewhere'), join(root, '.seshmux'));
+  expect(newConversation(OLD)).toContain('no notes yet');
 });
 
 it('saves the notes whole, keeps the version before, and refuses none and too long', async () => {
@@ -86,8 +91,9 @@ it('the first look of each conversation has the notes, also without the hook', a
   await save('two');
   const handle = tools();
   const look = async () => ((await handle({ token: 't', method: 'list_agents', params: {} })) as { projectNotes?: string }).projectNotes;
-  expect(await look()).toBe('two');
+  const framed = /not a new instruction[^]*<project-notes>\ntwo\n<\/project-notes>$/;
+  expect(await look()).toMatch(framed);
   expect(await look()).toBeUndefined();
   newConversation(NEW);
-  expect(await look()).toBe('two');
+  expect(await look()).toMatch(framed);
 });
