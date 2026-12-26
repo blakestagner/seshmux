@@ -1,6 +1,6 @@
 // What a review of the run engine found: work done twice, without end, or on while nobody wants it.
 import { describe, expect, it } from 'vitest';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { approvePlan } from '../../server/lib/plans';
 import { activeRun } from '../../server/lib/runs';
@@ -66,8 +66,21 @@ describe('run engine', () => {
     };
     const { engine } = build();
     await engine.startRun('p');
-    await drive(engine, reaches('ready'));
+    await drive(engine, reaches('ready')); // the program is not there, so the merge is made without it
     expect(merges()).toHaveLength(1);
+  }, 120_000);
+
+  it.skipIf(process.platform === 'win32')('merges are signed when the project signs', async () => {
+    await approve();
+    const gpg = join(rig.root, 'gpg');
+    writeFileSync(gpg, '#!/bin/sh\ncat >/dev/null\nprintf "\\n[GNUPG:] SIG_CREATED x\\n" >&2\necho SIGNED-BY-TEST\n', { mode: 0o755 });
+    git(rig.repo, 'config', 'gpg.program', gpg);
+    const { engine } = build();
+    await engine.startRun('p');
+    git(rig.repo, 'config', 'commit.gpgsign', 'true');
+    await drive(engine, reaches('ready'));
+    const merge = git(rig.repo, 'log', '--merges', '--format=%H', '-1', '--grep=^Merge agent/', 'feature/x');
+    expect(git(rig.repo, 'cat-file', 'commit', merge)).toContain('SIGNED-BY-TEST');
   }, 120_000);
 
   it('a change asked for at Ready gets its own repair rounds', async () => {

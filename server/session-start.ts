@@ -10,12 +10,13 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dial } from './daemon-client';
 import { addEntry } from './lib/live-ledger';
-import { LEAD_SERVER, listLeads, writeLeadConfig } from './lib/leads';
+import { LEAD_SERVER, leadSessionFile, listLeads, writeLeadConfig } from './lib/leads';
 import { checkRunFolder } from './lib/run-folder';
 import { writeScopeFor } from './lib/file-scope';
 import { whichBin } from './lib/which';
 import { getProviders } from './lib/providers/types';
-import { encodeProjectId } from './lib/store/scan';
+import { NOTES_FILE } from './lib/git-stats';
+import { derivedWorkspaceParent, encodeProjectId, worktreeParent } from './lib/store/scan';
 import type { ProviderId } from './lib/providers/types';
 import { detectEnv } from './lib/detect';
 
@@ -173,6 +174,14 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
     args = provider.commands.withoutEditing(args); // what it changed itself would skip the review and the checks
   }
   if (model) args = provider.commands.withModel(args, model);
+  if (leadToken && provider.commands.withLeadNotes) {
+    const repo = derivedWorkspaceParent(projectPath) ?? (await worktreeParent(projectPath)) ?? projectPath;
+    try {
+      args = provider.commands.withLeadNotes(args, leadSessionFile(leadToken), path.join(repo, '.seshmux', NOTES_FILE));
+    } catch (e) {
+      console.error('[seshmux] the lead does not get its notes by itself:', e); // list_agents still has them
+    }
+  }
   if (noSubagents) args = provider.commands.withoutSubagents(args);
   if (inRun && !leadToken && provider.commands.withFileScope) {
     try {

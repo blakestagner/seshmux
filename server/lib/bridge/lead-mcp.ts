@@ -23,6 +23,7 @@ export const INSTRUCTIONS = `You are the lead agent for this project in seshmux.
 - After a stage, or when an agent is blocked, seshmux asks you to call decide_stage. Read list_agents first. Decide only inside the approved plan, and pass anything about scope, models, limits or the user's own decisions on in forUser. You can accept a reviewer's finding with a reason, but never a failed check, or a data or security finding. An agent can't get files it does not own: send that work to their owner with sendTo, or ask the user in forUser and name the file with its path. Your answers reach only the blocked agents.
 - start_agent only suggests an agent: it waits until the user presses Start. Agents that run at the same time must not edit the same file. Pass ids in after when work builds on other work.
 - Outside a run: when an agent says it is finished, not merely idle, call review_agent. Problems go back to it, up to 3 times. message_agent works only there, while an agent you suggested is idle. During a run only seshmux talks to the agents.
+- The project's notes (.seshmux/notes.md) carry the project from one conversation to the next. You get them at the start of each, and only you keep them up to date, with save_notes: after each decision of the user, and when work starts or ends.
 - list_agents shows the plan, the run and every agent. Call it first when you are resumed, and before you plan: its first answer has what earlier runs recorded, in earlierRuns. The full file is .seshmux/lessons.md. Pass waitSec to wait for a change.
 - Send back specific problems: the file, what you expected and what you saw. If the same problem comes back twice, change the approach or ask the user. An idle agent is not a finished one: read its result against its checks.`;
 
@@ -179,6 +180,15 @@ export function createLeadMcpServer(
       inputSchema: { id: z.string().describe('The id from list_agents.'), message: z.string() },
     },
     (args) => run('message_agent', args),
+  );
+  server.registerTool(
+    'save_notes',
+    {
+      description:
+        "Replace the project's notes, .seshmux/notes.md. They are all that a new conversation of yours gets, also after /clear, so write what it needs to go on: what the user is building and why, their decisions and preferences with the reason, what is done, what is in progress and what comes next, and what went wrong before. Not what list_agents shows, what the code says, or any password or key. Save after the user decides something, when work starts or ends, and before a long conversation ends. Send all of it each time, with what is outdated removed.",
+      inputSchema: { notes: z.string().describe('The whole text, at most 8000 characters.') },
+    },
+    (args) => run('save_notes', args),
   );
   server.registerTool(
     'review_agent',

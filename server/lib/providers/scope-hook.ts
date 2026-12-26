@@ -63,7 +63,7 @@ try {
 `;
 
 // Whole, and only when it changed, because an agent may be reading it.
-function put(file: string, text: string): void {
+export function put(file: string, text: string): void {
   try {
     if (readFileSync(file, 'utf8') === text) return;
   } catch {

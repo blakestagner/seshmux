@@ -48,7 +48,7 @@ import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 import { defaultResolveSessionForCwd } from './term';
 import { agentFileDiff } from '../lib/agent-work';
 import { agentDetails, agentNumbers, defaultDetailDeps, type DetailDeps } from '../lib/agent-details';
-import { readSeshmuxFile } from '../lib/git-stats';
+import { NOTES_FILE, readSeshmuxFile } from '../lib/git-stats';
 
 export interface TaskRouteDeps {
   onChanged?: () => void;
@@ -282,7 +282,13 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const repo = await resolveRepo(projectId);
     if (!repo) return reply.code(404).send({ error: 'No such project' });
     const text = await readSeshmuxFile(repo, 'lessons.md');
-    return { text: text ? text.slice(0, LESSONS_MAX) : null, path: path.join(repo, '.seshmux', 'lessons.md') };
+    const notes = await readSeshmuxFile(repo, NOTES_FILE);
+    return {
+      text: text ? text.slice(0, LESSONS_MAX) : null,
+      path: path.join(repo, '.seshmux', 'lessons.md'),
+      notes: notes ? notes.slice(0, LESSONS_MAX) : null,
+      notesPath: path.join(repo, '.seshmux', NOTES_FILE),
+    };
   });
 
   f.get('/api/models', async () => {

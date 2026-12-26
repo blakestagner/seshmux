@@ -1101,8 +1101,8 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
                   </Button>
                 ) : null}
                 {projects.some((p) => p.id === board.id) ? renderPlan(board) : null}
-                <Button variant="link" title="What earlier runs recorded in this project" onClick={() => setLessonsFor(board)}>
-                  Lessons
+                <Button variant="link" title="What the lead goes on from, and what earlier runs recorded" onClick={() => setLessonsFor(board)}>
+                  Notes and lessons
                 </Button>
               </span>
               {ran ? <span className={styles.ran} title="Since the run started">{ran}</span> : null}

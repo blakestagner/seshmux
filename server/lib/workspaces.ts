@@ -667,6 +667,10 @@ export function mergeInto(dir: string, branch: string, commit: string, message: 
 }
 
 const MERGE_TIMEOUT_MS = 2 * 60_000;
+const SIGN_TIMEOUT_MS = 20_000;
+
+const conflictsIn = async (dir: string): Promise<string[]> =>
+  (await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '')).split('\0').filter(Boolean);
 
 async function mergeOne(dir: string, branch: string, commit: string, message: string): Promise<string[]> {
   const on = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
@@ -679,14 +683,22 @@ async function mergeOne(dir: string, branch: string, commit: string, message: st
     throw new Error(`The shared branch has uncommitted changes. Commit or undo them in ${dir} first.`);
   }
   try {
-    // Every run waits for this. So it is not signed, which can ask for a passphrase or a key to touch
-    // while nobody is there, and it may not hang either.
-    await gitWithoutHooks(dir, ['-c', 'commit.gpgsign=false', 'merge', '--no-ff', '-m', message, commit], MERGE_TIMEOUT_MS);
+    const merge = (sign: boolean, timeout: number) =>
+      gitWithoutHooks(dir, [...(sign ? [] : ['-c', 'commit.gpgsign=false']), 'merge', '--no-ff', '-m', message, commit], timeout);
+    // Every run waits for this, and signing can ask for a passphrase or a key to touch while nobody
+    // is there. So it gets a short time, and then the merge is made without it.
+    const signs = (await git(dir, ['config', '--type=bool', 'commit.gpgsign']).catch(() => '')).trim() === 'true';
+    const signed = signs && (await merge(true, SIGN_TIMEOUT_MS).then(() => true, async (e) => {
+      if ((await conflictsIn(dir)).length) throw e;
+      console.error(`[seshmux] a merge in ${dir} could not be signed, so it is made unsigned:`, (e as Error).message);
+      await gitWithoutHooks(dir, ['merge', '--abort']).catch(() => {});
+      return false;
+    }));
+    if (!signed) await merge(false, MERGE_TIMEOUT_MS);
     return [];
   } catch (e) {
-    const files = await git(dir, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '');
+    const conflicts = await conflictsIn(dir);
     await gitWithoutHooks(dir, ['merge', '--abort']).catch(() => {}); // fails when the merge never began
-    const conflicts = files.split('\0').filter(Boolean);
     if ((e as { killed?: boolean }).killed) throw new Error(`git merge did not finish within ${MERGE_TIMEOUT_MS / 60_000} minutes in ${dir}`);
     if (!conflicts.length) throw e;
     return conflicts;

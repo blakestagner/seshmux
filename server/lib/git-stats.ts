@@ -340,6 +340,10 @@ export async function checkSeshmuxFolder(repo: string): Promise<void> {
 
 const SESHMUX_FILE_MAX = 1024 * 1024;
 
+/** What a project's lead keeps for its next conversation. */
+export const NOTES_FILE = 'notes.md';
+export const NOTES_MAX = 8000; // Claude Code passes on at most 10,000 characters from a hook
+
 /** The text of a file directly in .seshmux, up to 1 MB. Empty when it is missing or reached through a link.
  *  Throws a StoreReadError when too many files are open. */
 export async function readSeshmuxFile(repo: string, name: string): Promise<string> {

@@ -36,6 +36,7 @@ import {
   refreshHookScript,
   uninstallHooks,
 } from './status-hooks';
+import { writeLeadHook } from './lead-hook';
 import { NO_ADVISOR, writeScopeHook } from './scope-hook';
 
 const NO_ADVISOR_FLAG = `--settings=${JSON.stringify({ env: NO_ADVISOR })}`;
@@ -256,6 +257,11 @@ export class ClaudeProvider implements AgentProvider {
     withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit'),
     // One --settings only: the scope's file carries what withModel's did.
     withFileScope: ([bin, ...rest], scopeFile) => [bin, `--settings=${writeScopeHook(scopeFile)}`, ...rest.filter((a) => a !== NO_ADVISOR_FLAG)],
+    withLeadNotes: ([bin, ...rest], sessionFile, notesFile) => [
+      bin,
+      `--settings=${writeLeadHook(sessionFile, notesFile, rest.includes(NO_ADVISOR_FLAG))}`,
+      ...rest.filter((a) => a !== NO_ADVISOR_FLAG),
+    ],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.

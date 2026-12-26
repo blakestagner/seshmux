@@ -584,8 +584,8 @@ export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number;
 export function getAgentNumbers(): Promise<AgentNumbers> {
   return req('/api/tasks/numbers');
 }
-/** What earlier runs recorded for a project: the text of its .seshmux/lessons.md, null when there is none. */
-export function getLessons(projectId: string): Promise<{ text: string | null; path: string }> {
+/** The lead's notes and what earlier runs recorded: .seshmux/notes.md and lessons.md, null when there is none. */
+export function getLessons(projectId: string): Promise<{ text: string | null; path: string; notes: string | null; notesPath: string }> {
   return req(`/api/lessons?project=${encodeURIComponent(projectId)}`);
 }
 
