@@ -91,6 +91,20 @@ describe('the file scope hook', () => {
     }
   });
 
+  it('refuses the other checkouts of the project, by any path', () => {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir });
+    git('commit', '-q', '--allow-empty', '-m', 'x');
+    const other = path.join(root, 'other tree');
+    git('worktree', 'add', '-q', '--detach', other);
+    try {
+      expect(refused(path.join(other, 'src', 'a', 'x.ts'))).toContain('another checkout of this project');
+      expect(refused('../other tree/README.md')).toContain('another checkout');
+      expect(refused(path.join(root, 'notes.md'))).toBeNull(); // in no checkout
+    } finally {
+      git('worktree', 'remove', '--force', other);
+    }
+  });
+
   it('fails open', () => {
     const file = path.join(dir, 'package.json');
     const bad = path.join(root, 'bad.json');

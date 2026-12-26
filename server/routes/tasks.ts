@@ -33,6 +33,7 @@ import { runBrief } from '../lib/run-prompts';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
 import type * as workspaces from '../lib/workspaces';
+import { unsignedMerges } from '../lib/workspaces';
 import { approvePlan, approvedContract, listPlans, type PlanDeps } from '../lib/plans';
 import { createStarter, StartError } from '../lib/task-start';
 import { startSession } from '../session-start';
@@ -249,7 +250,13 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       return { ...t, acceptReview: run && key ? acceptance(run, key, t.review, !!t.reviewStale) : undefined };
     });
     const withScripts = runs.map(async (r) =>
-      r.status === 'stopped' ? r : { ...r, notChecked: await notChecked(r.dir, r.commands ?? []) },
+      r.status === 'stopped'
+        ? r
+        : {
+            ...r,
+            notChecked: await notChecked(r.dir, r.commands ?? []),
+            unsigned: (r.status === 'ready' && (await unsignedMerges(r.dir, r.startCommit))) || undefined,
+          },
     );
     return { tasks: withAcceptance, leads, plans, runs: await Promise.all(withScripts) };
   });

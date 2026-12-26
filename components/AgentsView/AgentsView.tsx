@@ -91,7 +91,7 @@ import BranchLabel from '../ui/BranchLabel/BranchLabel';
 import styles from './AgentsView.module.scss';
 
 const COLUMNS: { id: KanbanColumn; label: string }[] = [
-  { id: 'queued', label: 'Queued' },
+  { id: 'queued', label: 'Queued or idle' },
   { id: 'working', label: 'Working' },
   { id: 'checks', label: 'Checks' },
   { id: 'review', label: 'Review' },

@@ -619,7 +619,7 @@ function AppShell() {
           // equals any project.path (folded into the parent), so the path match alone
           // left the tab keyed on a raw cwd that no bridge/session lookup understands.
           const proj = projects.find((p) => p.id === s.projectId) ?? projects.find((p) => p.path === s.cwd);
-          const label = agentLabel(proj?.name ?? s.cwd.split('/').filter(Boolean).pop() ?? 'session', s, tasks, leads);
+          const label = agentLabel(proj?.name ?? s.cwd.split(/[\\/]/).filter(Boolean).pop() ?? 'session', s, tasks, leads);
           dispatch({
             type: 'openTerm',
             ptyId: s.ptyId,

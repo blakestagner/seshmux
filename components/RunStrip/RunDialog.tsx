@@ -314,6 +314,11 @@ export default function RunDialog({ ask, run, projectName, tasks, offline, lead,
             ) : (
               <div>Only the checks above ran. Whether anything else works, such as a build they don&apos;t include, is not known.</div>
             )}
+            {run.unsigned ? (
+              <div>
+                <span className={styles.warn}>Not signed:</span> {run.unsigned} {run.unsigned === 1 ? 'merge' : 'merges'} on this branch, although the project signs its commits. The signing program did not answer. A repository that requires signatures refuses them.
+              </div>
+            ) : null}
             {run.defects.length ? <Defects run={run} tasks={tasks} defects={run.defects} /> : null}
             {leftovers.accepted.length ? (
               <ul className={styles.list}>

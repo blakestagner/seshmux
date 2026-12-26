@@ -140,7 +140,7 @@ export function createAgentSteps(deps: AgentStepDeps) {
     spoken.set(task.id, Date.now());
     idleSince.delete(task.id);
     return (now) => {
-      if (now.agents[key]?.message === text) Object.assign(now.agents[key], { message: undefined, waitsFor: undefined });
+      if (now.agents[key]?.message === text) Object.assign(now.agents[key], { message: undefined, waitsFor: undefined, reopened: undefined });
     };
   }
 
@@ -255,7 +255,11 @@ export function createAgentSteps(deps: AgentStepDeps) {
         if (task.state === 'done') await store.updateTask(task.id, { state: 'started' });
         if (!ptyId) {
           if (state.relaunch) return want(() => startAgent(run, key, task, undefined), true);
-          if (since(closedSince, task.id) >= graceMs) state.stuck = CLOSED;
+          if (since(closedSince, task.id) < graceMs) return null;
+          // Closed after its work was done, as by a reboot, and now there is more for it. A reminder
+          // is not more: that one closed while it worked, and the user may have meant it.
+          if (state.message && !state.reminded && !state.reopened) Object.assign(state, { relaunch: true, reopened: true });
+          else state.stuck = CLOSED;
           return null;
         }
         closedSince.delete(task.id);

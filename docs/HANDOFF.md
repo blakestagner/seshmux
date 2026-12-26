@@ -118,7 +118,9 @@ Runs:
 - A lead over 100k tokens is told to `/compact` before the engine asks it something (`LEAD_COMPACT_AT`), once per question. It can still pass 100k while it answers, or between questions when the user talks to it. Text the user left unsent in the lead's input is sent together with the command, as with any prompt. Not tried with a real `/compact`.
 - A review starts again from the beginning after a server restart.
 - Files the user lets an agent change stay allowed until the run ends.
-- The engine's own merges are signed when `commit.gpgsign` is on. When that fails or takes over 20 seconds (a passphrase, a key to touch), the merge is made unsigned and only the server log says so. A signing program named in the repository's own config is ignored in every merge seshmux makes, because agents can write that file: it has to be in the global config. A repository that requires signed commits then refuses the branch.
+- The scope hook refuses edits in every checkout of the project but the agent's own, also by absolute path. An edit with the shell is not refused, and outside its worktree the review does not see it.
+- Prices in `store/usage.ts` are typed in by hand (2026-12-26). They leave out fast mode and data residency.
+- The engine's own merges are signed when `commit.gpgsign` is on. When that fails or takes over 20 seconds (a passphrase, a key to touch), the merge is made unsigned and the run says so at Ready. A signing program named in the repository's own config is ignored in every merge seshmux makes, because agents can write that file: it has to be in the global config. A repository that requires signed commits then refuses the branch.
 - The lead can send one stage back 3 times, plus the extra rounds the user allows; then the user is asked. A change of the plan, a change asked for at Ready and commits the user keeps give the run its repair rounds again.
 - After Stop, starting the same plan again takes over the merged agents whose role, goal, checks and files are the same. Everything else is done anew.
 - Stop ends the check command that runs. A server that is killed hard leaves its check commands running.
@@ -141,7 +143,6 @@ Runs:
 - Plans with agents need git 2.38 or newer, for `git merge-tree --write-tree`. An older git is refused when the run starts.
 - Only one server per config folder acts on runs, reviews and queued tasks. Another one, such as a dev server beside the installed app, refuses plans and run actions with a message, and takes over when the first one stops.
 - If the user keeps outside commits and the plan has no reviewers, nobody reviews them. The question says so.
-- The file scope hook only looks inside the agent's own worktree. An edit with an absolute path into the user's main checkout is not refused, and the review does not see it.
 - With `autoFix`, the policy also takes the lead's recommended repair for a `data` finding. The agent is told to make what the reviewer expected true, and the recheck judges by that. Security findings, and whatever comes back after a finding of the security reviewer, always go to the user.
 - A Claude session that seshmux starts with a chosen model gets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` through `--settings`, so the CLI's advisor tool can't bring in a stronger model than the plan allows. A session on the CLI default keeps the user's advisor. Sessions opened before this change keep it until they are reopened.
 - Claude Code cuts an MCP server's instructions at 4,096 characters. The lead's are kept under that by a test; before 2.1.296 the limit was 2,048, so an older CLI loses the second half.
@@ -155,11 +156,9 @@ Tasks and sessions:
 - Two Codex agents started in one folder can be swapped if the older one is prompted first.
 - After `/clear`, a tab stays on the old session until reload. Reload doesn't fix it if another Claude agent shares the folder. A newer session is only followed if it began after the tab's own went quiet, so an agent in a plain terminal in the same folder is normally not mistaken for it.
 - `createCodexLineParser` doesn't read the `item_completed` records Codex 0.174 writes.
-- On Windows, a restored tab with no known project shows its full path (`split('/')` in `app/page.tsx`).
 - **Send goal** has only been tested with a fake agent.
 - The question layout of Claude's multiple-choice prompt is only tested with a hand-written screen. A Codex agent that quotes a question may show as waiting after a server restart.
 - After a server restart or a page reload, idle agents can show as working for some seconds, until their screen was read.
-- The cost estimate in `store/usage.ts` uses one price per model family and is out of date for the 5.5 models (too high, for small Haiku prompts about ten times).
 - A page that is older than the server offers a reload, but only in the installed app, and only for tabs opened after this is installed. Not tried with a real update: do that in the release check, with a second tab open.
 
 ### Testing notes

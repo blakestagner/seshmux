@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { approvePlan } from '../../server/lib/plans';
 import { activeRun } from '../../server/lib/runs';
+import { unsignedMerges } from '../../server/lib/workspaces';
 import { listTasks } from '../../server/lib/tasks';
 import { agent, approve, build, commit, drive, git, merges, reaches, rig, run, spec } from '../helpers/run-rig';
 
@@ -67,6 +68,8 @@ describe('run engine', () => {
     const { engine } = build();
     await engine.startRun('p');
     await drive(engine, reaches('ready')); // the program is not there, so the merge is made without it
+    const { dir, startCommit } = await run();
+    expect(await unsignedMerges(dir, startCommit)).toBe(1);
     expect(merges()).toHaveLength(1);
   }, 120_000);
 
@@ -92,6 +95,8 @@ describe('run engine', () => {
     vi.unstubAllEnvs();
     const [second, first] = git(rig.repo, 'log', '--merges', '--format=%H', '--grep=^Merge agent/', 'feature/x').split('\n');
     for (const merge of [first, second]) expect(git(rig.repo, 'cat-file', 'commit', merge)).toContain('SIGNED-BY-TEST');
+    const { dir, startCommit } = await run();
+    expect(await unsignedMerges(dir, startCommit)).toBe(0);
     expect(existsSync(`${evil}-ran`)).toBe(false);
   }, 120_000);
 

@@ -25,6 +25,22 @@ function real(file) {
     return path.join(real(up), path.basename(file));
   }
 }
+const refuse = (permissionDecisionReason) =>
+  process.stdout.write(
+    JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason } }),
+  );
+function inProject(file, root) {
+  const { stdout } = spawnSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: root, encoding: 'utf8', windowsHide: true });
+  return (stdout || '').split('\\0').some((line) => {
+    if (!line.startsWith('worktree ')) return false;
+    try {
+      const rel = path.relative(real(line.slice(9)), file);
+      return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+    } catch {
+      return false; // its folder is gone
+    }
+  });
+}
 const isOwned = (file, owns) => owns.some((own) => file === own || file.startsWith(own + '/'));
 
 try {
@@ -35,6 +51,10 @@ try {
   const rel = path.relative(root, real(path.resolve(input.cwd || dir, target)));
   const file = rel.split(path.sep).join('/');
   const outside = rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+  // Outside its own folder, only the other checkouts of this project are off limits: the user's own,
+  // the shared branch and those of other agents. The review sees none of them.
+  const elsewhere = outside && inProject(real(path.resolve(input.cwd || dir, target)), root);
+  if (elsewhere) refuse('Refused by seshmux: ' + target + ' is in another checkout of this project. Work only in ' + root + ', where you have the same files.');
   if (
     !outside &&
     !file.startsWith('.seshmux/') && // its report goes there
@@ -43,18 +63,11 @@ try {
     // The review only sees what git does, so an ignored file is not held back. 1 = not ignored.
     spawnSync('git', ['check-ignore', '-q', '--', file], { cwd: root, windowsHide: true }).status === 1
   ) {
-    process.stdout.write(
-      JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'deny',
-          permissionDecisionReason:
+    refuse(
             'Refused by seshmux: ' + file + ' is not one of your files in this run. ' +
             'Do not change it, also not with the shell. Only to undo a change of your own to it, restore it with git checkout <the commit before your change> -- <file>. If your work needs it, stop, commit what you have, and write ' +
             '.seshmux/report.json with "status":"blocked", the commit from git rev-parse HEAD, a short "summary", and in "questions" ' +
             'the path of the file and what must change in it.',
-        },
-      }),
     );
   }
 } catch {

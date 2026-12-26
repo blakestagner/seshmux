@@ -100,6 +100,7 @@ export interface AgentState {
   retried?: boolean; // it was blocked and got the lead's answer
   stuck?: string; // why it needs the user
   relaunch?: boolean;
+  reopened?: boolean; // for its message, by the run itself. Once, or one that closes at once goes on for ever
   granted?: string[]; // files of others the user lets it change
   waitsFor?: { agent: string; told: string }; // the owner of the files it needed, and what that was told
 }
