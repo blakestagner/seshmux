@@ -11,7 +11,7 @@ Read this first. It replaces the pre-build handoff (which opened with "nothing h
 | | |
 | --- | --- |
 | npm | `seshmux` — published; `npm view seshmux version` for the latest |
-| `main` | version **0.9.2** as of 2026-12-16 |
+| `main` | version **0.10.0** once #80 is merged; 0.9.2 is the last one on npm (checked 2026-12-26) |
 | Tests | `npm test` = lint:styles gate, then vitest |
 | CI | `.github/workflows/ci.yml` — ubuntu + macOS + Windows × node 20/22. Installs tmux, because the daemon's tmux-tier tests **silently SKIP** without it (a CI that gates on nothing looks green). |
 
