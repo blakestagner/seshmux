@@ -46,11 +46,13 @@ export default function WorkspaceFinishPrompt({
   onClose,
 }: WorkspaceFinishPromptProps) {
   const [confirmText, setConfirmText] = useState('');
+  // The server also asks for the confirmation when commits would be lost, which only it can tell.
   const dirty = filesChanged > 0;
+  const mustConfirm = dirty || /requires force/i.test(error ?? '');
 
   if (!open) return null;
 
-  const discardReady = !dirty || confirmText.trim().toLowerCase() === CONFIRM_WORD;
+  const discardReady = !mustConfirm || confirmText.trim().toLowerCase() === CONFIRM_WORD;
 
   if (result) {
     return (
@@ -106,13 +108,13 @@ export default function WorkspaceFinishPrompt({
             desc="deletes the branch AND the worktree — cannot be undone"
             danger
             disabled={busy || !discardReady}
-            onClick={() => onFinish('discard', dirty)}
+            onClick={() => onFinish('discard', mustConfirm)}
           />
 
-          {dirty ? (
+          {mustConfirm ? (
             <label className={styles.confirmRow}>
               <span className={styles.confirmLabel}>
-                Uncommitted changes — type “{CONFIRM_WORD}” to enable discard
+                {dirty ? 'Uncommitted changes' : 'Work on this branch only'} — type “{CONFIRM_WORD}” to enable discard
               </span>
               <TextInput value={confirmText} onChange={setConfirmText} placeholder={CONFIRM_WORD} />
             </label>

@@ -4,7 +4,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AppStateProvider, useAppState, activePair, activeTeam, shouldMarkUnviewed, shouldShowRestoreBanner, dismissalKey, type Tab } from '../lib/client/store';
 import { getProjects, getConfig, getEnv, getLive, liveIsAuthoritative, notify, resolveApproval, putConfig, getTeamMembers, getTasks, isOutdated, startScratchTerminal, killScratchTerminal, endTermSession, promoteLead, type SearchHit, type LiveSession } from '../lib/client/api';
 import { openLive, pruneDismissed, readDismissed } from '../lib/client/dismissed';
-import { agentLabel } from '../lib/client/task-board';
+import { agentLabel, boardItems } from '../lib/client/task-board';
+import { needsYou, type Need } from '../lib/client/needs-you';
+import { mergeLive, rollup } from '../lib/client/status-rollup';
+import { useBoard } from '../lib/client/use-board';
 import { readTabLayout, persistTabLayout, orderByLayout, minimizedFromLayout, type TabLayoutEntry } from '../lib/client/tab-layout';
 import { openEventsSocket } from '../lib/client/ws';
 import {
@@ -43,7 +46,7 @@ import MobileActionSheet, { type SheetItem } from '../components/MobileActionShe
 import ScratchTerminal from '../components/ScratchTerminal/ScratchTerminal';
 import EmptyComposer from '../components/EmptyComposer/EmptyComposer';
 import type { ProviderId } from '../lib/client/types';
-import { closeWarning } from '../lib/client/runs';
+import { closeWarning, currentRuns } from '../lib/client/runs';
 import ConfirmModal from '../components/ui/ConfirmModal/ConfirmModal';
 import { DetectedProvidersProvider, providersFromEnv } from '../lib/client/providers';
 import Card from '../components/ui/Card/Card';
@@ -176,6 +179,9 @@ function AppShell() {
   const [touchPings, setTouchPings] = useState<Record<string, number>>({});
   const [closing, setClosing] = useState<{ title: string; text: string; close: () => void } | null>(null);
   const [taskPing, setTaskPing] = useState(0); // a saved task changed
+  const board = useBoard(taskPing);
+  const boardRef = useRef(board);
+  boardRef.current = board;
   const [scratchpadPings, setScratchpadPings] = useState<Record<string, number>>({});
   // Bumped by {event:'memory'} — harvested, distilled, edited here, or written by an agent
   // through the `remember` MCP tool in a different process. A single counter, not a map:
@@ -311,6 +317,43 @@ function AppShell() {
   const liveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveSeqRef = useRef(0);
   // Batched: one reconnect replays a status per agent.
+  // The same list the Agents view shows.
+  const needs = needsYou(
+    boardItems(mergeLive(rollup(state.tabs).cards, live, statuses), board.tasks ?? [], board.leads, board.closedLeads),
+    board.plans,
+    currentRuns(board.allRuns, board.plans),
+    board.leads,
+    board.closedLeads,
+  );
+  const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? (id || 'Other');
+  // The board has the dialogs for these, so it is shown and then does what its own button would.
+  const [openingNeed, setOpeningNeed] = useState<Need | null>(null);
+  const openNeed = (need: Need) => {
+    setOpeningNeed(need);
+    if (isMobile) handleMobileNav('agents');
+    else dispatch({ type: 'setView', view: 'agents' });
+  };
+  // Runs and plans ask on the board only, so say it here when one starts to. A waiting terminal has its own toast.
+  const asks = needs.filter((n) => (n.runId || n.kind === 'plan') && !n.ptyId);
+  const askKey = asks.map((n) => n.id).join(' ');
+  const askedRef = useRef<Set<string> | null>(null); // null until the first load, which is no news
+  const [boardToast, setBoardToast] = useState<string[]>([]); // ids of needs
+  useEffect(() => {
+    if (!board.loads) return;
+    const fresh = askedRef.current ? asks.filter((n) => !askedRef.current!.has(n.id)) : [];
+    askedRef.current = new Set(asks.map((n) => n.id));
+    if (state.view !== 'agents' || document.hidden) setBoardToast((cur) => [...cur, ...fresh.map((n) => n.id)]);
+    if (!document.hidden || !notifyOnRef.current) return;
+    for (const n of fresh) {
+      notify(`${projectName(n.projectId)} needs you`, n.text).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askKey, board.loads]);
+  useEffect(() => {
+    if (state.view === 'agents') setBoardToast([]);
+  }, [state.view]);
+  const toastNeeds = asks.filter((n) => boardToast.includes(n.id));
+
   const refreshLive = useCallback(() => {
     if (liveTimerRef.current) return;
     liveTimerRef.current = setTimeout(() => {
@@ -532,9 +575,10 @@ function AppShell() {
     Promise.all([
       getProjects(),
       getLive().catch(() => ({ live: [] as LiveSession[], authoritative: false })),
-      getTasks().catch(() => ({ tasks: [], leads: [] })), // only for the titles
+      getTasks().catch(() => null), // for the titles, and to know the agents of the board
     ])
-      .then(([projects, liveRes, { tasks, leads }]) => {
+      .then(([projects, liveRes, saved]) => {
+        const { tasks, leads } = saved ?? { tasks: [], leads: [] };
         const { live } = liveRes;
         dispatch({ type: 'setProjects', projects });
         // An empty live list means "nothing is running" ONLY when the server
@@ -568,6 +612,8 @@ function AppShell() {
           // An agent of the board gets no tab by itself, here or in the grid: with a run there are many.
           // Its card opens it. The lead keeps its tab, because the user talks to it there.
           if (tasks.some((t) => t.ptyId === s.ptyId)) continue;
+          // Not known which are the board's: only those that had a tab, or a run's agents would all get one.
+          if (!saved && s.branch?.startsWith('agent/') && !layout.some((e) => e.id === 'term-' + s.ptyId)) continue;
           openedTabIds.push('term-' + s.ptyId);
           // Prefer the server-resolved owning project id: a worktree PTY's cwd never
           // equals any project.path (folded into the parent), so the path match alone
@@ -668,7 +714,12 @@ function AppShell() {
           // must never be baked into a label, or clearing it could not revert);
           // `shown` is the OS-notification text: the custom session name when set.
           // (The in-app toast derives its text at render, so it follows renames.)
-          const repo = tab?.label ?? 'A session';
+          // An agent of the board has no tab, so it is named by its project and branch.
+          const session = liveRef.current.find((l) => l.ptyId === e.ptyId);
+          const project = projectsRef.current.find((p) => p.id === session?.projectId)?.name;
+          const repo =
+            tab?.label ??
+            (session && project ? agentLabel(project, session, boardRef.current.tasks ?? [], boardRef.current.leads) : 'A session');
           const shown = tab ? displayName(sessionNamesSnapshot(), tab.provider, tab.sessionId, repo) : repo;
           const prevNI = prevNIRef.current[e.ptyId];
           const isActiveTab = !!tab && tab.id === activeTabRef.current;
@@ -676,7 +727,8 @@ function AppShell() {
           // unviewed. Client-side derived state only; no wire/NIStatus change.
           if (shouldMarkUnviewed(prevNI, e.status, isActiveTab, document.hidden)) {
             dispatch({ type: 'markUnviewed', ptyId: e.ptyId });
-            if (e.status === 'idle' && document.hidden && notifyOnRef.current && notifyOnDoneRef.current) {
+            // Not for an agent of the board: going quiet there needs nobody.
+            if (tab && e.status === 'idle' && document.hidden && notifyOnRef.current && notifyOnDoneRef.current) {
               notify(`${shown} finished`, 'The session finished and is waiting for you.').catch(() => {});
             }
           }
@@ -1180,6 +1232,9 @@ function AppShell() {
       ) : null}
       <TopNav
         live={live}
+        needs={needs}
+        projectName={projectName}
+        onNeed={openNeed}
         statuses={statuses}
         onPickHit={handlePickHit}
         onOpenCustomizations={() => setCustOpen({})}
@@ -1259,7 +1314,7 @@ function AppShell() {
             </div>
           ) : view === 'agents' ? (
             <div className={styles.pane}>
-              <AgentsView touchPings={touchPings} taskPing={taskPing} live={live} statuses={statuses} onRefreshLive={refreshLive} />
+              <AgentsView touchPings={touchPings} board={board} opening={openingNeed} onOpened={() => setOpeningNeed(null)} live={live} statuses={statuses} onRefreshLive={refreshLive} />
             </div>
           ) : pair ? (
             // Linked-pair split: source LEFT, linked RIGHT, 50/50. Both panes
@@ -1474,7 +1529,7 @@ function AppShell() {
         ) : null}
       </div>
       {/* Bottom tab bar — mobile only (CSS-hidden on desktop). */}
-      <MobileNav value={mobileScreen} onChange={handleMobileNav} />
+      <MobileNav value={mobileScreen} needs={needs.length} onChange={handleMobileNav} />
       {closing ? (
         <ConfirmModal
           confirm="Close anyway"
@@ -1505,6 +1560,19 @@ function AppShell() {
         reason="permission prompt"
         onJump={jumpToWaiting}
         onClose={() => setWaitingToasts([])}
+      />
+      <Toast
+        // One at a time: a waiting terminal goes first.
+        open={toastNeeds.length > 0 && !waitingToasts.length}
+        repos={[...new Set(toastNeeds.map((n) => projectName(n.projectId)))]}
+        reason={toastNeeds[0]?.text ?? ''}
+        what="projects"
+        action="Show"
+        onJump={() => {
+          setBoardToast([]);
+          openNeed(toastNeeds[0]);
+        }}
+        onClose={() => setBoardToast([])}
       />
       {shouldShowRestoreBanner(state.config.settings, restoredCount) && (
         <RestoredBanner count={restoredCount} onDone={() => setRestoredCount(0)} />

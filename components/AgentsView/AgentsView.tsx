@@ -25,6 +25,7 @@ import {
   type BoardItem,
   type KanbanColumn,
 } from '../../lib/client/task-board';
+import { RETRY_MS, type Board } from '../../lib/client/use-board';
 import { throttled, type Throttled } from '../../lib/client/throttle';
 import {
   CONNECTION_LOST,
@@ -34,7 +35,6 @@ import {
   finishWorkspace,
   getActivity,
   getSessions,
-  getTasks,
   getAgentNumbers,
   type AgentNumbers,
   listWorkspaces,
@@ -113,7 +113,6 @@ const DOT: Record<BoardColumn, 'live' | 'waiting' | 'unviewed' | 'neutral'> = {
 // The lead has no column to say how it is doing.
 const LEAD_STATUS = { working: 'working', waiting: 'waiting for you', done: 'finished', idle: 'idle' };
 
-const RETRY_MS = 2000;
 const QUIET_MS = 3 * 60_000;
 
 const PROJECT_KEY = 'seshmux-agents-project';
@@ -143,13 +142,15 @@ function dur(card: AgentCardData, now: number): string | null {
 
 type AgentsViewProps = {
   touchPings: Record<string, number>; // page.tsx's per-session counter, bumped each time a transcript file grows
-  taskPing: number; // bumped each time a saved task changes
+  board: Board; // loaded by the page, also while this view is not shown
+  opening: Need | null; // picked in the top bar or a toast
+  onOpened: () => void; // forget it, or coming back to this view would do it again
   live: LiveSession[]; // every running terminal
   statuses: Record<string, NIStatus>; // by ptyId, from the events feed
   onRefreshLive: () => void;
 };
 
-export default function AgentsView({ touchPings, taskPing, live, statuses, onRefreshLive }: AgentsViewProps) {
+export default function AgentsView({ touchPings, board, opening, onOpened, live, statuses, onRefreshLive }: AgentsViewProps) {
   const { state, dispatch } = useAppState();
   const [metaById, setMetaById] = useState<Map<string, SessionMeta>>(new Map());
   // Lazy clock: relative ages re-render every 30s while mounted, no per-second timers.
@@ -189,57 +190,13 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
 
   // Also refetched when a terminal opens, closes or changes status: the server pairs each task
   // to its agent, and checks whether a review still matches the work.
-  const [tasks, setTasks] = useState<Task[] | null>(null); // null = not loaded yet
-  const [leads, setLeads] = useState<Lead[]>([]);
-  const [closedLeads, setClosedLeads] = useState<ClosedLead[]>([]);
-  const [plans, setPlans] = useState<Plan[]>([]);
-  const [allRuns, setAllRuns] = useState<Run[]>([]);
-  const [refetch, setRefetch] = useState(0);
-  const [offline, setOffline] = useState(false);
+  const { tasks, leads, closedLeads, plans, allRuns, offline, loadError, loads, listed, request } = board;
+  const { setTasks, setLeads, setClosedLeads, setPlans } = board;
   const [error, setError] = useState<string | null>(null);
-  // The server answers but can't give the board. It stays until a load works, so it can't be dismissed.
-  const [loadError, setLoadError] = useState<string | null>(null);
   const agentKey = cards.map((c) => c.ptyId + c.bucket).join(',');
-  const [listed, setListed] = useState(0); // counts changes of the task list
-  const tasksLoader = useRef<Throttled | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let seen = '';
-    const loader = throttled(() =>
-      getTasks()
-        .then((r) => {
-          if (cancelled) return;
-          setOffline(false);
-          setLoadError(null);
-          setError((cur) => (cur === CONNECTION_LOST ? null : cur)); // what is shown now is what the server has
-          setTasks(r.tasks);
-          setLeads(r.leads);
-          setClosedLeads(r.closedLeads);
-          setPlans(r.plans);
-          setAllRuns(r.runs);
-          const list = JSON.stringify(r.tasks);
-          if (list !== seen) setListed((n) => n + 1);
-          seen = list;
-        })
-        .catch((e: Error) => {
-          if (cancelled) return;
-          const lost = e instanceof ConnectionLost;
-          // What is shown stays, and this is tried until it works: a repaired file sends no event.
-          if (lost) setOffline(true);
-          else setLoadError(e.message);
-          clearTimeout(retry);
-          retry = setTimeout(loader.request, lost ? RETRY_MS : RETRY_MS * 5);
-        }),
-    );
-    tasksLoader.current = loader;
-    return () => {
-      cancelled = true;
-      clearTimeout(retry);
-      loader.stop();
-    };
-  }, []);
-  useEffect(() => tasksLoader.current!.request(), [taskPing, agentKey, refetch]);
+  useEffect(request, [agentKey, request]);
+  // What is shown now is what the server has.
+  useEffect(() => setError((cur) => (cur === CONNECTION_LOST ? null : cur)), [loads]);
   const runs = currentRuns(allRuns, plans);
 
   // The numbers on the cards: one fetch for all of them, with the tasks and while an agent works.
@@ -343,7 +300,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     } catch (e) {
       setError(e instanceof Error ? e.message : 'something went wrong');
       // Loads until the server is back, which also takes this message away.
-      if (e instanceof ConnectionLost) setTimeout(() => setRefetch((n) => n + 1), RETRY_MS);
+      if (e instanceof ConnectionLost) setTimeout(request, RETRY_MS);
     } finally {
       setBusy((cur) => {
         const next = new Set(cur);
@@ -359,6 +316,12 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     // Pair them now: until the refetch lands, the agent would show as a second card.
     setTasks((cur) => cur?.map((t) => (t.id === task.id ? { ...t, state: 'started', ptyId, branch, promptSent } : t)) ?? null);
     // No tab: an agent of the board lives on the board. "Open terminal" on its card shows it.
+  }
+
+  async function sendGoal(id: string) {
+    await sendTaskGoal(id);
+    // Now, not at the next load: a second click would send it again.
+    setTasks((cur) => cur?.map((t) => (t.id === id ? { ...t, promptSent: true } : t)) ?? null);
   }
 
   // A task made in the form: listed at once, so the started agent joins its card.
@@ -424,8 +387,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       onClose={() => (finish.result ? closeFinished(finish.plan.projectId) : setFinish(null))}
     />
   ) : null;
-  const notice = (
-    <>
+  const notice = offline || loadError || error ? (
+    <div className={styles.notices}>
       {offline ? <Notice tone="warning">The connection to seshmux is lost. Trying again… What you see here may be out of date.</Notice> : null}
       {loadError ? <Notice tone="error">{loadError}</Notice> : null}
       {error ? (
@@ -433,8 +396,8 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           {error}
         </Notice>
       ) : null}
-    </>
-  );
+    </div>
+  ) : null;
 
   const items = boardItems(cards, tasks ?? [], leads, closedLeads);
   const colors = botColors(items.map((i) => i.id), BOT_COLORS);
@@ -504,6 +467,12 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
   const { here, elsewhere } = splitNeeds(needs, filter);
   const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? (id || 'Other');
 
+  // So a filter doesn't hide which project asks for something.
+  const withNeeds = (p: { id: string; name: string }) => {
+    const n = needs.filter((need) => need.projectId === p.id).length;
+    return n ? `${p.name} (${n})` : p.name;
+  };
+
   function openCard(ptyId: string) {
     const tab = state.tabs.find((t) => t.kind === 'term' && t.ptyId === ptyId);
     const session = live.find((l) => l.ptyId === ptyId);
@@ -525,15 +494,31 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
     else if (kind === 'start') {
       const task = tasks?.find((t) => t.id === taskId);
       if (task) void act(task, () => start(task));
-    } else if (kind === 'waiting' && taskId) void act({ id: taskId }, () => sendTaskGoal(taskId));
+    } else if (kind === 'waiting' && taskId) void act({ id: taskId }, () => sendGoal(taskId));
     else boardRef.current?.querySelector<HTMLElement>(`[data-flip-id="${CSS.escape(taskId ?? id)}"]`)?.focus();
   }
+
+  const opened = useRef<Need | null>(null);
+  useEffect(() => {
+    if (!opening || opened.current === opening || !tasks) return;
+    // Its card may have to be found on the board.
+    if (filter && filter !== opening.projectId) return pickProject('');
+    opened.current = opening;
+    onOpened();
+    resolveNeed(opening);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opening, tasks, filter]);
 
   if (!items.length && !needs.length) {
     return (
       <div className={styles.empty}>
         <div className={styles.mark}>◫</div>
-        {tasks ? <div>No agents or tasks yet.</div> : null}
+        {tasks ? (
+          <>
+            <div>No agents or tasks yet.</div>
+            <div>A task is one agent for one job. A lead agent plans bigger work with you and suggests the agents for it.</div>
+          </>
+        ) : null}
         {notice}
         {projects.length ? (
           <Button variant="primary" onClick={newTask}>
@@ -613,7 +598,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
               variant="chip"
               disabled={off}
               title="Types the goal into the agent. First open it and answer anything it is asking, such as trusting the folder."
-              onClick={() => void act(task, () => sendTaskGoal(task.id))}
+              onClick={() => void act(task, () => sendGoal(task.id))}
             >
               Send goal
             </Button>
@@ -1009,7 +994,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
       ) : null}
       {deleting ? (
         <ConfirmModal
-          title={suggested(deleting) ? 'Decline this task?' : 'Delete this task?'}
+          title={`${projectName(deleting.projectId)}: ${suggested(deleting) ? 'decline this task?' : 'delete this task?'}`}
           text={`"${taskName(deleting)}"\n\nIts goal and checks are gone for good.${deleting.branch ? ' Its branch and files are kept.' : ''}`}
           confirm={suggested(deleting) ? 'Decline' : 'Delete'}
           cancel="Keep it"
@@ -1036,6 +1021,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
           key={`${ask.runId} ${ask.kind} ${ask.questionId}`}
           ask={ask}
           run={askedRun}
+          projectName={projectName(askedRun.projectId)}
           tasks={tasks ?? []}
           onAsk={setAsk}
           onFinishBranch={() => {
@@ -1051,7 +1037,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
             setLeads((cur) => [...cur.filter((l) => l.projectId !== askedRun.projectId), { projectId: askedRun.projectId, ptyId }]);
             onRefreshLive();
           }}
-          onRefresh={() => setRefetch((n) => n + 1)}
+          onRefresh={request}
           onClose={() => setAsk(null)}
         />
       ) : null}
@@ -1074,7 +1060,7 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
         <label className={styles.filter}>
           <span>Project</span>
           <Select
-            options={[{ value: '', label: 'All projects' }, ...filterOptions.map((p) => ({ value: p.id, label: p.name }))]}
+            options={[{ value: '', label: 'All projects' }, ...filterOptions.map((p) => ({ value: p.id, label: withNeeds(p) }))]}
             value={filter}
             onChange={pickProject}
           />
@@ -1129,7 +1115,9 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                 {COLUMNS.map((col) => {
                   const here = placed.filter((c) => c.column === col.id).map((c) => c.item);
                   const merged = col.id === 'merged';
-                  const shown = !merged ? here : all ? newestFirst(here) : newestFirst(here).slice(0, MERGED_SHOWN);
+                  // Earlier features of the project are behind "show all".
+                  const ofBranch = branch ? here.filter((c) => !c.task?.base || c.task.base === branch) : here;
+                  const shown = !merged ? here : all ? newestFirst(here) : newestFirst(ofBranch).slice(0, MERGED_SHOWN);
                   const label = merged && !branch ? 'Done' : col.label; // nothing to merge into
                   return (
                     <div key={col.id} className={styles.column} role="group" aria-label={label}>
@@ -1138,10 +1126,10 @@ export default function AgentsView({ touchPings, taskPing, live, statuses, onRef
                         <span className={styles.colCount}>{here.length}</span>
                       </div>
                       {shown.map(renderItem)}
-                      {here.length === 0 ? <div className={styles.colEmpty}>nobody here</div> : null}
-                      {merged && here.length > MERGED_SHOWN ? (
+                      {shown.length === 0 ? <div className={styles.colEmpty}>{here.length ? 'nothing on this branch yet' : 'nobody here'}</div> : null}
+                      {merged && (all ? here.length > Math.min(ofBranch.length, MERGED_SHOWN) : here.length > shown.length) ? (
                         <Button variant="link" aria-expanded={all} onClick={() => toggleDone(board.id)}>
-                          {all ? 'show newest' : `show all ${here.length}`}
+                          {all ? 'show fewer' : `show all ${here.length}`}
                         </Button>
                       ) : null}
                     </div>

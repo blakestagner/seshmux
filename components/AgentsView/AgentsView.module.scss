@@ -22,6 +22,17 @@
   background: var(--bg);
 }
 
+// Stays in sight: the card whose action failed may be far down.
+.notices {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .project {
   flex: 0 0 auto;
   container-type: inline-size; // the columns scroll by the panel's width, not the window's

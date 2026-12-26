@@ -5,6 +5,7 @@
 import { useId, useState } from 'react';
 import { ConnectionLost, runAction, type Task } from '../../lib/client/api';
 import type { LeadState } from '../../lib/client/needs-you';
+import { useDraft } from '../../lib/client/use-draft';
 import { blockReasons, answerText, checkName, checkRows, mustChoose, notTested, openFailures, reviewLeftovers, runAgents, stuckReviews, userAnswers, type Run } from '../../lib/client/runs';
 import MinorNotes from '../ReviewResult/MinorNotes';
 import ReviewResult from '../ReviewResult/ReviewResult';
@@ -21,6 +22,7 @@ export type RunAsk = { runId: string; kind: 'commands' | 'question' | 'blocked' 
 export type RunDialogProps = {
   ask: RunAsk;
   run: Run;
+  projectName: string;
   tasks: Task[];
   offline: boolean; // the server does not answer now
   lead: LeadState;
@@ -43,21 +45,24 @@ const TITLE = {
 const SEND_BACK = 'send-back';
 const CHANGE_MAX = 4000; // the server's limit
 
-export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
+export default function RunDialog({ ask, run, projectName, tasks, offline, lead, onReopenLead, onAsk, onFinishBranch, onRefresh, onClose }: RunDialogProps) {
   const radio = useId();
   // The commands as they were when this opened: they may not change under the reader's eyes, and
   // their fingerprint is what gets approved.
   const [read, setRead] = useState(run);
   const [option, setOption] = useState('');
-  const [note, setNote] = useState('');
   const [reasonFor, setReasonFor] = useState<string | null>(null); // the failure being accepted, or SEND_BACK
+  const [note, setNote] = useDraft(`run ${run.id} ${ask.kind} ${ask.questionId ?? ''} ${reasonFor ?? ''}`);
   const [sending, setBusy] = useState(false);
   const busy = sending || offline;
   const [unsure, setUnsure] = useState(false); // sent, but no answer came back
   const [error, setError] = useState<string | null>(null);
 
   const send = (action: Parameters<typeof runAction>[1], body?: object, stay = false) =>
-    attempt(() => runAction(run.id, action, body), stay);
+    attempt(async () => {
+      await runAction(run.id, action, body);
+      setNote(''); // it arrived
+    }, stay);
 
   async function attempt(action: () => Promise<unknown>, stay: boolean) {
     setBusy(true);
@@ -98,7 +103,7 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
   );
 
   return (
-    <Modal open title={TITLE[ask.kind]} onClose={onClose}>
+    <Modal open title={`${projectName}: ${TITLE[ask.kind]}`} onClose={onClose}>
       <div className={styles.body}>
         {ask.kind === 'commands' ? (
           <>
@@ -222,10 +227,7 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
                           variant="chip"
                           disabled={busy}
                           title={`Accept the work of ${agent.name}`}
-                          onClick={() => {
-                            setReasonFor(key);
-                            setNote('');
-                          }}
+                          onClick={() => setReasonFor(key)}
                         >
                           Accept as it is…
                         </Button>
@@ -275,10 +277,7 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
                           variant="chip"
                           disabled={busy}
                           title={`Accept ${name}`}
-                          onClick={() => {
-                            setReasonFor(key);
-                            setNote('');
-                          }}
+                          onClick={() => setReasonFor(key)}
                         >
                           Accept…
                         </Button>
@@ -288,7 +287,7 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
                 );
               })}
             </ul>
-            <div className={styles.dim}>The run goes on by itself once everything here is accepted.</div>
+            {failures.length ? <div className={styles.dim}>The run goes on by itself once everything here is accepted.</div> : null}
           </>
         ) : null}
 
@@ -308,7 +307,7 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
             <h4 className={styles.heading}>Open risks and accepted findings</h4>
             {run.notChecked?.length ? (
               <div>
-                <span className={styles.warn}>Not checked:</span> {run.notChecked.join(', ')}. No check runs these scripts of the project, so whether they work is not known.
+                <span className={styles.warn}>Not checked:</span> {run.notChecked.join(', ')}. No check runs these scripts of the project without extra options, so whether all of what they cover works is not known.
               </div>
             ) : run.notChecked ? (
               <div>No build, lint, typecheck or test script of the project is left out of the checks.</div>
@@ -436,7 +435,14 @@ export default function RunDialog({ ask, run, tasks, offline, lead, onReopenLead
         ) : null}
 
         <div className={styles.actions}>
-          <Button onClick={onClose}>{ask.kind === 'ready' ? 'Close' : 'Cancel'}</Button>
+          <Button
+            onClick={() => {
+              if (ask.kind !== 'ready') setNote('');
+              onClose();
+            }}
+          >
+            {ask.kind === 'ready' ? 'Close' : 'Cancel'}
+          </Button>
           {ask.kind === 'blocked' || ask.kind === 'exhausted' ? stop : null}
           {ask.kind === 'commands' && reasonFor === SEND_BACK ? (
             <Button

@@ -56,6 +56,11 @@ describe('needsYou', () => {
   });
 });
 
+it('puts an agent that stands still before a plan to approve, over all projects', () => {
+  const all = needs([agent('b', 'waiting', 'B')], [], [plan('A', false)]);
+  expect(all.map((n) => [n.kind, n.projectId])).toEqual([['waiting', 'B'], ['plan', 'A']]);
+});
+
 it('a project filter keeps its needs and counts the others', () => {
   const all = needs([agent('a', 'waiting', 'A'), agent('b', 'waiting', 'B')], [], [plan('A', false), plan('C', false)]);
   expect(splitNeeds(all, 'A').here.map((n) => n.projectId)).toEqual(['A', 'A']);
