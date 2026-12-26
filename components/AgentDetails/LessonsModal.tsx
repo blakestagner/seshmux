@@ -10,11 +10,19 @@ export default function LessonsModal({ project, onClose }: { project: { id: stri
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    getLessons(project.id)
-      .then((l) => !cancelled && setLessons(l))
-      .catch(() => !cancelled && setFailed(true));
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = () =>
+      getLessons(project.id)
+        .then((l) => !cancelled && setLessons(l))
+        .catch(() => {
+          if (cancelled) return;
+          setFailed(true);
+          retry = setTimeout(load, 3000); // such as while the server restarts
+        });
+    void load();
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [project.id]);
 
@@ -38,7 +46,7 @@ export default function LessonsModal({ project, onClose }: { project: { id: stri
           <p className={styles.path}>{lessons.path}</p>
         </>
       ) : (
-        <p className={styles.quiet}>{failed ? 'The lessons are not available right now.' : 'Loading...'}</p>
+        <p className={styles.quiet}>{failed ? 'Not available right now. Trying again...' : 'Loading...'}</p>
       )}
     </Modal>
   );

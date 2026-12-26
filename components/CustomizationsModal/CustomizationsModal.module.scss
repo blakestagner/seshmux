@@ -214,6 +214,7 @@
 .markdown {
   @include t-markdown;
   width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .pre {
@@ -503,4 +504,31 @@
   white-space: nowrap;
   min-width: 0;
   flex: 1 1 200px;
+}
+
+@media (max-width: 640px) {
+  .body {
+    flex-direction: column;
+  }
+
+  .nav {
+    width: auto;
+    flex: 0 0 auto;
+    flex-direction: row;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+
+  .navItem {
+    flex: 0 0 auto;
+  }
+
+  .content {
+    min-height: 0;
+  }
+
+  .overviewGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

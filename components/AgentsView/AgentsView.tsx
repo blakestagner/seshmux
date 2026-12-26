@@ -906,7 +906,6 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
   const renderDone = (projectId: string, done: BoardItem[]) => {
     if (!done.length) return null;
     const open = showDone.has(projectId);
-    const leftover = done.filter((i) => i.task?.canCleanUp).length;
     return (
       <div className={styles.done}>
         <Button
@@ -915,16 +914,6 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
         >
           {open ? 'Hide' : 'Show'} {done.length} done
         </Button>
-        {leftover ? (
-          <Button
-            variant="link"
-            disabled={busy.has(projectId)}
-            title="Closes the agents whose work is merged and removes their folders"
-            onClick={() => setCleaning({ id: projectId, count: leftover })}
-          >
-            Clean up {leftover}
-          </Button>
-        ) : null}
         {open
           ? done.map(({ id, task }) => (
               <div key={id} className={styles.doneRow}>
@@ -1111,6 +1100,7 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
         // A finished run has no end time, so it shows none.
         const ran = run && run.status !== 'ready' ? formatSpan(run.startedAt, now) : null;
         const all = showDone.has(board.id);
+        const leftover = (tasks ?? []).filter((t) => t.projectId === board.id && t.canCleanUp && !isManaged(runs, t)).length;
         return (
           <section key={board.id} className={styles.project} aria-label={board.name}>
             <div className={styles.projectHead}>
@@ -1133,6 +1123,16 @@ export default function AgentsView({ touchPings, board, opening, onOpened, live,
                 <Button variant="link" title="What the lead goes on from, and what earlier runs recorded" onClick={() => setLessonsFor(board)}>
                   Notes and lessons
                 </Button>
+                {leftover ? (
+                  <Button
+                    variant="link"
+                    disabled={busy.has(board.id)}
+                    title="Closes the agents whose work is merged and removes their folders"
+                    onClick={() => setCleaning({ id: board.id, count: leftover })}
+                  >
+                    Clean up {leftover} finished
+                  </Button>
+                ) : null}
               </span>
               {ran ? <span className={styles.ran} title="Since the run started">{ran}</span> : null}
             </div>
