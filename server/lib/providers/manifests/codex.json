@@ -3,6 +3,7 @@
   "version": 1,
   "waiting": [
     "Do you trust",
+    "Trust this folder\\?",
     "1\\.\\s*Yes",
     "Allow\\b.*\\?",
     "Press enter to continue",

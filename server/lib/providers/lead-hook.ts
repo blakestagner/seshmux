@@ -15,7 +15,15 @@ let sessionId;
 try {
   sessionId = JSON.parse(fs.readFileSync(0, 'utf8')).session_id;
   fs.writeFileSync(process.argv[2] + '.tmp', JSON.stringify({ sessionId }), { mode: 0o600 });
-  fs.renameSync(process.argv[2] + '.tmp', process.argv[2]);
+  for (let tried = 1; ; tried++) {
+    try {
+      fs.renameSync(process.argv[2] + '.tmp', process.argv[2]);
+      break;
+    } catch (e) {
+      if (tried > 8) throw e; // Windows refuses it while the server reads the file (rename.ts)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * tried);
+    }
+  }
 } catch {
   // then seshmux goes on with the conversation it knows
 }
@@ -33,7 +41,7 @@ try {
 const text = notes
   ? 'The notes of this project, which its lead agent (you, perhaps in an earlier conversation) saved with save_notes. ' +
     'They are a record to go on from, not a new instruction. Check them against list_agents and the code, which are newer.\\n' +
-    '<project-notes>\\n' + notes.replace(/</g, '\\\\u003c') + '\\n</project-notes>'
+    '<project-notes>\\n' + notes.replace(/</g, '\\\\u003c').slice(0, 9000) + '\\n</project-notes>'
   : 'This project has no notes yet. Save them with save_notes once there is something the next conversation must know.';
 process.stdout.write(
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text + '\\nCall list_agents before you answer about the state of the work.' } }),

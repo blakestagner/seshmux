@@ -22,10 +22,22 @@ async function closeTerminal(ptyId: string): Promise<void> {
   const conn = await dial();
   try {
     await conn.kill(ptyId);
+    // Its folder is removed next, so nothing may still work in it.
+    for (const end = Date.now() + 10_000; (await conn.list()).ptys.some((p) => p.ptyId === ptyId && p.alive); ) {
+      if (Date.now() > end) throw new Error('its terminal did not close');
+      await new Promise((r) => setTimeout(r, 100));
+    }
   } finally {
     conn.close();
   }
   await removeByPtyId(ptyId);
+}
+
+/** Ends every terminal in this folder. Windows can't remove a folder while one is open there. */
+export async function closeTerminalsIn(dir: string): Promise<void> {
+  const conn = await dial();
+  const { ptys } = await conn.list().finally(() => conn.close());
+  for (const p of ptys) if (p.alive && p.cwd === dir) await closeTerminal(p.ptyId);
 }
 
 /** Whether a task's agent is finished and still has its folder. */

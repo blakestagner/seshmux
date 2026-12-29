@@ -8,6 +8,7 @@
 import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { ProviderId } from '../lib/providers/types';
+import { closeTerminalsIn } from '../lib/clean-up';
 import { defaultResolveRepo } from '../lib/resolve-repo';
 import { codeFor } from '../lib/route-errors';
 import * as workspaces from '../lib/workspaces';
@@ -186,7 +187,12 @@ export default async function workspaceRoutes(f: FastifyInstance, deps: Workspac
       // leftovers = where the workspace's gitignored files were moved before removal (a .env
       // or dev.sqlite the agent created there). null when it had none. hooksNote = show it to
       // the user: the merge ran no git hooks.
-      const { leftovers, hooksNote } = await doRemove(dir, { mode, force: !!force });
+      const { leftovers, hooksNote } = await doRemove(dir, {
+        mode,
+        force: !!force,
+        // The page closes the terminal itself afterwards, which is too late there.
+        ...(process.platform === 'win32' && { freeFolder: closeTerminalsIn }),
+      });
       return { ok: true, leftovers, hooksNote };
     } catch (e) {
       // Distinguish by remove()'s own (stable, locally-thrown) messages so the client gets

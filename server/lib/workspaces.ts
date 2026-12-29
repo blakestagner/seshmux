@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, lstat, mkdir, readdir, readFile, rename, realpath, stat } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, rename, realpath, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,7 @@ import path from 'node:path';
 import { createJsonStore } from './json-store';
 import { configDir } from '../daemon-client';
 import { ensureSeshmuxIgnored } from './git-stats';
+import { killTree } from './kill-tree';
 import { refuseWhileRunUses } from './run-folder';
 
 const execFileP = promisify(execFile);
@@ -132,8 +133,25 @@ export async function git(cwd: string, args: string[], timeout = 0): Promise<str
   // (~17k modified files) exceeds 1MB and throws ENOBUFS. A dirty check that ERRORS is one a
   // destructive path must never mistake for "clean" (R6-2) — callers below fail closed, and
   // this keeps the common case from erroring at all.
-  const { stdout } = await execFileP('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, timeout });
-  return stdout;
+  // On Windows `git` is often a wrapper that starts the real one, and node's timeout ends only the wrapper.
+  const win = process.platform === 'win32';
+  const run = execFileP('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, timeout: win ? 0 : timeout });
+  if (!win || !timeout) return (await run).stdout;
+  let killed = false;
+  const timer = setTimeout(() => {
+    killed = true;
+    const { pid, exitCode, signalCode } = run.child;
+    if (pid && exitCode === null && signalCode === null) killTree(pid);
+    run.child.stdout?.destroy(); // something that got away may still hold them open
+    run.child.stderr?.destroy();
+  }, timeout);
+  try {
+    return (await run).stdout;
+  } catch (e) {
+    throw killed ? Object.assign(e as Error, { killed }) : e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Agents can write in .git/hooks, so what seshmux does by itself in a run runs no hooks, and neither
@@ -295,6 +313,12 @@ async function worktreeState(dir: string): Promise<{
   ignoredFiles: string[];
 } | null> {
   if (!existsSync(dir)) return null; // nothing to lose — let the caller clean up the record
+  if (!existsSync(path.join(dir, '.git'))) {
+    // What a removal left that could not delete the folder (see removeWorktree). Git would answer
+    // for a repository around it, if there is one.
+    if (!(await readdir(dir)).length) return null;
+    throw notOurs(dir);
+  }
   // -z: NUL-separated, UNQUOTED paths. Plain porcelain quotes/octal-escapes any path with
   // non-ASCII/quote/backslash/tab (core.quotepath) — the quoted literal then never resolved
   // on disk, preserveIgnoredFiles' rename+copy both ENOENT'd, and the force-remove destroyed
@@ -600,6 +624,62 @@ async function commitsAhead(project: string, branch: string): Promise<number> {
   }
 }
 
+const notOurs = (dir: string) =>
+  new Error(`${dir} is no longer a worktree, but it has files in it. Move or delete that folder, then try again.`);
+
+/** Whether git still has this folder as a worktree. Throws when git can't answer. */
+async function gitLists(project: string, dir: string): Promise<boolean> {
+  const out = await git(project, ['worktree', 'list', '--porcelain']);
+  const same = gitPath(await realpath(dir).catch(() => dir)).toLowerCase();
+  return out.split('\n').some((l) => l.startsWith('worktree ') && l.slice('worktree '.length).trim().toLowerCase() === same);
+}
+
+/**
+ * Git for Windows deletes THROUGH a junction: a node_modules linked from the main checkout would be
+ * emptied there. So every link goes first, and only the link. Links in git's own list are left: git
+ * made those itself and removes them as links. Throws when anything can't be read or unlinked.
+ */
+async function unlinkJunctions(dir: string, force: boolean): Promise<void> {
+  const tracked = new Set(
+    (await git(dir, ['ls-files', '-s', '-z'])).split('\0').filter((l) => l.startsWith('120000 ')).map((l) => path.join(dir, l.slice(l.indexOf('\t') + 1))),
+  );
+  const walk = async (folder: string): Promise<void> => {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const at = path.join(folder, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (force || !tracked.has(at)) await unlink(at);
+      } else if (entry.isDirectory()) await walk(at);
+    }
+  };
+  await walk(dir);
+}
+
+/**
+ * `git worktree remove`, finished when Windows stops it halfway. While any process has its cwd in the
+ * folder, git deletes the files and forgets the worktree, and only then fails on the folder itself.
+ * The caller has moved away what must be kept. When git refuses, nothing was deleted, and it throws.
+ */
+async function removeWorktree(project: string, dir: string, force: boolean, run: typeof git = git): Promise<void> {
+  const wasWorktree = existsSync(path.join(dir, '.git'));
+  if (wasWorktree && process.platform === 'win32') await unlinkJunctions(dir, force);
+  try {
+    await run(project, ['worktree', 'remove', ...(force ? ['--force'] : []), dir]);
+    return;
+  } catch (e) {
+    if (existsSync(path.join(dir, '.git')) || (await gitLists(project, dir))) throw e;
+  }
+  for (const end = Date.now() + 10_000; existsSync(dir); await new Promise((r) => setTimeout(r, 200))) {
+    try {
+      // Files that are here later, after an earlier try, are not known to be git's leftovers.
+      if (wasWorktree) await rm(dir, { recursive: true, force: true });
+      else await rmdir(dir);
+    } catch (e) {
+      if (!wasWorktree && (e as NodeJS.ErrnoException).code === 'ENOTEMPTY') throw notOurs(dir);
+      if (Date.now() > end) throw new Error(`The worktree is removed, but a program still uses its folder: ${dir}. Close that program, then try again.`);
+    }
+  }
+}
+
 /**
  * Finish a workspace. merge: `git merge --no-ff <branch>` in the parent repo
  * (failure surfaces stderr, nothing else happens — worktree/branch/record all
@@ -616,7 +696,8 @@ async function commitsAhead(project: string, branch: string): Promise<number> {
  */
 export async function remove(
   dir: string,
-  opts: { mode: RemoveMode; force?: boolean },
+  // freeFolder: called when nothing can refuse any more, to end what still runs in the folder.
+  opts: { mode: RemoveMode; force?: boolean; freeFolder?: (dir: string) => Promise<void> },
 ): Promise<{ leftovers: string | null; hooksNote?: string }> {
   const all = await readAll();
   const record = all.find((r) => r.dir === dir);
@@ -626,6 +707,8 @@ export async function remove(
   // preserved .env / dev.sqlite isn't a silent surprise.
   let leftovers: string | null = null;
   let hooksNote: string | undefined;
+  // When it fails, the removal says that the folder is in use.
+  const freeFolder = () => opts.freeFolder?.(dir).catch((e) => console.error('[seshmux] could not close the terminals of a workspace:', e));
 
   if (opts.mode === 'merge') {
     // Merge is the mode users pick to KEEP work, so it must never destroy any — but it also
@@ -646,7 +729,8 @@ export async function remove(
     //   3. Nothing committed to merge at all: `merge --no-ff` would exit 0 ("Already up to
     //      date") and the force-remove would silently delete an untracked-but-real file the
     //      agent wrote and never staged, while reporting success (the other half of R5-1).
-    if ((await commitsAhead(record.project, record.branch)) === 0) {
+    // With no worktree left there is no such file, and a merge that already landed may be finished.
+    if (state && (await commitsAhead(record.project, record.branch)) === 0) {
       throw new Error('workspace has no commits to merge — commit the work in the workspace first');
     }
     // Past the guards the worktree holds only untracked leftovers inside rebuildable dirs and
@@ -681,10 +765,15 @@ export async function remove(
     // remove fails again). Untracked files are the other half of R5-1: a merge moves COMMITS,
     // so a never-staged file the agent wrote (`?? newfeature.ts`) is in none of them — the old
     // ignored-only preserve let the force-remove destroy it while reporting success.
-    if (state) {
-      leftovers = await preserveIgnoredFiles(record.project, dir, [...state.ignoredFiles, ...state.untrackedFiles]);
+    await freeFolder();
+    const last = await worktreeState(dir); // its agent may have written until now
+    if (last?.trackedDirty) {
+      throw new Error('The merge is done, but the workspace got uncommitted changes in the meantime. Commit them there and merge again, or undo them and choose Keep.');
     }
-    await run(record.project, ['worktree', 'remove', '--force', dir]);
+    if (last) {
+      leftovers = await preserveIgnoredFiles(record.project, dir, [...last.ignoredFiles, ...last.untrackedFiles]);
+    }
+    await removeWorktree(record.project, dir, true, run);
   } else if (opts.mode === 'keep') {
     // `worktree remove` deletes ignored files too, even without --force (R6-1). A vanished
     // worktree (state null) has nothing to lose — remove still cleans up the record (R7-3).
@@ -693,13 +782,17 @@ export async function remove(
     if (state && (state.trackedDirty || state.untracked > 0)) {
       throw new Error('workspace has uncommitted changes: commit or remove them first');
     }
-    if (state) leftovers = await preserveIgnoredFiles(record.project, dir, state.ignoredFiles);
-    await git(record.project, ['worktree', 'remove', dir]);
+    await freeFolder();
+    const last = await worktreeState(dir); // its agent may have written until now
+    if (last && (last.trackedDirty || last.untracked > 0)) throw new Error('workspace has uncommitted changes: commit or remove them first');
+    if (last) leftovers = await preserveIgnoredFiles(record.project, dir, last.ignoredFiles);
+    await removeWorktree(record.project, dir, false);
   } else {
     // discard is destructive BY INTENT, so ignored files are fair game once forced — but the
     // dirty guard itself must fail closed: worktreeState throws on an unreadable git state
     // rather than reporting "clean" like the old dirtyCount did (R6-2).
-    if (!opts.force) {
+    const guard = async () => {
+      if (opts.force) return;
       const state = await worktreeState(dir);
       if (state && (state.trackedDirty || state.untracked > 0)) {
         throw new Error('workspace has uncommitted changes — discard requires force');
@@ -710,8 +803,11 @@ export async function remove(
       if (n !== 0) {
         throw new Error(`${n} commit${n === 1 ? ' is' : 's are'} only on this branch and would be lost — discard requires force`);
       }
-    }
-    await git(record.project, ['worktree', 'remove', '--force', dir]);
+    };
+    await guard();
+    await freeFolder();
+    await guard(); // its agent may have written until now
+    await removeWorktree(record.project, dir, true);
     await git(record.project, ['branch', '-D', record.branch]);
   }
 
@@ -883,7 +979,10 @@ export async function reconcile(): Promise<void> {
       // realpath in git's separator form — without it the same silent prune hit
       // EVERY workspace on native Windows, on every boot.
       const real = await realpath(record.dir);
-      if (!dirs.includes(gitPath(real))) continue; // git doesn't know this worktree anymore
+      if (!dirs.includes(gitPath(real))) {
+        await rmdir(record.dir).catch(() => {}); // only when empty: a removal Windows stopped halfway
+        continue; // git doesn't know this worktree anymore
+      }
     } catch {
       // Git can't answer now, which says nothing about the worktree. Without its record the shared
       // branch of a run could never be finished here again: only agent/* branches are adopted.

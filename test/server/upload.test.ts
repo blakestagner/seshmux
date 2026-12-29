@@ -59,7 +59,7 @@ describe('saveUpload', () => {
   });
 
   it('refuses a symlinked destination pointing outside the repo', async () => {
-    symlinkSync(outside, join(root, 'link'));
+    symlinkSync(outside, join(root, 'link'), 'junction'); // on Windows a link needs admin, a junction does not
     expect(await saveUpload(root, 'link', 'x.txt', buf('x'))).toBeNull();
   });
 });

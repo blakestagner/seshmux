@@ -57,6 +57,8 @@ it('a new conversation gets the notes, and the lead and its terminal move to it'
   const text = newConversation(NEW);
   expect(text).toContain('The user chose Stripe.');
   expect(text.match(/<\/project-notes>/g)).toHaveLength(1); // the notes can't end the block
+  await save('<'.repeat(8000));
+  expect(newConversation(NEW).length).toBeLessThan(10_000); // Claude Code cuts a longer one down to 2,000
   expect((await listLeads())[0].sessionId).toBe(NEW);
   expect((await readEntries())[0].sessionId).toBe(NEW);
 });

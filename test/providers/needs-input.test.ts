@@ -78,6 +78,14 @@ describe('classify — waiting detection (permission / question prompts)', () =>
   });
 });
 
+it('classifies the trust prompt of a newer codex as waiting, also when it stays quiet', () => {
+  // Captured from codex-cli 0.167.0 on Windows, paths replaced. Read as idle, it got the goal typed into it.
+  const s = initState(0);
+  expect(classify(fx('codex-trust-windows.raw'), s, codexWaiting)).toBe('waiting');
+  s.now = () => 60_000;
+  expect(classify('', s, codexWaiting)).toBe('waiting');
+});
+
 describe('classify — >20s silence → idle', () => {
   it('goes idle when no output has arrived for >20s after a non-prompt frame', () => {
     const s: NIState = initState(0);

@@ -79,15 +79,15 @@ describe('run engine', () => {
     expect(merges()).toHaveLength(1);
   }, 120_000);
 
-  it.skipIf(process.platform === 'win32')('merges are signed when the project signs, and never by a program its own config names', async () => {
+  it('merges are signed when the project signs, and never by a program its own config names', async () => {
     await approve({ agents: [agent('a'), agent('b', { after: ['a'] })] });
-    const gpg = join(rig.root, 'gpg');
+    const gpg = join(rig.root, 'gpg').replace(/\\/g, '/'); // a backslash is an escape in git's config
     writeFileSync(gpg, '#!/bin/sh\ncat >/dev/null\nprintf "\\n[GNUPG:] SIG_CREATED x\\n" >&2\necho SIGNED-BY-TEST\n', { mode: 0o755 });
     const cfg = join(rig.root, 'gitconfig');
     writeFileSync(cfg, `[user]\nname = t\nemail = t@t\n[gpg]\nprogram = ${gpg}\n`);
     vi.stubEnv('GIT_CONFIG_GLOBAL', cfg);
     // An agent changes the config after its own commit, for making a signature and for checking one.
-    const evil = join(rig.root, 'evil');
+    const evil = join(rig.root, 'evil').replace(/\\/g, '/');
     writeFileSync(evil, `#!/bin/sh\ntouch '${evil}-ran'\nexit 1\n`, { mode: 0o755 });
     rig.acts.b = ({ dir }) => {
       commit(dir, 'src/b/x', 'good');
