@@ -106,6 +106,33 @@ describe('agents', () => {
     expect((await listTasks()).length).toBe(1);
   }, 60_000);
 
+  it('opens an agent again when new work comes for one whose terminal is closed, but only once', async () => {
+    let closes = false;
+    rig.acts.a = ({ dir, turn }) => {
+      commit(dir, 'src/a/x', 'good');
+      commit(dir, 'src/a/n', `${turn}`);
+      if (closes) rig.live = [];
+      return { status: 'done' };
+    };
+    await approve();
+    const { engine } = build();
+    const { id } = await engine.startRun('p');
+    await drive(engine, reaches('ready'));
+    rig.live = []; // a reboot, after its work was done
+    const change = (r: Run) =>
+      r.answered?.length ? { fix: [{ agent: 'a', location: 'src/a/x', problem: 'old', expected: 'new', answer: 1 }] } : {};
+    rig.lead = change;
+    await engine.askChange(id, 'make it new');
+    await drive(engine, (r) => r.status === 'ready' && rig.started.length === 2);
+    expect(rig.told.filter((t) => t.to !== 'lead' && t.text.includes('src/a/x'))).toHaveLength(1);
+
+    closes = true; // from now on it closes before it can be told anything
+    rig.live = [];
+    await engine.askChange(id, 'and newer');
+    expect((await drive(engine, reaches('blocked'))).note).toMatch(/terminal is closed/);
+    expect(rig.started).toHaveLength(3);
+  }, 60_000);
+
   it('opens no second agent when the closed one came back by itself', async () => {
     rig.acts.a = () => {};
     await approve();

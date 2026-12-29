@@ -4,11 +4,12 @@
 
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { configDir } from '../daemon-client';
 import { AGENT_ENV, bridgeCommand } from './bridge/registry';
 import { createJsonStore, type JsonStore } from './json-store';
+import { moveSession } from './live-ledger';
 import { getProviders, type AgentProvider, type ProviderId } from './providers/types';
 
 export const LEAD_ENV = 'SESHMUX_LEAD';
@@ -38,8 +39,30 @@ function getStore(): JsonStore<LeadFile> {
 
 const leadsOf = (file: LeadFile): Lead[] => (Array.isArray(file?.leads) ? file.leads : []);
 
+/** Where the lead's hook says which conversation its terminal is on. */
+export const leadSessionFile = (token: string): string => path.join(configDir(), 'leads', `${token}.session.json`);
+
+async function sessionNow({ token, sessionId }: Lead): Promise<string> {
+  try {
+    const now = JSON.parse(await readFile(leadSessionFile(token), 'utf8')).sessionId;
+    return typeof now === 'string' && /^[0-9a-f-]{36}$/i.test(now) ? now : sessionId;
+  } catch {
+    return sessionId; // a lead without the hook, or one that never started
+  }
+}
+
 export async function listLeads(): Promise<Lead[]> {
-  return leadsOf(await getStore().read());
+  const leads = leadsOf(await getStore().read());
+  const now = await Promise.all(leads.map(sessionNow));
+  const moved = leads.flatMap((l, i) => (now[i] === l.sessionId ? [] : [{ ...l, was: l.sessionId, sessionId: now[i] }]));
+  if (!moved.length) return leads;
+  // After /clear the terminal has another conversation. The terminal's own record moves first: the
+  // lead is found by it, and when this stops halfway the next call does both again.
+  for (const { was, sessionId } of moved) await moveSession(was, sessionId);
+  const idOf = new Map(moved.map((l) => [l.token, l.sessionId]));
+  const follow = (l: Lead): Lead => ({ ...l, sessionId: idOf.get(l.token) ?? l.sessionId });
+  await getStore().update((cur) => ({ v: 1, leads: leadsOf(cur).map(follow) }));
+  return leads.map(follow);
 }
 
 /** A project has one lead: saving a new one takes the old one's tools away. */

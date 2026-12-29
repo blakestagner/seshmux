@@ -128,5 +128,5 @@ export function createStarter(deps: StarterDeps) {
     }
   }
 
-  return { start, advance };
+  return { start, advance, isStarting: (id: string): boolean => starting.has(id) };
 }

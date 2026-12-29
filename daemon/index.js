@@ -257,6 +257,8 @@ async function startDaemon(opts = {}) {
     });
   }
 
+  await ptyManager.reserveTmuxIds();
+
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(ipcPath(sockPath), () => {

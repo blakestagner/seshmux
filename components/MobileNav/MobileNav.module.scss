@@ -13,7 +13,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 400;
+    z-index: 250; // under dialogs (300), whose buttons are at the bottom too
     display: flex;
     // Safe-area inset so the bar clears the iOS home indicator.
     padding-bottom: env(safe-area-inset-bottom);

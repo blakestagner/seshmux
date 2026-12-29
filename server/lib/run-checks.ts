@@ -5,12 +5,13 @@
 // Approval covers the command text and the harness's files. It does not cover the rest of the
 // project, which a command such as `npm test` also runs.
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { killTree } from './kill-tree';
 import type { PlanCheck, RunSpec } from './run-spec';
 import { clean } from './task-agents';
 import { isOwned, sharedPath } from './tasks';
@@ -125,29 +126,14 @@ export async function commandsHash(
   );
 }
 
-/** Ends a process and everything it started, including children in a process group of their own. */
-function killTree(pid: number): void {
-  const quiet = { timeout: 5000, windowsHide: true } as const;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { ...quiet, stdio: 'ignore' });
-    return;
-  }
-  const ps = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { ...quiet, encoding: 'utf8' });
-  const rows = (ps.stdout ?? '').split('\n').map((l) => l.trim().split(/\s+/).map(Number));
-  const tree = [pid];
-  for (const parent of tree) for (const [child, of] of rows) if (of === parent) tree.push(child);
-  for (const target of [-pid, ...tree]) {
-    try {
-      process.kill(target, 'SIGKILL');
-    } catch {
-      /* already gone */
-    }
-  }
-}
-
 // Commands run in their own process group, so they would outlive a server that stops.
-const active = new Set<number>();
-process.on('exit', () => active.forEach(killTree));
+const active = new Map<number, string>(); // process id -> its folder
+process.on('exit', () => [...active.keys()].forEach(killTree));
+
+/** Ends the command that runs in this folder now. */
+export function endChecks(dir: string): void {
+  for (const [pid, at] of active) if (at === dir) killTree(pid);
+}
 
 /** What seshmux sets for itself is not the user's: `npm ci` skips dev packages in production. */
 function userEnv(): NodeJS.ProcessEnv {
@@ -174,7 +160,7 @@ function runCommand(dir: string, command: string, timeoutMs: number): Promise<Ou
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const { pid } = child;
-    if (pid) active.add(pid);
+    if (pid) active.set(pid, dir);
     const finish = (ok: boolean, note = '', broken = false) => {
       if (done) return;
       done = true;

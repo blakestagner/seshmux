@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, utimesSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { aggregateUsage } from '../../server/lib/store/usage';
+import { aggregateUsage, pricingFor } from '../../server/lib/store/usage';
 
 // Isolated root: a fresh temp dir containing only the myrepo project, copied from the
 // shared fixtures. Using the shared fixtures/ dir directly would pull in the sibling
@@ -157,7 +157,7 @@ describe('aggregateUsage', () => {
 // that model's per-bucket rate. input/cacheCreate/cacheRead/output chosen as 1,000,000
 // each so the resulting cost equals rate.input + rate.cacheWrite + rate.cacheRead +
 // rate.output directly (in USD), easy to hand-check.
-function makeUsageRoot(model: string) {
+function makeUsageRoot(model: string, { id, lines = 1, hour }: { id?: string; lines?: number; hour?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'seshmux-usage-family-'));
   const projDir = join(root, '-Users-demo-github-priced');
   mkdirSync(projDir);
@@ -165,6 +165,7 @@ function makeUsageRoot(model: string) {
     parentUuid: null,
     type: 'assistant',
     message: {
+      id,
       role: 'assistant',
       model,
       content: [{ type: 'text', text: 'ok' }],
@@ -173,6 +174,7 @@ function makeUsageRoot(model: string) {
         cache_creation_input_tokens: 1_000_000,
         cache_read_input_tokens: 1_000_000,
         output_tokens: 1_000_000,
+        ...(hour ? { cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: hour } } : {}),
       },
     },
     uuid: 'p1',
@@ -184,7 +186,7 @@ function makeUsageRoot(model: string) {
     gitBranch: 'main',
   });
   const filePath = join(projDir, 'pppp-0001.jsonl');
-  writeFileSync(filePath, line + '\n');
+  writeFileSync(filePath, (line + '\n').repeat(lines));
   const now = new Date();
   utimesSync(filePath, now, now);
   return root;
@@ -229,6 +231,34 @@ describe('aggregateUsage cost — family pricing', () => {
       const result = await aggregateUsage(30, root, 'claude');
       // fable: input 10 + cacheWrite 12.5 + cacheRead 1 + output 50 = 73.5
       expect(result.estCostUsd).toBeCloseTo(73.5, 6);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  it('knows the prices of the 5.x models, and those of a long Haiku prompt', () => {
+    const of = (m: string, prompt?: number) => {
+      const r = pricingFor(m, prompt);
+      return [r.input, r.output, Number(r.cacheRead.toFixed(4))];
+    };
+    expect(of('claude-opus-5-6')).toEqual([4, 20, 0.2]);
+    expect(of('opus')).toEqual([4, 20, 0.2]);
+    expect(of('opus[1m]')).toEqual([4, 20, 0.2]);
+    expect(of('claude-opus-5')).toEqual([5, 25, 0.5]);
+    expect(of('claude-opus-4-20250514')).toEqual([15, 75, 1.5]);
+    expect(of('claude-sonnet-5-6')).toEqual([2, 10, 0.1]);
+    expect(of('claude-3-5-sonnet-20241022')).toEqual([3, 15, 0.3]);
+    expect(of('claude-fable-5-2')).toEqual([8, 40, 0.2]);
+    expect(of('claude-haiku-5-5', 100_000)).toEqual([0.1, 0.5, 0.01]);
+    expect(of('claude-haiku-5-5', 100_001)).toEqual([0.5, 2.5, 0.05]);
+  });
+
+  it('counts a message once, however many lines it has, and an hour of cache at twice the input', async () => {
+    const root = makeUsageRoot('claude-opus-5-6', { id: 'msg_1', lines: 3, hour: 1_000_000 });
+    try {
+      const result = await aggregateUsage(30, root, 'claude');
+      expect(result.totalTokens).toBe(3_000_000);
+      expect(result.estCostUsd).toBeCloseTo(4 + 8 + 0.2 + 20, 6);
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }

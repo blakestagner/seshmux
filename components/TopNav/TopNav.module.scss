@@ -113,6 +113,35 @@
   gap: 14px;
 }
 
+.needsWrap {
+  position: relative;
+  display: flex;
+}
+
+.needsBtn {
+  padding: 4px 10px;
+  border: 1px solid var(--waiting);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.needsMenu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 200;
+  width: min(560px, 90vw);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-dropdown), var(--shadow);
+
+  > section > * {
+    margin-bottom: 0; // the card's own, meant for a page
+  }
+}
+
 .liveBadge {
   display: flex;
   align-items: center;
@@ -181,6 +210,7 @@
     cursor: pointer;
   }
   .viewToggle,
+  .needsWrap, // the Agents screen lists the same
   .liveBadge {
     display: none;
   }

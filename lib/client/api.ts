@@ -509,6 +509,7 @@ export type Task = {
   promptSent?: boolean; // false = its agent is open but still needs the goal
   ptyId?: string; // its live agent
   dir?: string; // its worktree
+  canCleanUp?: boolean; // merged, and that folder is still there
   after?: string[]; // ids of the tasks it waits for
   queued?: boolean; // started by you, waiting for those
   base?: string; // the shared branch its work merges into
@@ -584,8 +585,8 @@ export type AgentNumbers = Record<string, { toolCalls: number; sentBack: number;
 export function getAgentNumbers(): Promise<AgentNumbers> {
   return req('/api/tasks/numbers');
 }
-/** What earlier runs recorded for a project: the text of its .seshmux/lessons.md, null when there is none. */
-export function getLessons(projectId: string): Promise<{ text: string | null; path: string }> {
+/** The lead's notes and what earlier runs recorded: .seshmux/notes.md and lessons.md, null when there is none. */
+export function getLessons(projectId: string): Promise<{ text: string | null; path: string; notes: string | null; notesPath: string }> {
   return req(`/api/lessons?project=${encodeURIComponent(projectId)}`);
 }
 
@@ -633,6 +634,11 @@ export function createTask(task: TaskFields & { projectId: string }): Promise<Ta
 
 export function updateTask(id: string, patch: Partial<TaskFields> & { state?: 'done' | 'open'; queued?: false }): Promise<Task> {
   return req(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** Closes a project's merged agents and removes their worktrees; their branches stay. */
+export function cleanUpTasks(projectId: string): Promise<{ removed: number; kept: { goal: string; why: string }[] }> {
+  return req('/api/tasks/clean-up', { method: 'POST', body: JSON.stringify({ projectId }) });
 }
 
 export function deleteTask(id: string): Promise<{ ok: boolean }> {

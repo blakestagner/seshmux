@@ -39,9 +39,13 @@ const safeRenderer = new marked.Renderer();
 safeRenderer.link = function linkRenderer(token) {
   const href = (token.href ?? '').trim();
   const safeHref = /^(https?:|mailto:|#|\/)/i.test(href) ? href : '#';
-  const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-  return `<a href="${escapeHtml(safeHref)}"${title} rel="noopener noreferrer">${this.parser.parseInline(token.tokens)}</a>`;
+  // Both are escaped already, by renderMarkdown. Again would turn the & of a URL into &amp;amp;.
+  const title = token.title ? ` title="${token.title}"` : '';
+  return `<a href="${safeHref}"${title} rel="noopener noreferrer">${this.parser.parseInline(token.tokens)}</a>`;
 };
+// The same for code, which marked would escape itself.
+safeRenderer.codespan = ({ text }) => `<code>${text}</code>`;
+safeRenderer.code = ({ text }) => `<pre><code>${text}\n</code></pre>\n`;
 marked.use({ renderer: safeRenderer });
 
 export function renderMarkdown(text: string): string {

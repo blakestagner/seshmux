@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { writeScopeFor } from '../../server/lib/file-scope';
 import { runBrief } from '../../server/lib/run-prompts';
 import { agent, approve, build, commit, drive, rig, spec, taskOf } from '../helpers/run-rig';
 
@@ -25,6 +26,11 @@ describe('the file scope of a run agent', () => {
 
     await engine.answer(id, questions[0].id, questions[0].options[0]);
     expect((await read('a')).granted).toEqual(['lib/shared']);
+
+    // One the lead adds is launched before the run has it.
+    const added = { ...task, id: 'added', owns: ['src/new'] };
+    const file = await writeScopeFor(added);
+    expect(JSON.parse(readFileSync(file!, 'utf8'))).toMatchObject({ owns: ['src/new'], frozen: ['lib'] });
 
     await engine.stop(id);
     expect(existsSync(scopeOfTask(task.id))).toBe(false);

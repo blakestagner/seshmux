@@ -16,7 +16,7 @@ export const LEAD_TOOLS = 1;
 export interface LeadRequest {
   token: string;
   tools?: number; // the LEAD_TOOLS it was opened with. Missing = from before there was one
-  method: 'propose_plan' | 'start_agent' | 'list_agents' | 'message_agent' | 'review_agent' | 'decide_stage';
+  method: 'propose_plan' | 'start_agent' | 'list_agents' | 'message_agent' | 'review_agent' | 'decide_stage' | 'save_notes';
   params: Record<string, unknown>;
 }
 

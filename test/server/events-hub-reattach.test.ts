@@ -129,6 +129,31 @@ it('a finished agent is idle soon after a restart, and a working one is not', as
   }
 }, 40_000);
 
+it('a redraw beside an open question does not end it, an answer does', async () => {
+  const turns = JSON.parse(fx('claude-turns.json')) as { end: [number, string][]; working: [number, string][] };
+  const steps = [claudePermission, turns.end.at(-2)![1], turns.working.map(([, d]) => d).find((d) => !/tokens|interrupt|think|thought/.test(d))!, '\x1b[2J\x1b[HDone. The file is there.'];
+  const file = path.join(dir, 'steps.json');
+  writeFileSync(file, JSON.stringify(steps));
+  // Each x it gets shows the next step. Not other input: the screen has a query that Windows answers itself.
+  const script = `const s=JSON.parse(require('fs').readFileSync(${JSON.stringify(file)}));process.stdin.setRawMode(true);process.stdout.write(s.shift());process.stdin.on('data',(d)=>String(d).includes('x')&&process.stdout.write(s.shift()||''))`;
+  const { ptyId } = await conn.spawn({ cwd: dir, args: [process.execPath, '-e', script], cols: 100, rows: 40 });
+  await addEntry({ ptyId, tmuxName: null, provider: 'claude', cwd: dir, startedAt: 1 });
+  const hub = await createEventsHub(deps);
+  try {
+    await until(() => hub.getStatusExplain(ptyId)?.status === 'waiting');
+    for (let i = 0; i < 2; i++) {
+      await conn.write(ptyId, 'x');
+      for (const end = Date.now() + 2500; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+        expect(hub.getStatusExplain(ptyId)?.status).toBe('waiting');
+      }
+    }
+    await conn.write(ptyId, 'x');
+    await until(() => hub.getStatusExplain(ptyId)?.status !== 'waiting');
+  } finally {
+    await hub.close();
+  }
+}, 40_000);
+
 it('never looks at a scratch shell', async () => {
   const [shell, agent] = await Promise.all([claudePermission, claudePermission].map((raw) => silent(raw)));
   const hub = await createEventsHub({ ...deps, scratchPtyIds: async () => new Set([shell]) });

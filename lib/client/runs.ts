@@ -75,6 +75,7 @@ export interface Run {
   questions: RunQuestion[];
   decisions?: Decision[];
   notChecked?: string[]; // the project's own scripts that no check runs. Missing = not known.
+  unsigned?: number; // merges without a signature, where the project signs its commits. Only at Ready
   startedAt: number;
 }
 

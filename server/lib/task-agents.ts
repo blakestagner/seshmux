@@ -33,18 +33,24 @@ export async function agentPtys(listLivePtys: ListLivePtys): Promise<Map<string,
  * Paste a message into an agent and press Enter. A first character such as "!" or "/" would make the
  * agent's program run it as a command, so a text that does not start with a letter or digit gets a line before it.
  */
-export async function tell(write: WritePty, ptyId: string, text: string, enterMs = 300): Promise<void> {
+export async function tell(write: WritePty, ptyId: string, text: string, enterMs?: number): Promise<void> {
   const body = clean(text);
   if (!body) return;
   await enter(write, ptyId, /^[\p{L}\p{N}]/u.test(body) ? body : `Message from seshmux:\n${body}`, enterMs);
 }
 
 /** Types a command of the agent's own program, such as the provider's compactCommand. Never for text from anyone else. */
-export async function typeCommand(write: WritePty, ptyId: string, command: string, enterMs = 300): Promise<void> {
+export async function typeCommand(write: WritePty, ptyId: string, command: string, enterMs?: number): Promise<void> {
   await enter(write, ptyId, clean(command), enterMs);
 }
 
-async function enter(write: WritePty, ptyId: string, text: string, enterMs: number): Promise<void> {
+/**
+ * How long a TUI needs to take in a paste before Enter counts as Enter. Windows passes a paste on key
+ * by key: Codex took 0.62 ms per character, and an Enter before the end became a line of the text.
+ */
+export const enterDelay = (text: string, win = process.platform === 'win32'): number => 300 + (win ? text.length : 0);
+
+async function enter(write: WritePty, ptyId: string, text: string, enterMs = enterDelay(text)): Promise<void> {
   await write(ptyId, memoryPaste(text));
   // Enter goes separately: sent with the paste, a TUI can take it as part of the text.
   await new Promise((r) => setTimeout(r, enterMs));

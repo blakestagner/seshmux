@@ -30,6 +30,7 @@
 
 const net = require('node:net');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const pty = require('@homebridge/node-pty-prebuilt-multiarch');
 const {
@@ -93,6 +94,13 @@ const proc = pty.spawn(file, ptyArgs, {
   cwd,
   env: { ...process.env, ...(env || {}) },
 });
+
+// Windows can't delete a folder that is a process's cwd, and this process outlives the session a bit.
+try {
+  process.chdir(os.homedir());
+} catch {
+  // then the folder is only free once this process ends
+}
 
 /**
  * Kill the PTY's whole PROCESS GROUP, not just its leader.

@@ -15,6 +15,8 @@ export type ToastProps = {
   // classic single-session line; more aggregate into a counter.
   repos: string[];
   reason: string;
+  what?: string; // what `repos` counts
+  action?: string; // the button, when it is not a jump to a terminal
   onJump: () => void;
   onClose: () => void;
 };
@@ -25,7 +27,7 @@ function repoSummary(repos: string[]): string {
   return repos.length > 2 ? `${shown} +${repos.length - 2}` : shown;
 }
 
-export default function Toast({ open, repos, reason, onJump, onClose }: ToastProps) {
+export default function Toast({ open, repos, reason, what = 'sessions', action, onJump, onClose }: ToastProps) {
   const many = repos.length > 1;
   return (
     <div className={`${styles.toast} ${open ? styles.show : ''}`}>
@@ -33,7 +35,7 @@ export default function Toast({ open, repos, reason, onJump, onClose }: ToastPro
       <span className={styles.text}>
         {many ? (
           <>
-            <strong className={styles.repo}>{repos.length} sessions</strong> need your input —{' '}
+            <strong className={styles.repo}>{repos.length} {what}</strong> need your input —{' '}
             {repoSummary(repos)}
           </>
         ) : (
@@ -44,7 +46,7 @@ export default function Toast({ open, repos, reason, onJump, onClose }: ToastPro
       </span>
       <span className={styles.jump}>
         <Button variant="primary" onClick={onJump}>
-          {many ? 'Jump to next' : 'Jump to it'}
+          {action ?? (many ? 'Jump to next' : 'Jump to it')}
         </Button>
       </span>
       <IconButton label="Dismiss" onClick={onClose}>

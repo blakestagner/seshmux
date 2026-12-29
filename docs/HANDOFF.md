@@ -11,7 +11,7 @@ Read this first. It replaces the pre-build handoff (which opened with "nothing h
 | | |
 | --- | --- |
 | npm | `seshmux` — published; `npm view seshmux version` for the latest |
-| `main` | version **0.9.2** as of 2026-12-16 |
+| `main` | version **0.10.0** once #80 is merged; 0.9.2 is the last one on npm (checked 2026-12-26) |
 | Tests | `npm test` = lint:styles gate, then vitest |
 | CI | `.github/workflows/ci.yml` — ubuntu + macOS + Windows × node 20/22. Installs tmux, because the daemon's tmux-tier tests **silently SKIP** without it (a CI that gates on nothing looks green). |
 
@@ -102,7 +102,7 @@ Runs:
 - **Finish branch** never runs git hooks for its merge (hooks folder off, fsmonitor off), because agents write the branch and deciding which of its files git would run as a hook was a list that could only be got wrong. When the project has hooks, the result carries `hooksNote` and the app says so; a project that relies on `post-merge` (for example to install packages) runs it by hand after finishing. Tools that run from their own config during other git commands (lefthook, pre-commit) are not involved in the merge.
 - **Merge drivers and filters.** A tracked `.gitattributes` can name a driver or filter, but the command comes only from the git config, which git never takes from a branch. So a branch alone can't make git run a new program, and seshmux leaves them on, because turning them off would break git-lfs. Two things do get past this. A command the user configured that runs a file of the repository (`./scripts/merge.sh`) runs that file as the checkout has it. And all worktrees share the repository's `.git/config`, which the file ownership does not protect: an agent with a shell, or with an edit by absolute path, can define a driver there, as it can change any other file of the user.
 - Saved data that can't be read (`StoreReadError` in `json-store.ts`) is never taken for empty: a tick does nothing, and routes answer 503. An invalid `tasks.json` counts as unreadable until the user repairs or moves it, because a run without its tasks would make them again. The other stores read invalid JSON as empty, and copy the file to `<file>.corrupt` before they replace it.
-- One live run so far, with Claude Haiku 5.5 on macOS. Codex agents, Windows and Linux are untested in a run.
+- Two live runs so far, both with Claude on macOS: recipe-box and trip-budget. The second went on after a reboot had closed an agent's terminal, and reached Ready on 2026-12-26. Three more on Windows 11 on 2026-12-29 (pr80-probe, Claude Haiku), all to Ready, with signed merges, a question to the user and a server restart in between. Codex agents inside a run, and Linux, are untested.
 - Only tested with fake agents: **Send this to** the owner of a file, the lead's `sendTo`, **Accept as it is**, **Leave it as it is** on a finding, the question about uncommitted files, and the message about a lead that is older than the server.
 - A lead has no editing tools, but it can still change files with shell commands. Its instructions forbid that. In the folder of the shared branch the run notices it, elsewhere nothing does.
 - A lead that is older than the server is only noticed when it calls `decide_stage`.
@@ -110,29 +110,40 @@ Runs:
 - `.seshmux/lessons.md` is local to one checkout (`.seshmux/.gitignore` ignores it), holds at most 3,000 characters per run, and is a record, not an instruction: prompts quote it inside `<earlier-runs>`.
 - Live on 2026-12-23: compaction took a real lead from 226k to 20k tokens in 26 s. A page reload lost bracketed paste in agent terminals (fixed in `TerminalPane`); mouse tracking and other modes the TUI set once are still lost after a reload in the tmux tier.
 - A script run with extra arguments (`npm run lint -- --ignore-pattern x`) does not count as run, so it is listed under "Not checked" and in the lessons. That is on purpose for `npm test -- one-file`, and wrong for the lint case seen live.
-- Finishing a run's branch leaves its agents' tabs, processes and worktrees. The policy acting on a finding and a live scope refusal were not seen in the live runs (no case arose); both are covered by tests and by a direct call of the hook.
+- Finishing a run's branch leaves its agents' tabs, processes and worktrees until the user presses **Clean up** in the project's header on the board (`clean-up.ts`). It skips an agent that is not idle, has a side shell open or has uncommitted files, and says which. The policy acting on a finding was not seen in the live runs (no case arose), only in tests. The scope hook refused a real Claude Haiku's write on 2026-12-26 (CLI 2.1.358), outside a run.
 - The terminal takes OSC 52 clipboard writes (`lib/client/osc52.ts`) once, within 1.5 s of a mouse selection (or Ctrl+C on it) in that pane, while the program has the mouse, and never answers a read. Seen on the real page: a drag in a fullscreen Claude Code copied the selected text. Nothing of the Windows copy and paste work was run on Windows.
 - Two tmux servers can end up sharing the one default socket path (a new one starts while the old one's socket file is gone). Only one is reachable then; the other's sessions keep running but can't be found again after a daemon restart.
 - An agent of the board has no tab or grid tile unless the user opens it from its card, and that tab is gone again after a reload. Chats, workspaces and new projects can be started on a chosen model.
 - After a server restart, finished agents show as working for up to a minute, until the status classifier has seen them be quiet.
-- A lead over 100k tokens is told to `/compact` before the engine asks it something (`LEAD_COMPACT_AT`), once per question. It can still pass 100k while it answers, or between questions when the user talks to it. Text the user left unsent in the lead's input is sent together with the command, as with any prompt. Not tried with a real `/compact`.
+- A lead over 100k tokens is told to `/compact` before the engine asks it something (`LEAD_COMPACT_AT`), once per question. It can still pass 100k while it answers, or between questions when the user talks to it. Text the user left unsent in the lead's input is sent together with the command, as with any prompt. Worked in a live run on 2026-12-26: about 50 s, and the lead then carried out the user's answers.
 - A review starts again from the beginning after a server restart.
 - Files the user lets an agent change stay allowed until the run ends.
+- The scope hook refuses edits in every checkout of the project but the agent's own, also by absolute path. An edit with the shell is not refused, and outside its worktree the review does not see it.
+- Prices in `store/usage.ts` are typed in by hand (2026-12-26). They leave out fast mode and data residency.
+- The engine's own merges are signed when `commit.gpgsign` is on. When that fails or takes over 20 seconds (a passphrase, a key to touch), the merge is made unsigned and the run says so at Ready. A signing program named in the repository's own config is ignored in every merge seshmux makes, because agents can write that file: it has to be in the global config. A repository that requires signed commits then refuses the branch.
+- The lead can send one stage back 3 times, plus the extra rounds the user allows; then the user is asked. A change of the plan, a change asked for at Ready and commits the user keeps give the run its repair rounds again.
+- After Stop, starting the same plan again takes over the merged agents whose role, goal, checks and files are the same. Everything else is done anew.
+- Stop ends the check command that runs. A server that is killed hard leaves its check commands running.
+- Output without the question does not end `waiting`: the hub reads the drawn screen again (`lookAgainSoon` in `events-hub.ts`), after 0.3 s and up to 8 s when the question keeps being there. So a status can stay on waiting for some seconds after an answer. The screen is drawn from at most 4 MB of scrollback, so a question that stays open while more than that is printed is lost.
+- A launch command over 15,000 bytes runs without tmux (`TMUX_ARGS_MAX` in `session-start.ts`), because tmux refuses it.
+- After a daemon restart, tmux sessions keep their ptyId. Two that already had the same one, from a restart before this change, still share a status hook until they are reopened.
+- A lead gets `.seshmux/notes.md` at the start of each conversation, also after `/clear`, from a SessionStart hook (`providers/lead-hook.ts`), and keeps it with `save_notes` (at most 8,000 characters, the version before is `notes.previous.md`). The hook also says which conversation the terminal is on, and `listLeads` moves the lead's record and the ledger there. Leads opened before this change have neither until they are reopened. A lead that is closed right after `/clear`, before any message, can't be reopened: a new lead gets the same notes. How well a lead keeps the notes depends on the model. Anyone who can write in the project folder can change them, so they are passed on as a record and not as an instruction.
+- Two servers that start within seconds of each other after a reboot can both restore the same session.
 - "Not checked" at Ready can list too much: a check that does the same with other arguments does not count for a script. `lint:css` is not listed when `lint` exists, and packages are only found through `workspaces` in package.json.
+- The lead may ask about minor notes once in the last stage, all together. After an answer there it is told not to, because each repair is read again and brings new ones; they are listed at Ready. That is a rule in its prompt, not enforced; the live lead followed it on 2026-12-26.
 - Minor notes at Ready may be solved already. They say so, because nothing knows which ones are.
 - Only Claude can lead. A Codex agent in a run needs **Send goal**, because Codex can't take its goal at launch.
 - A user who types `/model` changes that agent's model. Plan with agents does not see such a change: it passes only a model seshmux launched the chat with.
 - Codex exits on a feature name it doesn't know. A version without `multi_agent_v2` would not start a run agent.
 - Approval does not cover project code that a check runs, such as the tests behind `npm test`.
-- `.env` and other ignored files are not copied into worktrees, so checks that need them fail.
+- `.env` and other ignored files are copied into a worktree only when the project's `.worktreeinclude` names them (gitignore syntax, as in Claude Code; `copyIncluded` in `workspaces.ts`), because the user decides which secrets an agent gets. Without that file, checks that need them fail.
 - While an agent works, file ownership is only enforced for Claude's editing tools (a PreToolUse hook passed with `--settings`, `providers/scope-hook.ts`, fed by `file-scope.ts`). Shell commands and Codex agents are only checked at review. The hook fails open, also when the user's settings have `disableAllHooks`.
 - Plan with agents also closes the chat's side shells, and takes at least 2.5 seconds, because the resumed chat must stay open that long to count.
 - Reopening a closed lead does not check that it stays open. Leads saved before their folder was recorded are resumed from the project folder.
-- Run worktrees are kept until the user removes them.
+- Run worktrees are kept until the user cleans them up. The agents of a run that was stopped before their work was merged are not offered for that.
 - Plans with agents need git 2.38 or newer, for `git merge-tree --write-tree`. An older git is refused when the run starts.
 - Only one server per config folder acts on runs, reviews and queued tasks. Another one, such as a dev server beside the installed app, refuses plans and run actions with a message, and takes over when the first one stops.
 - If the user keeps outside commits and the plan has no reviewers, nobody reviews them. The question says so.
-- The file scope hook only looks inside the agent's own worktree. An edit with an absolute path into the user's main checkout is not refused, and the review does not see it.
 - With `autoFix`, the policy also takes the lead's recommended repair for a `data` finding. The agent is told to make what the reviewer expected true, and the recheck judges by that. Security findings, and whatever comes back after a finding of the security reviewer, always go to the user.
 - A Claude session that seshmux starts with a chosen model gets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` through `--settings`, so the CLI's advisor tool can't bring in a stronger model than the plan allows. A session on the CLI default keeps the user's advisor. Sessions opened before this change keep it until they are reopened.
 - Claude Code cuts an MCP server's instructions at 4,096 characters. The lead's are kept under that by a test; before 2.1.296 the limit was 2,048, so an older CLI loses the second half.
@@ -143,14 +154,15 @@ Tasks and sessions:
 - The review loop of a task outside a run lives in memory, so a server restart ends it. Its reviewer is read-only, so a check such as "tests pass" usually stays unverified and needs the user's Merge.
 - A session that ends with an error is reopened at the next server start, not at once. Any exit code other than 0 counts as a crash.
 - Closing a tab, and the cleanup at shutdown (`server/index.ts`), forget sessions by terminal id alone. A crashed session that had the same id is forgotten too, and is not reopened.
+- Windows can't delete a folder that a process works in. git then deletes the files, forgets the worktree and fails on the folder. `removeWorktree` in `workspaces.ts` finishes that, and says so when a program outside seshmux holds the folder for over 10 seconds; the same choice again completes it. **Finish** closes the workspace's own terminals first, only on Windows.
+- Git for Windows deletes through a junction, so `removeWorktree` unlinks every link in the worktree first.
+- Windows passes a paste on key by key, so Enter waits 1 ms per character there (`enterDelay` in `task-agents.ts`). A goal of 6,000 characters takes 6 seconds to send.
 - Two Codex agents started in one folder can be swapped if the older one is prompted first.
-- After `/clear`, a tab stays on the old session until reload. Reload doesn't fix it if another Claude agent shares the folder. A newer session is only followed if it began after the tab's own went quiet, so an agent in a plain terminal in the same folder is normally not mistaken for it.
+- After `/clear`, a tab follows to the new conversation once that has its first message (`startedByClear`, `ledger-binding.ts`), unless another agent of the same provider runs in the folder. A `/clear` in a plain terminal in the same folder, while the tab's agent is the only one seshmux knows there, is mistaken for the tab's own. After a reload any newer session counts, if it began after the tab's own went quiet. Codex tabs only follow on reload.
 - `createCodexLineParser` doesn't read the `item_completed` records Codex 0.174 writes.
-- On Windows, a restored tab with no known project shows its full path (`split('/')` in `app/page.tsx`).
-- **Send goal** has only been tested with a fake agent.
+- **Send goal** worked with a real Codex 0.167 on Windows on 2026-12-29. It refuses while Codex asks whether to trust the folder. A question that no pattern in `providers/manifests/` knows would still get the goal typed into it.
 - The question layout of Claude's multiple-choice prompt is only tested with a hand-written screen. A Codex agent that quotes a question may show as waiting after a server restart.
 - After a server restart or a page reload, idle agents can show as working for some seconds, until their screen was read.
-- The cost estimate in `store/usage.ts` uses one price per model family and is out of date for the 5.5 models (too high, for small Haiku prompts about ten times).
 - A page that is older than the server offers a reload, but only in the installed app, and only for tabs opened after this is installed. Not tried with a real update: do that in the release check, with a second tab open.
 
 ### Testing notes

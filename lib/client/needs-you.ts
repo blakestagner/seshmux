@@ -97,6 +97,9 @@ function needsOfRun(run: Run, items: BoardItem[], leads: Lead[], closed: ClosedL
   return out;
 }
 
+// Most urgent first: an agent that stands still, then a run that does, then what nothing waits for.
+const ORDER: NeedKind[] = ['waiting', 'question', 'unverified', 'commands', 'blocked', 'exhausted', 'lead', 'plan', 'ready', 'start'];
+
 /** At most one need per card, so each agent or task asks for one thing at a time. */
 export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], leads: Lead[] = [], closed: ClosedLead[] = []): Need[] {
   const unapproved = plans
@@ -108,8 +111,8 @@ export function needsYou(items: BoardItem[], plans: Plan[], runs: Run[] = [], le
     .filter((n) => n !== null)
     // What went wrong with a task is its run's to say. A terminal that waits is not: only the user can answer there.
     .filter((n) => n.kind !== 'blocked' || !n.taskId || !isManaged(runs, { id: n.taskId }));
-  const suggested = items.map((i) => suggestionOf(i, runs)).filter((n) => n !== null); // last: nothing is stuck without them
-  return [...unapproved, ...ofRuns, ...ofItems, ...suggested];
+  const suggested = items.map((i) => suggestionOf(i, runs)).filter((n) => n !== null);
+  return [...unapproved, ...ofRuns, ...ofItems, ...suggested].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
 
 /** What a closed lead's card offers. */

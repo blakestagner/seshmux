@@ -13,7 +13,8 @@ import path from 'node:path';
 import { configDir, dial } from '../daemon-client';
 import { startSession } from '../session-start';
 import { getProviders } from './providers/types';
-import { derivedWorkspaceParent } from './store/scan';
+import { derivedWorkspaceParent, worktreeParent } from './store/scan';
+import { listLeads } from './leads';
 import { readEntries, removeByPtyId, updateEntry, type LedgerEntry } from './live-ledger';
 import { scratchPtyIds } from './scratch-store';
 import { StoreReadError } from './json-store';
@@ -97,7 +98,6 @@ function defaultPidAlive(pid: number): boolean {
 }
 
 const log = (msg: string) => console.error(`[seshmux] restore: ${msg}`);
-const canon = (cwd: string) => derivedWorkspaceParent(cwd) ?? cwd;
 const real = (dir: string) => realpath(dir).catch(() => dir);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -247,8 +247,16 @@ async function runReconcile(deps: RestoreDeps): Promise<number> {
     survivors.push(entry);
   }
 
-  // f. Volume cap — newest startedAt first; excess kept in the ledger for a
-  //    later boot (still within recency).
+  // f. Volume cap — leads first (a run stands still without its lead), agents whose task is done
+  //    last, newest startedAt first among equals; excess kept in the ledger for a later boot
+  //    (still within recency).
+  const leadSessions = new Set((await listLeads().catch(() => [])).map((l) => l.sessionId));
+  const doneDirs = new Set(await Promise.all((tasks ?? []).flatMap((t) => (t.dir && t.state === 'done' ? [real(t.dir)] : []))));
+  const rank = new Map<LedgerEntry, number>();
+  for (const e of survivors) {
+    rank.set(e, leadSessions.has(e.sessionId ?? '') ? 0 : doneDirs.has(await real(e.cwd)) ? 2 : 1);
+  }
+  survivors.sort((a, b) => rank.get(a)! - rank.get(b)!); // stable
   const toRestore = survivors.slice(0, maxRestores);
   for (const entry of survivors.slice(maxRestores)) {
     log(`skipping ${entry.ptyId}: over the ${maxRestores}-restore cap — keeping for next boot`);
@@ -303,6 +311,8 @@ async function holderAlive(
 
 // 'ok' | reason string. Resumable = provider has a non-missing project at the
 // entry's canonical cwd AND a session with the entry's id whose mtime is recent.
+// A worktree's sessions are listed under its repo. Git is asked, because the sync lookup only
+// knows what a scan has cached; a provider may still list the worktree by itself, so that counts too.
 async function resumability(
   providersFn: typeof getProviders,
   entry: LedgerEntry,
@@ -312,11 +322,11 @@ async function resumability(
   const providers = await providersFn();
   const provider = providers.find((p) => p.id === entry.provider);
   if (!provider) return 'no such provider';
-  const wantPath = canon(entry.cwd);
+  const parent = derivedWorkspaceParent(entry.cwd) ?? (await worktreeParent(entry.cwd));
   const projects = await provider.scanProjects();
-  const project = projects.find((p) => p.path === wantPath && !p.missing);
-  if (!project) return 'project missing/unscannable';
-  const sessions = await provider.listSessions(project.id);
+  const found = projects.filter((p) => (p.path === parent || p.path === entry.cwd) && !p.missing);
+  if (!found.length) return 'project missing/unscannable';
+  const sessions = (await Promise.all(found.map((p) => provider.listSessions(p.id)))).flat();
   const session = sessions.find((s) => s.id === entry.sessionId);
   if (!session) return 'session not resumable';
   if (nowMs - session.mtime > recencyMs) return 'session stale (>48h)';

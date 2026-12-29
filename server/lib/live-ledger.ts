@@ -88,6 +88,14 @@ export async function updateEntry(ptyId: string, patch: Partial<LedgerEntry>): P
   }));
 }
 
+/** The terminal that ran one session runs another now, as after /clear. */
+export async function moveSession(from: string, to: string): Promise<void> {
+  await getStore().update((cur) => ({
+    ...cur,
+    entries: cur.entries.map((e) => (!e.endedAt && e.sessionId === from ? { ...e, sessionId: to } : e)),
+  }));
+}
+
 /** §1a PURE bind rule, exported for unit tests: newest (max startedAt) entry
  *  with matching provider + canonical cwd and NO sessionId, or null. */
 export function pickBindTarget(

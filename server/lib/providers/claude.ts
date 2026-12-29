@@ -36,6 +36,7 @@ import {
   refreshHookScript,
   uninstallHooks,
 } from './status-hooks';
+import { writeLeadHook } from './lead-hook';
 import { NO_ADVISOR, writeScopeHook } from './scope-hook';
 
 const NO_ADVISOR_FLAG = `--settings=${JSON.stringify({ env: NO_ADVISOR })}`;
@@ -208,6 +209,21 @@ export class ClaudeProvider implements AgentProvider {
     return file ? tailCtx(file, windowForModel) : null;
   }
 
+  // Seen in transcripts of 2.1.335 to 2.1.339: the command is a user record within the first 11.
+  async startedByClear(projectId: string, sessionId: string): Promise<boolean> {
+    const file = await this.sessionFile(projectId, sessionId);
+    if (!file) return false;
+    const { lines } = await readForward(file, 0, 256 * 1024);
+    return lines.slice(0, 30).some((line) => {
+      try {
+        const { type, message } = JSON.parse(line);
+        return type === 'user' && typeof message?.content === 'string' && message.content.trimStart().startsWith('<command-name>/clear<');
+      } catch {
+        return false;
+      }
+    });
+  }
+
   async activity(projectId: string, sessionId: string): Promise<ActivityItem[]> {
     const file = await this.sessionFile(projectId, sessionId);
     return file ? readActivity(file, claudeActivity) : [];
@@ -256,6 +272,11 @@ export class ClaudeProvider implements AgentProvider {
     withoutEditing: (argv) => withoutTools(argv, 'Edit,Write,NotebookEdit'),
     // One --settings only: the scope's file carries what withModel's did.
     withFileScope: ([bin, ...rest], scopeFile) => [bin, `--settings=${writeScopeHook(scopeFile)}`, ...rest.filter((a) => a !== NO_ADVISOR_FLAG)],
+    withLeadNotes: ([bin, ...rest], sessionFile, notesFile) => [
+      bin,
+      `--settings=${writeLeadHook(sessionFile, notesFile, rest.includes(NO_ADVISOR_FLAG))}`,
+      ...rest.filter((a) => a !== NO_ADVISOR_FLAG),
+    ],
     continue: () => [CLAUDE_BIN, '--continue'],
     // `--resume=<id>` (glued, not `--resume <id>`) so a hostile id starting with `-` can
     // never be parsed as a separate flag — flag-proof even if a caller skips validation.

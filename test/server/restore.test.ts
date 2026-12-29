@@ -2,12 +2,14 @@
 // reconcile (fakes injected via RestoreDeps). No real daemon, no real providers.
 import { StoreReadError } from '../../server/lib/json-store';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { planReconcile, reconcile, _resetReconcileForTest, type LivePty } from '../../server/lib/restore';
 import type { LedgerEntry } from '../../server/lib/live-ledger';
 import { _resetScratchStoreForTest, addScratch } from '../../server/lib/scratch-store';
+import { _resetLeadsForTest, saveLead } from '../../server/lib/leads';
 import { _resetTasksForTest, addTask, updateTask } from '../../server/lib/tasks';
 
 // ---- helpers ---------------------------------------------------------------
@@ -177,6 +179,33 @@ describe('reconcile', () => {
     const startSessionFn = makeStartSession();
     await reconcile({ ...baseDeps(), dialFn: makeDial([]), startSessionFn: startSessionFn as any });
     expect(startSessionFn.mock.calls[0][0]).toMatchObject({ resumeId: 'sess-1', model: 'haiku', noSubagents: true });
+  });
+
+  it('restores a session in a git worktree, which its provider lists under the repo', async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, stdio: 'pipe' });
+    const repo = fs.realpathSync.native(existingCwd);
+    git(repo, 'init');
+    git(repo, 'commit', '--allow-empty', '-m', 'first');
+    const wt = path.join(fs.realpathSync.native(dir), 'wt');
+    git(repo, 'worktree', 'add', wt);
+    await ledger.addEntry(entry({ ptyId: 'old', cwd: wt, sessionId: 'sess-1' }));
+    const startSessionFn = makeStartSession();
+    const deps = { ...baseDeps(), providersFn: makeProviders({ 'sess-1': NOW }, repo), dialFn: makeDial([]) };
+    expect(await reconcile({ ...deps, startSessionFn: startSessionFn as any })).toBe(1);
+    expect(startSessionFn.mock.calls[0][0]).toMatchObject({ projectPath: wt, resumeId: 'sess-1' });
+  });
+
+  it('restores the lead before newer agents when not all can be', async () => {
+    _resetLeadsForTest();
+    await saveLead({ token: 't', projectId: 'p', sessionId: 'lead' });
+    await ledger.addEntry(entry({ ptyId: 'l', cwd: existingCwd, sessionId: 'lead', startedAt: 1 }));
+    await ledger.addEntry(entry({ ptyId: 'a', cwd: existingCwd, sessionId: 'agent', startedAt: 2 }));
+    const startSessionFn = makeStartSession();
+    const deps = { ...baseDeps(), providersFn: makeProviders({ lead: NOW, agent: NOW }), dialFn: makeDial([]), maxRestores: 1 };
+    await reconcile({ ...deps, startSessionFn: startSessionFn as any });
+    expect(startSessionFn.mock.calls.map((c) => c[0].resumeId)).toEqual(['lead']);
+    _resetLeadsForTest();
   });
 
   it('happy path: one lost holder entry with a fresh, resumable session is re-spawned once; old entry removed', async () => {

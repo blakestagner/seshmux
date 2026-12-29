@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import * as ws from '../../server/lib/workspaces';
+import { canSymlink } from '../helpers/platform';
 
 // `git worktree list --porcelain` ALWAYS emits forward-slash paths, even on Windows, while
 // node's realpathSync()/record.dir use the native separator (backslash on Windows). Mirrors
@@ -116,6 +117,36 @@ describe('workspaces.create', () => {
   });
 });
 
+describe('.worktreeinclude', () => {
+  it('copies only ignored files it names, and finishing leaves no second copy of them', async () => {
+    writeFileSync(join(repo, '.gitignore'), '.env*\nsecret.key\nnode_modules/\n');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env*\nREADME.md\nplain.txt\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'ignore']);
+    mkdirSync(join(repo, 'app'));
+    for (const f of ['.env', 'app/.env.local', 'secret.key', 'plain.txt']) writeFileSync(join(repo, f), f);
+    if (canSymlink()) symlinkSync(join(repo, 'secret.key'), join(repo, '.env.link'));
+
+    const { dir } = await ws.create(repo);
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toBe('.env');
+    expect(existsSync(join(dir, 'app/.env.local'))).toBe(true);
+    for (const f of ['secret.key', 'plain.txt', '.env.link']) expect(existsSync(join(dir, f))).toBe(false);
+    expect(await ws.dirtyCount(dir)).toBe(0);
+
+    writeFileSync(join(dir, 'app/.env.local'), 'changed');
+    const { leftovers } = await ws.remove(dir, { mode: 'keep' });
+    expect(readFileSync(join(leftovers!, 'app/.env.local'), 'utf8')).toBe('changed');
+    expect(existsSync(join(leftovers!, '.env'))).toBe(false);
+  });
+
+  it('copies nothing without that file', async () => {
+    writeFileSync(join(repo, '.gitignore'), '.env\n');
+    writeFileSync(join(repo, '.env'), 'x');
+    const { dir } = await ws.create(repo);
+    expect(existsSync(join(dir, '.env'))).toBe(false);
+  });
+});
+
 describe('workspaces.dirtyCount', () => {
   it('counts modified files in the worktree', async () => {
     const ws = await freshWorkspaces();
@@ -127,6 +158,105 @@ describe('workspaces.dirtyCount', () => {
 });
 
 describe('workspaces.remove', () => {
+  // On Windows git then deletes the files, forgets the worktree and fails on the folder.
+  const holdFolder = (cwd: string, ms: number) =>
+    new Promise<void>((ready) => {
+      const child = spawn(process.execPath, ['-e', `console.log(1);setTimeout(()=>{},${ms})`], { cwd, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+      child.stdout.once('data', () => ready());
+    });
+
+  it.each(['keep', 'merge', 'discard'] as const)('%s: waits for a program that still has the folder open', async (mode) => {
+    const { dir, branch } = await ws.create(repo);
+    writeFileSync(join(dir, 'done.txt'), 'x');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-q', '-m', 'work']);
+    await holdFolder(dir, 2500);
+    await ws.remove(dir, { mode, force: true });
+    expect(existsSync(dir)).toBe(false);
+    expect(await ws.list(repo)).toEqual([]);
+    expect(git(repo, ['branch', '--list', branch]).includes(branch)).toBe(mode !== 'discard');
+    expect(existsSync(join(repo, 'done.txt'))).toBe(mode === 'merge');
+  }, 30_000);
+
+  it('ends what runs in the folder only when nothing can refuse any more', async () => {
+    const { dir } = await ws.create(repo);
+    const freed: string[] = [];
+    const freeFolder = async (d: string) => {
+      expect(existsSync(join(d, '.git'))).toBe(true);
+      freed.push(d);
+    };
+    writeFileSync(join(dir, 'README.md'), 'theirs');
+    for (const mode of ['keep', 'merge', 'discard'] as const) await expect(ws.remove(dir, { mode, freeFolder })).rejects.toThrow();
+    git(dir, ['commit', '-qam', 'theirs']);
+    writeFileSync(join(repo, 'README.md'), 'ours');
+    git(repo, ['commit', '-qam', 'ours']);
+    await expect(ws.remove(dir, { mode: 'merge', freeFolder })).rejects.toThrow(); // a conflict
+    expect(freed).toEqual([]);
+    await ws.remove(dir, { mode: 'keep', freeFolder });
+    expect(freed).toEqual([dir]);
+  });
+
+  it.each(['keep', 'merge', 'discard'] as const)('%s: keeps what the agent writes until its terminal is closed', async (mode) => {
+    writeFileSync(join(repo, '.gitignore'), '.env\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'ignore']);
+    const { dir } = await ws.create(repo);
+    if (mode !== 'discard') {
+      writeFileSync(join(dir, 'done.txt'), 'x');
+      git(dir, ['add', '.']);
+      git(dir, ['commit', '-q', '-m', 'work']);
+    }
+    const edit = async (d: string) => writeFileSync(join(d, 'README.md'), 'late');
+    await expect(ws.remove(dir, { mode, freeFolder: edit })).rejects.toThrow(/uncommitted changes/);
+    expect(readFileSync(join(dir, 'README.md'), 'utf8')).toBe('late');
+    if (mode === 'discard') return;
+    git(dir, ['commit', '-qam', 'late']);
+    const { leftovers } = await ws.remove(dir, { mode, freeFolder: async (d) => writeFileSync(join(d, '.env'), 'late') });
+    expect(readFileSync(join(leftovers!, '.env'), 'utf8')).toBe('late');
+  });
+
+  it.each(['keep', 'merge', 'discard'] as const)('%s: never deletes what a linked folder points to', async (mode) => {
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'ignore']);
+    mkdirSync(join(repo, 'node_modules/pkg'), { recursive: true });
+    writeFileSync(join(repo, 'node_modules/pkg/index.js'), 'x');
+    const { dir } = await ws.create(repo);
+    writeFileSync(join(dir, 'done.txt'), 'x');
+    git(dir, ['add', 'done.txt']);
+    git(dir, ['commit', '-q', '-m', 'work']);
+    // A junction on Windows. Inside a real folder, because on posix `node_modules/` does not ignore a link.
+    mkdirSync(join(dir, 'node_modules'));
+    symlinkSync(join(repo, 'node_modules/pkg'), join(dir, 'node_modules/pkg'), 'junction');
+    await ws.remove(dir, { mode, force: true });
+    expect(existsSync(dir)).toBe(false);
+    expect(readFileSync(join(repo, 'node_modules/pkg/index.js'), 'utf8')).toBe('x');
+  });
+
+  it.each(['keep', 'merge'] as const)('%s: finishes a removal that stopped halfway, but never deletes files it does not know', async (mode) => {
+    const { dir } = await ws.create(repo);
+    git(repo, ['worktree', 'remove', '--force', dir]);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'mine.txt'), 'x');
+    await expect(ws.remove(dir, { mode })).rejects.toThrow(/has files in it/);
+    expect(existsSync(join(dir, 'mine.txt'))).toBe(true);
+    rmSync(join(dir, 'mine.txt'));
+    await ws.remove(dir, { mode });
+    expect(existsSync(dir)).toBe(false);
+    expect(await ws.list(repo)).toEqual([]);
+  });
+
+  it('a git that takes too long is really ended, with the programs it started', async () => {
+    const mark = join(repo, 'late').replace(/\\/g, '/');
+    const slow = `!"${process.execPath.replace(/\\/g, '/')}" -e "setTimeout(()=>require('fs').writeFileSync('${mark}',''),4000)"`;
+    const t0 = Date.now();
+    await expect(ws.git(repo, ['-c', `alias.slow=${slow}`, 'slow'], 1000)).rejects.toMatchObject({ killed: true });
+    expect(Date.now() - t0).toBeLessThan(4000);
+    if (process.platform !== 'win32') return; // there only git itself is ended, so that it can clean up
+    await new Promise((r) => setTimeout(r, 4500));
+    expect(existsSync(mark)).toBe(false);
+  }, 20_000);
+
   it('merge: merges the branch into the default branch and removes the worktree', async () => {
     const ws = await freshWorkspaces();
     const { dir, branch } = await ws.create(repo);
@@ -635,6 +765,31 @@ describe('workspaces.reconcile', () => {
     await ws.reconcile();
 
     expect(await ws.list(repo)).toHaveLength(0);
+  });
+
+  it('keeps the record of a shared branch while git cannot answer', async () => {
+    const ws = await freshWorkspaces();
+    const { dir } = await ws.create(repo, { branch: 'feature/x' });
+    const PATH = process.env.PATH;
+    process.env.PATH = '';
+    try {
+      await ws.reconcile();
+    } finally {
+      process.env.PATH = PATH;
+    }
+    expect((await ws.listOwned(repo)).map((r) => r.dir)).toEqual([dir]);
+  });
+
+  it('discard asks for force when commits are only on that branch', async () => {
+    const ws = await freshWorkspaces();
+    const { dir, branch } = await ws.create(repo);
+    writeFileSync(join(dir, 'work.txt'), 'x');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'work']);
+    await expect(ws.remove(dir, { mode: 'discard' })).rejects.toThrow(/1 commit is only on this branch.*requires force/);
+    git(repo, ['branch', 'copy', branch]);
+    await ws.remove(dir, { mode: 'discard' });
+    expect(await ws.listOwned(repo)).toHaveLength(0);
   });
 
   it('keeps valid records untouched', async () => {

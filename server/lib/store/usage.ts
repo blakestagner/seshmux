@@ -28,29 +28,27 @@ const ZERO_SUMMARY: UsageSummary = {
   byProvider: [],
 };
 
-// Family pricing table, USD per million tokens, current published rates. Matched by
-// substring (case-insensitive) against the model string so date-suffixed ids
-// (claude-haiku-4-5-20251001) and bare aliases ("opus"/"sonnet"/"haiku") resolve to the
-// right family without an ever-growing exact-match list. cacheRead = input * 0.1;
-// cacheWrite = input * 1.25 (5-minute ephemeral cache rate).
-// ponytail: cache-write priced at the 5-min-ephemeral 1.25x rate; 1h TTL would be 2x —
-// acceptable approximation since usage.ts can't tell which TTL a session used.
+// USD per million tokens, as published on 2026-12-26 (platform.claude.com, about-claude/pricing).
+// By family and version, so that date-suffixed ids (claude-haiku-4-5-20251001) resolve too. The first
+// row of a family that the model is at least as new as counts, and a bare alias ("opus") is the newest.
+// cacheWrite = input * 1.25 for 5 minutes; an hour costs input * 2.
 interface Rate {
   input: number;
   cacheWrite: number;
   cacheRead: number;
   output: number;
 }
-function rate(input: number, output: number): Rate {
-  return { input, cacheWrite: input * 1.25, cacheRead: input * 0.1, output };
+function rate(input: number, output: number, read = 0.1): Rate {
+  return { input, cacheWrite: input * 1.25, cacheRead: input * read, output };
 }
-const FAMILY_PRICING = {
-  opus: rate(5, 25),
-  sonnet: rate(3, 15),
-  haiku: rate(1, 5),
-  fable: rate(10, 50),
-} as const;
-const DEFAULT_PRICING = FAMILY_PRICING.sonnet; // mid-tier default for unknown/synthetic models
+const FAMILY_PRICING: Record<string, [from: number, rate: Rate][]> = {
+  opus: [[5.5, rate(4, 20, 0.05)], [4.5, rate(5, 25)], [0, rate(15, 75)]],
+  sonnet: [[5.5, rate(2, 10, 0.05)], [5, rate(2, 10)], [0, rate(3, 15)]],
+  haiku: [[5.5, rate(0.1, 0.5)], [0, rate(1, 5)]],
+  fable: [[5.2, rate(8, 40, 0.025)], [5.1, rate(10, 50, 0.025)], [0, rate(10, 50)]],
+};
+const HAIKU_LONG = rate(0.5, 2.5); // Haiku 5.5, a request with more than 100,000 tokens of input
+const DEFAULT_PRICING = FAMILY_PRICING.sonnet[0][1]; // mid-tier default for unknown/synthetic models
 
 // OpenAI (Codex) rates, USD per million tokens. cacheRead = input * 0.1 (published discount);
 // OpenAI has no cache-write charge, so cacheWrite here is unused for gpt models — set to
@@ -66,7 +64,7 @@ const GPT_PRICING = {
 } as const;
 const GPT_DEFAULT = GPT_PRICING['5.4']; // ponytail: mid-tier default
 
-function pricingFor(model: string): Rate {
+function pricingFor(model: string, prompt = 0): Rate {
   const m = model.toLowerCase();
   // gate gpt/codex checks on the string actually being an OpenAI model id, so "codex"
   // never accidentally matches a claude model (none of opus/sonnet/haiku/fable contain it).
@@ -77,11 +75,13 @@ function pricingFor(model: string): Rate {
     if (m.includes('codex') || m.includes('5.1')) return GPT_PRICING.codex;
     return GPT_DEFAULT;
   }
-  if (m.includes('opus')) return FAMILY_PRICING.opus;
-  if (m.includes('sonnet')) return FAMILY_PRICING.sonnet;
-  if (m.includes('haiku')) return FAMILY_PRICING.haiku;
-  if (m.includes('fable') || m.includes('mythos')) return FAMILY_PRICING.fable;
-  return DEFAULT_PRICING;
+  // claude-opus-5-6, claude-haiku-4-5-20251001, claude-3-5-sonnet-20241022. A date is no version.
+  const family = /opus|sonnet|haiku|fable|mythos/.exec(m)?.[0].replace('mythos', 'fable');
+  if (!family) return DEFAULT_PRICING;
+  const [, major, minor] = /-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(m) ?? [];
+  const version = major ? Number(`${major}.${minor ?? 0}`) : Infinity;
+  const found = FAMILY_PRICING[family].find(([from]) => version >= from)![1];
+  return found === FAMILY_PRICING.haiku[0][1] && prompt > 100_000 ? HAIKU_LONG : found;
 }
 
 export { pricingFor };
@@ -112,7 +112,8 @@ async function readFileTurns(filePath: string, mtime: number): Promise<Turn[]> {
 }
 
 async function computeFileTurns(filePath: string): Promise<Turn[]> {
-  const turns: Turn[] = [];
+  // By message: an answer is written once for each of its parts, with the same usage every time.
+  const turns = new Map<string, Turn>();
 
   const rl = createInterface({
     input: createReadStream(filePath, { encoding: 'utf8' }),
@@ -138,21 +139,23 @@ async function computeFileTurns(filePath: string): Promise<Turn[]> {
       const output = usage.output_tokens ?? 0;
 
       const model = typeof obj.message.model === 'string' ? obj.message.model : '';
-      const r = pricingFor(model);
+      const r = pricingFor(model, input + cacheCreate + cacheRead);
+      const hour = Math.min(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, cacheCreate);
       const costUsd =
         (input / 1_000_000) * r.input +
-        (cacheCreate / 1_000_000) * r.cacheWrite +
+        ((cacheCreate - hour) / 1_000_000) * r.cacheWrite +
+        (hour / 1_000_000) * r.input * 2 +
         (cacheRead / 1_000_000) * r.cacheRead +
         (output / 1_000_000) * r.output;
 
       const ts = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN;
-      turns.push({ ts, tokens: input + cacheCreate + output, cacheReads: cacheRead, costUsd });
+      turns.set(obj.message.id ?? `line ${turns.size}`, { ts, tokens: input + cacheCreate + output, cacheReads: cacheRead, costUsd });
     }
   } finally {
     rl.close();
   }
 
-  return turns;
+  return [...turns.values()];
 }
 
 // ponytail: parses Claude-shaped `type:assistant / message.usage` lines only. Codex

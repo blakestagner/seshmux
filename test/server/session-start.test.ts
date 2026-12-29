@@ -127,6 +127,7 @@ describe('startSession firstPrompt seeding', () => {
       withModel: (argv: string[], m: string) => [...argv, `model=${m}`],
       withoutSubagents: (argv: string[]) => [...argv, 'alone'],
       withoutEditing: (argv: string[]) => [...argv, 'noedit'],
+      withLeadNotes: (argv: string[], _session: string, notes: string) => [...argv, `notes=${notes}`],
     });
     (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([provider]);
     const { startSession } = await import('../../server/session-start');
@@ -141,9 +142,10 @@ describe('startSession firstPrompt seeding', () => {
 
     const [fresh, resumed, other, changed] = spawnCalls.map((c) => c.args.slice(1));
     const file = fresh[0].replace('mcp=', '');
-    expect(fresh.slice(1)).toEqual(['seshmux-lead', `--session-id=${sessionId}`, 'noedit', 'model=haiku', 'alone']);
-    expect(resumed).toEqual([`mcp=${file}`, 'seshmux-lead', `--resume=${sessionId}`, 'noedit', 'model=haiku', 'alone']);
-    expect(changed.slice(-3)).toEqual(['noedit', 'model=opus', 'alone']);
+    const notes = `notes=${path.join('/tmp/repo', '.seshmux', 'notes.md')}`;
+    expect(fresh.slice(1)).toEqual(['seshmux-lead', `--session-id=${sessionId}`, 'noedit', 'model=haiku', notes, 'alone']);
+    expect(resumed).toEqual([`mcp=${file}`, 'seshmux-lead', `--resume=${sessionId}`, 'noedit', 'model=haiku', notes, 'alone']);
+    expect(changed.slice(-4)).toEqual(['noedit', 'model=opus', notes, 'alone']);
     expect(other).toEqual(['--resume=another']);
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers['seshmux-lead'].env.SESHMUX_LEAD).toBe('tok');
   });
@@ -428,6 +430,17 @@ describe('startSession ledger add', () => {
     const entries = await readEntries();
     expect(entries).toHaveLength(1);
     expect(entries[0].sessionId).toBe('sess-abc');
+  });
+
+  it.skipIf(process.platform === 'win32')('a command too long for tmux runs without it', async () => {
+    const { getProviders } = await import('../../server/lib/providers/types');
+    (getProviders as ReturnType<typeof vi.fn>).mockResolvedValue([makeProvider(true)]);
+    const { detectEnv } = await import('../../server/lib/detect');
+    const { startSession } = await import('../../server/session-start');
+    const { readEntries } = await import('../../server/lib/live-ledger');
+    (detectEnv as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ tmux: { found: true } });
+    await startSession({ projectPath: '/tmp/repo', provider: 'claude', firstPrompt: 'é'.repeat(8_000) }); // the limit is in bytes
+    expect((await readEntries())[0].tmuxName).toBeNull();
   });
 
   it('a tmux start stores the daemon-side PREFIXED tmuxName (what list() reports)', async () => {

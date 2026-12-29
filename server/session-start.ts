@@ -10,12 +10,13 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dial } from './daemon-client';
 import { addEntry } from './lib/live-ledger';
-import { LEAD_SERVER, listLeads, writeLeadConfig } from './lib/leads';
+import { LEAD_SERVER, leadSessionFile, listLeads, writeLeadConfig } from './lib/leads';
 import { checkRunFolder } from './lib/run-folder';
 import { writeScopeFor } from './lib/file-scope';
 import { whichBin } from './lib/which';
 import { getProviders } from './lib/providers/types';
-import { encodeProjectId } from './lib/store/scan';
+import { NOTES_FILE } from './lib/git-stats';
+import { derivedWorkspaceParent, encodeProjectId, worktreeParent } from './lib/store/scan';
 import type { ProviderId } from './lib/providers/types';
 import { detectEnv } from './lib/detect';
 
@@ -127,6 +128,10 @@ function argvFor(
   return provider.commands.fresh(cwd);
 }
 
+// tmux refuses a command over about 16 KB, and the terminal then closes at once. A longer one, such
+// as an agent with a long plan, runs without tmux, as on a machine that has none.
+const TMUX_ARGS_MAX = 15_000;
+
 /**
  * Spawn an agent session PTY. Throws on unknown provider / no-plan-mode
  * (callers map to 400), and WrongAgentError (run-folder.ts) in a run agent's folder. Caller is responsible for validating projectPath
@@ -169,6 +174,14 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
     args = provider.commands.withoutEditing(args); // what it changed itself would skip the review and the checks
   }
   if (model) args = provider.commands.withModel(args, model);
+  if (leadToken && provider.commands.withLeadNotes) {
+    const repo = derivedWorkspaceParent(projectPath) ?? (await worktreeParent(projectPath)) ?? projectPath;
+    try {
+      args = provider.commands.withLeadNotes(args, leadSessionFile(leadToken), path.join(repo, '.seshmux', NOTES_FILE));
+    } catch (e) {
+      console.error('[seshmux] the lead does not get its notes by itself:', e); // list_agents still has them
+    }
+  }
   if (noSubagents) args = provider.commands.withoutSubagents(args);
   if (inRun && !leadToken && provider.commands.withFileScope) {
     try {
@@ -186,7 +199,7 @@ export async function startSession(input: StartSessionInput): Promise<StartSessi
   const conn = await dial();
   try {
     let tmuxName: string | undefined;
-    if (env?.tmux.found) {
+    if (env?.tmux.found && Buffer.byteLength(args.join(' ')) <= TMUX_ARGS_MAX) {
       // Live tmux names (sans prefix) so the new name can't collide-attach.
       const taken = new Set<string>();
       try {

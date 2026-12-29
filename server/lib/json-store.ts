@@ -70,7 +70,8 @@ export function createJsonStore<T>(filePath: string, empty: () => T, opts: { cor
       logged.delete(filePath);
       return { value, raw };
     } catch (e) {
-      if (opts.corrupt === 'refuse' && raw.trim()) throw new StoreReadError(filePath, CORRUPT);
+      // An empty file too: a power loss can leave one, and it is not the same as no file.
+      if (opts.corrupt === 'refuse') throw new StoreReadError(filePath, CORRUPT);
       // Torn/corrupt file (A1): log and behave as empty so a bad file self-heals
       // on the next update() rather than crashing the startup path. (Self-heals even
       // on a no-op update: empty() serializes differently from the corrupt text.)

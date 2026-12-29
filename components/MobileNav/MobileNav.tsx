@@ -44,9 +44,11 @@ const ITEMS: { id: MobileScreen; label: string; icon: React.ReactNode }[] = [
 
 export default function MobileNav({
   value,
+  needs,
   onChange,
 }: {
   value: MobileScreen;
+  needs: number; // rows under Needs you
   onChange: (screen: MobileScreen) => void;
 }) {
   return (
@@ -60,7 +62,7 @@ export default function MobileNav({
           aria-current={item.id === value ? 'page' : undefined}
         >
           {item.icon}
-          <span className={styles.label}>{item.label}</span>
+          <span className={styles.label}>{item.id === 'agents' && needs ? `${item.label} (${needs})` : item.label}</span>
         </button>
       ))}
     </nav>

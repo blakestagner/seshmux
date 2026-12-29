@@ -68,6 +68,8 @@ export interface ProviderCommands {
   withoutEditing?(argv: string[]): string[];
   /** Refuses, while the agent works, edits outside the files listed in `scopeFile` (lib/file-scope.ts). */
   withFileScope?(argv: string[], scopeFile: string): string[];
+  /** Gives each new conversation of a lead the notes, and writes its id to `sessionFile`. After withModel. */
+  withLeadNotes?(argv: string[], sessionFile: string, notesFile: string): string[];
   // Headless (non-interactive) argv for the agent bridge. Binary names + sandbox flags live
   // here (hard rule 3) — the bridge caller only does execFile/output-capture, no CLI knowledge.
   // Both put the untrusted text AFTER a `--` end-of-options separator so it can't smuggle a flag.
@@ -165,6 +167,8 @@ export interface AgentProvider {
     sessionId: string,
   ): Promise<{ msgs: Msg[]; ctx: Ctx | null; truncated: boolean }>;
   readCtx(projectId: string, sessionId: string): Promise<Ctx | null>;
+  // Whether this conversation began with /clear in the terminal of another one.
+  startedByClear?(projectId: string, sessionId: string): Promise<boolean>;
   // Recent thoughts / messages / tool calls, oldest first (Agents board cards). Tail read only.
   activity(projectId: string, sessionId: string): Promise<ActivityItem[]>;
   // Counts of what the session did (tool calls, turns, tokens), streamed from its transcript and

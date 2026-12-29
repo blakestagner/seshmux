@@ -1,6 +1,6 @@
 // What reaches an agent's terminal. Whoever wrote the text, it must arrive as a message.
 import { beforeEach, describe, expect, it } from 'vitest';
-import { tell, typeCommand } from '../../server/lib/task-agents';
+import { enterDelay, tell, typeCommand } from '../../server/lib/task-agents';
 import { taskPrompt } from '../../server/lib/tasks';
 
 let written: string[];
@@ -33,6 +33,11 @@ describe('tell', () => {
     await typeCommand(write, 'a', '/compact', 0);
     expect(pasted()).toBe('/compact');
   });
+});
+
+it('Enter waits longer for a longer text on Windows, where a paste arrives key by key', () => {
+  expect(enterDelay('x'.repeat(6000), true)).toBeGreaterThan(3800); // what Codex took for it
+  expect(enterDelay('x'.repeat(6000), false)).toBe(300);
 });
 
 it('a task prompt never starts with its goal, because a launch passes it on as it is', () => {

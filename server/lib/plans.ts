@@ -51,6 +51,7 @@ export interface PlanRun {
 export interface PlanDeps {
   activeRun?: (projectId: string) => Promise<PlanRun | null>;
   checkModel?: typeof checkModel;
+  isStarting?: (taskId: string) => boolean; // it is being opened now, with the goal and files of the plan as it was
 }
 
 export const CONTRACT_MAX = 6000;
@@ -123,11 +124,15 @@ const sameModel = (a: RunSpec, b: RunSpec, role: keyof RunSpec['models']) =>
   a.models[role]?.provider === b.models[role]?.provider && a.models[role]?.model === b.models[role]?.model;
 
 /** An agent that has started keeps its role, files and model: its work was done under those. */
-async function checkStarted(run: PlanRun, next: RunSpec | undefined): Promise<void> {
+async function checkStarted(run: PlanRun, next: RunSpec | undefined, isStarting: PlanDeps['isStarting']): Promise<void> {
   const all = await tasks.listTasks();
   for (const was of run.spec.agents) {
     const task = all.find((t) => t.id === run.taskIds[was.key]);
-    if (!task || task.state === 'todo') continue;
+    if (!task) continue;
+    if (task.state === 'todo') {
+      if (isStarting?.(task.id)) throw new Error(`${was.name} (${was.key}) is being started right now. Try again in a moment.`);
+      continue;
+    }
     const who = `${was.name} (${was.key}) has already started`;
     const now = next?.agents.find((a) => a.key === was.key);
     if (!now) throw new Error(`${who}, so it must stay in the plan`);
@@ -166,7 +171,9 @@ async function parse(projectId: string, repo: string, input: Input, current: Pla
   }
   const spec = input.spec == null ? undefined : await readSpec(input.spec, branch, deps);
   const run = await deps.activeRun?.(projectId);
-  if (run) await checkStarted(run, spec);
+  if (run) await checkStarted(run, spec, deps.isStarting);
+  // Without agents the run would have nothing to follow, and hold its tasks without a word.
+  if (run && !spec) throw new Error('A run is still using the agents of this plan. Stop the run first.');
   return { contract, branch, spec };
 }
 

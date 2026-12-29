@@ -12,10 +12,15 @@ import { search, type LiveSession, type SearchHit } from '../../lib/client/api';
 import { toggleTheme } from '../../lib/client/theme';
 import { useAppState } from '../../lib/client/store';
 import { countBuckets, mergeLive, rollup, type AgentBucket } from '../../lib/client/status-rollup';
+import type { Need } from '../../lib/client/needs-you';
+import { useDropdown } from '../ui/Menu/useDropdown';
+import NeedsYou from '../NeedsYou/NeedsYou';
 import type { NIStatus } from '../../lib/client/ws';
 import styles from './TopNav.module.scss';
 
 const COLLAPSE_KEY = 'seshmux-topnav-collapsed';
+
+const NOTHING_BUSY = new Set<string>(); // the list closes with the click
 
 const VIEW_OPTIONS = [
   { id: 'tabs', label: 'Tabs' },
@@ -26,13 +31,16 @@ const VIEW_OPTIONS = [
 export type TopNavProps = {
   live: LiveSession[]; // every running terminal, with or without a tab here
   statuses: Record<string, NIStatus>; // by ptyId, from the events feed
+  needs: Need[]; // over all projects
+  projectName: (projectId: string) => string;
+  onNeed: (need: Need) => void;
   onPickHit: (hit: SearchHit) => void;
   onOpenCustomizations: () => void;
   // Mobile only: opens the projects drawer. Desktop hides the trigger.
   onOpenMenu?: () => void;
 };
 
-export default function TopNav({ live, statuses, onPickHit, onOpenCustomizations, onOpenMenu }: TopNavProps) {
+export default function TopNav({ live, statuses, needs, projectName, onNeed, onPickHit, onOpenCustomizations, onOpenMenu }: TopNavProps) {
   const { state, dispatch } = useAppState();
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -99,9 +107,10 @@ export default function TopNav({ live, statuses, onPickHit, onOpenCustomizations
 
   // The same merged cards the Agents view renders.
   const counts = countBuckets(mergeLive(rollup(state.tabs).cards, live, statuses));
-  const SEGMENTS: { key: AgentBucket; dot: 'live' | 'waiting' | 'unviewed' | 'neutral' }[] = [
+  const needsMenu = useDropdown();
+  const SEGMENTS: { key: AgentBucket; dot: 'live' | 'unviewed' | 'neutral' }[] = [
     { key: 'working', dot: 'live' },
-    { key: 'waiting', dot: 'waiting' },
+    // No 'waiting': those are part of what needs the user, which has its own list.
     { key: 'done', dot: 'unviewed' },
     { key: 'idle', dot: 'neutral' },
   ];
@@ -155,6 +164,37 @@ export default function TopNav({ live, statuses, onPickHit, onOpenCustomizations
             onChange={(id) => dispatch({ type: 'setView', view: id as 'tabs' | 'grid' | 'agents' })}
           />
         </span>
+        {needs.length ? (
+          <span className={styles.needsWrap} ref={needsMenu.wrapRef}>
+            <button
+              type="button"
+              className={styles.needsBtn}
+              aria-expanded={needsMenu.open}
+              title="Show what needs you, in all projects"
+              onClick={() => needsMenu.setOpen((v) => !v)}
+            >
+              <span className={styles.badgeText}>
+                <StatusDot status="waiting" size={7} />
+                &nbsp;{needs.length} {needs.length === 1 ? 'needs' : 'need'} you ▾
+              </span>
+            </button>
+            {needsMenu.open ? (
+              <div className={styles.needsMenu}>
+                <NeedsYou
+                  needs={needs}
+                  elsewhere={0}
+                  projectName={projectName}
+                  busy={NOTHING_BUSY}
+                  onShowAll={() => {}}
+                  onAct={(need) => {
+                    needsMenu.setOpen(false);
+                    onNeed(need);
+                  }}
+                />
+              </div>
+            ) : null}
+          </span>
+        ) : null}
         {visible.length > 0 ? (
           <button
             type="button"

@@ -19,6 +19,8 @@
 // DELETE /api/tasks/:id        forgets the task; its worktree, branch and agent are untouched
 // POST   /api/tasks/:id/start  its worktree (created on first start) + an agent given the goal,
 //                              or { queued: true } while it waits for other tasks
+// POST   /api/tasks/clean-up   { projectId } closes the project's merged agents and removes their
+//                              worktrees -> { removed, kept: { goal, why }[] } (clean-up.ts)
 // POST   /api/tasks/:id/send   type the goal into an agent that could not take it at launch
 //
 // Spawning reuses the shared startSession() (hard rule: one spawn path).
@@ -29,10 +31,12 @@ import type { FastifyInstance } from 'fastify';
 import { checkModel, getProviders } from '../lib/providers/types';
 import type { AgentProvider, ProviderId } from '../lib/providers/types';
 import { acceptance } from '../lib/run-agents';
+import { canCleanUp, cleanUp } from '../lib/clean-up';
 import { runBrief } from '../lib/run-prompts';
 import * as store from '../lib/tasks';
 import type { Task, TaskCheck } from '../lib/tasks';
 import type * as workspaces from '../lib/workspaces';
+import { unsignedMerges } from '../lib/workspaces';
 import { approvePlan, approvedContract, listPlans, type PlanDeps } from '../lib/plans';
 import { createStarter, StartError } from '../lib/task-start';
 import { startSession } from '../session-start';
@@ -48,7 +52,7 @@ import { defaultListLivePtys, defaultResolveRepo } from './bridge';
 import { defaultResolveSessionForCwd } from './term';
 import { agentFileDiff } from '../lib/agent-work';
 import { agentDetails, agentNumbers, defaultDetailDeps, type DetailDeps } from '../lib/agent-details';
-import { readSeshmuxFile } from '../lib/git-stats';
+import { NOTES_FILE, readSeshmuxFile } from '../lib/git-stats';
 
 export interface TaskRouteDeps {
   onChanged?: () => void;
@@ -57,6 +61,7 @@ export interface TaskRouteDeps {
   isProvider?: (id: string) => Promise<boolean>;
   checkModel?: ModelCheck;
   activeRun?: PlanDeps['activeRun'];
+  isStarting?: PlanDeps['isStarting'];
   whyNot?: () => string | null; // why this server may not carry out plans (sole-server.ts)
   /** The user approved a plan with agents: start its run, or let it go on. */
   onPlanApproved?: (projectId: string) => Promise<void>;
@@ -65,6 +70,7 @@ export interface TaskRouteDeps {
   listRuns?: typeof listRuns;
   listLivePtys?: () => Promise<{ ptyId: string; cwd: string }[]>;
   workspaces?: Pick<typeof workspaces, 'create' | 'list'>;
+  cleanUp?: typeof cleanUp;
   startSession?: typeof startSession;
   write?: (ptyId: string, data: string) => Promise<void>;
   reviewer?: ReturnType<typeof createReviewer>;
@@ -237,6 +243,7 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
         tasks.map(async (t) => ({
           ...t,
           ptyId: t.dir ? ptys.get(t.dir) : undefined,
+          canCleanUp: canCleanUp(t) || undefined,
           reviewing: deps.reviewer?.phaseOf(t.id),
           reviewStale: t.review && t.state !== 'done' ? await isStale(t) : undefined,
         })),
@@ -248,7 +255,13 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
       return { ...t, acceptReview: run && key ? acceptance(run, key, t.review, !!t.reviewStale) : undefined };
     });
     const withScripts = runs.map(async (r) =>
-      r.status === 'stopped' ? r : { ...r, notChecked: await notChecked(r.dir, r.commands ?? []) },
+      r.status === 'stopped'
+        ? r
+        : {
+            ...r,
+            notChecked: await notChecked(r.dir, r.commands ?? []),
+            unsigned: (r.status === 'ready' && (await unsignedMerges(r.dir, r.startCommit))) || undefined,
+          },
     );
     return { tasks: withAcceptance, leads, plans, runs: await Promise.all(withScripts) };
   });
@@ -281,7 +294,13 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     const repo = await resolveRepo(projectId);
     if (!repo) return reply.code(404).send({ error: 'No such project' });
     const text = await readSeshmuxFile(repo, 'lessons.md');
-    return { text: text ? text.slice(0, LESSONS_MAX) : null, path: path.join(repo, '.seshmux', 'lessons.md') };
+    const notes = await readSeshmuxFile(repo, NOTES_FILE);
+    return {
+      text: text ? text.slice(0, LESSONS_MAX) : null,
+      path: path.join(repo, '.seshmux', 'lessons.md'),
+      notes: notes ? notes.slice(0, LESSONS_MAX) : null,
+      notesPath: path.join(repo, '.seshmux', NOTES_FILE),
+    };
   });
 
   f.get('/api/models', async () => {
@@ -344,6 +363,24 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     return { ok: true };
   });
 
+  const cleaning = new Set<string>();
+  f.post<{ Body: { projectId?: unknown } | null }>('/api/tasks/clean-up', async (req, reply) => {
+    const projectId = req.body?.projectId;
+    if (typeof projectId !== 'string' || !projectId) return reply.code(400).send({ error: 'projectId is required' });
+    if (cleaning.has(projectId)) return reply.code(409).send({ error: 'Already cleaning up' });
+    cleaning.add(projectId);
+    try {
+      const tasks = (await store.listTasks()).filter((t) => t.projectId === projectId);
+      const active = await deps.activeRun?.(projectId); // it may send its finished agents more work
+      return await (deps.cleanUp ?? cleanUp)(tasks.filter((t) => !active || t.runId !== active.id), { listLivePtys, statusOf: deps.statusOf });
+    } catch (e) {
+      return reply.code(codeFor(e, 500)).send({ error: (e as Error).message });
+    } finally {
+      cleaning.delete(projectId);
+      changed();
+    }
+  });
+
   f.post<{ Params: { id: string } }>('/api/tasks/:id/start', async (req, reply) => {
     try {
       return await starter.start(req.params.id);
@@ -352,13 +389,27 @@ export default async function taskRoutes(f: FastifyInstance, deps: TaskRouteDeps
     }
   });
 
+  const sending = new Set<string>(); // a double click must not type it twice
   f.post<{ Params: { id: string } }>('/api/tasks/:id/send', async (req, reply) => {
     const task = await find(req.params.id);
     const ptyId = task?.dir ? (await agentPtys()).get(task.dir) : undefined;
     if (!task || !ptyId) return reply.code(409).send({ error: 'This task has no running agent' });
-    const contract = task.standalone ? '' : await approvedContract(task.projectId);
-    await tell(write, ptyId, store.taskPrompt(task, contract, await runBrief(task)));
-    await store.updateTask(task.id, { promptSent: true });
+    if (task.promptSent || sending.has(task.id)) return reply.code(409).send({ error: 'Its agent already has the goal' });
+    // Typed at a question, such as whether to trust the folder, the goal would answer it.
+    const status = deps.statusOf?.(ptyId);
+    if (deps.statusOf && status !== 'idle') {
+      return reply.code(409).send({
+        error: status === 'waiting' ? 'The agent is asking something. Open its terminal and answer that first.' : 'The agent is busy or still starting. Try again in a moment.',
+      });
+    }
+    sending.add(task.id);
+    try {
+      const contract = task.standalone ? '' : await approvedContract(task.projectId);
+      await tell(write, ptyId, store.taskPrompt(task, contract, await runBrief(task)));
+      await store.updateTask(task.id, { promptSent: true });
+    } finally {
+      sending.delete(task.id);
+    }
     changed();
     return { ok: true };
   });

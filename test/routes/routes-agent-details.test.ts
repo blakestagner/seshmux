@@ -318,7 +318,8 @@ describe('GET /api/lessons', () => {
     writeFileSync(join(dir, 'repo', '.seshmux', 'lessons.md'), '# Lessons\nuse small steps\n');
     const { code, body } = await app()('/api/lessons?project=p');
     expect(code).toBe(200);
-    expect(body).toEqual({ text: '# Lessons\nuse small steps\n', path: join(dir, 'repo', '.seshmux', 'lessons.md') });
+    const at = join(dir, 'repo', '.seshmux');
+    expect(body).toEqual({ text: '# Lessons\nuse small steps\n', path: join(at, 'lessons.md'), notes: null, notesPath: join(at, 'notes.md') });
   });
 
   it('has null text when there is no file, and caps a huge one', async () => {
